@@ -20086,8 +20086,17 @@ content_cell_y + pad_top + match cell.vertical_align {
                             // #10379: 이 행에서 시작한 병합도 옆 일반 칸의 문단 간
                             // 저장 경계를 지우지 않는다. 이전 병합과 겹치면 분할하지 않는다.
                             // 편집으로 자란 행은 병합 칸이 시작해도 글줄에서 나누고, 다시 연
-                            // 저장본은 그 자리의 되감김에서 나눈다.
-                            let edited_line_cut = row_has_stored_in_paragraph_cut
+                            // 저장본은 그 자리의 되감김에서 나눈다. 되감김이 더 있으면 어느 줄이
+                            // 이 쪽의 경계인지 알 수 없어 나누지 않는다.
+                            let edited_line_cut = (row_has_stored_in_paragraph_cut
+                                && row_units.iter().all(|units| {
+                                    units
+                                        .iter()
+                                        .skip(1)
+                                        .filter(|unit| unit.page_frame_reset_before)
+                                        .count()
+                                        <= 1
+                                }))
                                 || (row_has_plain_line_cuts
                                     && row_cells.iter().any(|cell| {
                                         cell.paragraphs.iter().any(|p| p.cell_lines_edited)

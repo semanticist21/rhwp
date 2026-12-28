@@ -1,7 +1,7 @@
 //! 조각이 닫은 뒤 다음 조각으로 넘기는 중첩 표 끝 행의 줄인 몫과 병합 칸 컷.
 
 use super::{cell_cut_window, rowspan_block_range, start_cut_covers_cell};
-use crate::model::{control::Control, table::Table};
+use crate::model::{control::Control, paragraph::Paragraph, table::Table};
 use crate::renderer::{
     float_placement::{nested_table_is_overlay, single_cell_page_fragment_bottom},
     hwpunit_to_px,
@@ -36,6 +36,15 @@ struct NestedChildWindow<'a> {
     frame_bottom: f64,
 }
 
+/// 문단의 하나뿐인 중첩 표. 표가 둘 이상이면 행 번호로 어느 표인지 가릴 수 없다.
+fn child_table(para: &Paragraph) -> Option<&Table> {
+    let mut tables = para.controls.iter().filter_map(|control| match control {
+        Control::Table(child) => Some(child.as_ref()),
+        _ => None,
+    });
+    tables.next().filter(|_| tables.next().is_none())
+}
+
 impl LayoutEngine {
     fn nested_child_windows<'a>(
         &self,
@@ -61,11 +70,11 @@ impl LayoutEngine {
         let split_end_block = (is_block_split && !end_cut.is_empty())
             .then(|| rowspan_block_range(table, end_row - 1));
         for (cell_index, cell) in table.cells.iter().enumerate() {
-            let holds_child = cell
+            if cell
                 .paragraphs
                 .iter()
-                .any(|para| matches!(para.controls.as_slice(), [Control::Table(_)]));
-            if !holds_child {
+                .all(|para| child_table(para).is_none())
+            {
                 continue;
             }
             let cell_row = usize::from(cell.row);
@@ -106,7 +115,7 @@ impl LayoutEngine {
                 continue;
             }
             for (para_index, para) in cell.paragraphs.iter().enumerate() {
-                let [Control::Table(child)] = para.controls.as_slice() else {
+                let Some(child) = child_table(para) else {
                     continue;
                 };
                 let Some(rows) = self
