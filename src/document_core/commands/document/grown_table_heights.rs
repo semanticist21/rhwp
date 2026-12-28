@@ -182,9 +182,10 @@ impl DocumentCore {
         // 것은 자리차지 표에서만 재었으므로 어울림 표 등은 적힌 높이를 그대로 둔다.
         let split_when_loaded =
             (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
-        // 이번에 정한 전체 높이도 조각 높이로 적는다. 전체 높이로 두면 다시 열 때 첫 쪽에 놓는 행이 달라진다.
-        let holds_piece = height.is_none() && table.holds_first_page_height();
-        if holds_piece || split_when_loaded || !is_para_topbottom_float(&table.common) {
+        // 간격이 있는 표는 이번에 정한 전체 높이도 조각 높이로 적는다.
+        let keeps =
+            height.is_none() && (table.cell_spacing <= 0 || table.holds_first_page_height());
+        if keeps || split_when_loaded || !is_para_topbottom_float(&table.common) {
             return Ok(None);
         }
         Ok(self
@@ -251,13 +252,16 @@ impl DocumentCore {
 
     /// 첫 쪽에 놓인 표 조각의 높이. 한컴은 그 쪽의 줄과 바깥 간격을 더해 적는다. 그린 표 상자에는 괘선 몫이 더 있어
     /// 셀 상자로 잰다.
-    fn first_page_height(
+    pub(crate) fn first_page_height(
         &self,
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
         table: &Table,
     ) -> Option<u32> {
+        if !splits_height(table) || !is_para_topbottom_float(&table.common) {
+            return None;
+        }
         let page = self.first_split_page(section_idx, para_idx, control_idx)?;
         let cells = self
             .with_top_level_table(section_idx, para_idx, control_idx, page as u32, |node| {

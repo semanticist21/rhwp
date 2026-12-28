@@ -3672,23 +3672,42 @@ impl DocumentCore {
             .unwrap_or_default()
     }
 
-    /// 명령이 정한 본문 표의 높이는 다음 쪽 나누기가 행 내용으로 다시 맞추지 않는다. 불러온 첫 쪽 조각의 높이도
-    /// 더는 맞지 않으므로 저장할 때 다시 구한다.
-    fn hold_resized_table_height(
+    /// 간격이 있는 표나 간격을 바꾼 표가 여러 쪽에 걸치면 표 높이를 첫 쪽에 놓인 조각으로 적고 쪽을 다시 나눈다.
+    /// 한컴 2024가 적는 값이고, 전체 높이로 두면 나뉜 줄을 칸 높이보다 낮게 그려 다시 연 문서와 달라진다.
+    fn settle_first_page_height(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
         control_idx: usize,
     ) {
-        self.held_table_heights
-            .insert((section_idx, parent_para_idx, control_idx));
-        let mark = self
-            .get_table_mut(section_idx, parent_para_idx, control_idx)
-            .ok()
-            .and_then(|table| table.common.mark.get());
+        if self.batch_mode {
+            return;
+        }
+        let paragraph = &self.document.sections[section_idx].paragraphs[parent_para_idx];
+        let Some(Control::Table(table)) = paragraph.controls.get(control_idx) else {
+            return;
+        };
+        let (mark, height) = (table.common.mark.get(), table.common.height);
+        let Some(first_page) =
+            self.first_page_height(section_idx, parent_para_idx, control_idx, table)
+        else {
+            return;
+        };
+        // 불러온 조각의 높이는 더는 맞지 않는다.
         if let Some(mark) = mark {
             self.split_when_loaded.remove(&mark);
         }
+        if height == first_page {
+            return;
+        }
+        if let Ok(table) = self.get_table_mut(section_idx, parent_para_idx, control_idx) {
+            table.sync_ctrl_height(first_page);
+        }
+        self.held_table_heights
+            .insert((section_idx, parent_para_idx, control_idx));
+        self.mark_paragraph_dirty(section_idx, parent_para_idx);
+        self.mark_section_dirty(section_idx);
+        self.paginate_if_needed();
     }
 
     /// 크기를 바꾼 본문 표의 저장 줄을 함께 키운다. 표가 소유한 줄이 아니면 그 문단의 저장 줄을 버린다.
@@ -4096,8 +4115,11 @@ impl DocumentCore {
         } else {
             Vec::new()
         };
-        self.hold_resized_table_height(section_idx, parent_para_idx, control_idx);
+        // 끈 만큼 정한 표 높이는 다음 쪽 나누기가 행 내용으로 다시 맞추지 않는다.
+        self.held_table_heights
+            .insert((section_idx, parent_para_idx, control_idx));
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        let spaced = table.cell_spacing > 0;
         let prior_height = table.common.height;
         let (reflow_cells, _) = Self::apply_cell_resize_updates(
             table,
@@ -4120,6 +4142,9 @@ impl DocumentCore {
         }
         self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
+        if spaced {
+            self.settle_first_page_height(section_idx, parent_para_idx, control_idx);
+        }
 
         Ok("{\"ok\":true}".to_string())
     }
@@ -5107,6 +5132,7 @@ impl DocumentCore {
             table.set_cell_spacing(v);
         }
         let resized = table.common.height != prior_height;
+        let inline_resized = resized && table.common.treat_as_char;
         if let Some(v) = json_i16(json, "paddingLeft") {
             table.padding.left = v;
         }
@@ -5553,7 +5579,8 @@ impl DocumentCore {
 
         if resized && path.len() == 1 {
             // 간격으로 바뀐 표 높이도 크기 조절처럼 그 표가 놓인 줄과 뒤 문단이 따른다.
-            self.hold_resized_table_height(section_idx, parent_para_idx, control_idx);
+            self.held_table_heights
+                .insert((section_idx, parent_para_idx, control_idx));
             self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior_height)?;
         }
         if path.len() > 1 {
@@ -5561,6 +5588,9 @@ impl DocumentCore {
             let depth = path.len() - 1;
             let container = &path[..depth];
             let host = container[depth - 1].2;
+            if inline_resized {
+                self.invalidate_resized_table_host(section_idx, parent_para_idx, container)?;
+            }
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, host);
             self.recalculate_cell_paragraph_vpos_by_path(
                 section_idx,
@@ -5600,6 +5630,9 @@ impl DocumentCore {
             self.recompose_section(section_idx);
         }
         self.paginate_if_needed();
+        if resized && path.len() == 1 {
+            self.settle_first_page_height(section_idx, parent_para_idx, control_idx);
+        }
 
         if caption_created {
             let char_offset = {
