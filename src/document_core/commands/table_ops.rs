@@ -276,6 +276,15 @@ impl DocumentCore {
             (section_idx, parent_para_idx, control_idx),
             before.filter(|_| edited),
         );
+        // 여러 쪽에 걸친 표의 높이는 첫 쪽 조각이다. 줄 수가 바뀌어도 첫 쪽이 차 있으면 그대로다.
+        let first_page = {
+            let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+            table.holds_first_page_height()
+        } && matches!(
+            self.document.sections[section_idx].paragraphs[parent_para_idx].controls.get(control_idx),
+            Some(Control::Table(table))
+                if self.body_table_is_split(section_idx, parent_para_idx, control_idx, table)
+        );
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let declared = i64::from(table.common.height);
         let held_rows = declared >= i64::from(table.edited_row_height_sum(&[]));
@@ -304,7 +313,9 @@ impl DocumentCore {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
             // 칸 높이를 넘친 글은 표 높이에 아직 없을 수 있다. 그 줄을 지워도 남은 칸 높이의 합보다 낮아지지 않는다.
             let rows = i64::from(table.edited_row_height_sum(&[]));
-            let height = if held_rows && height + 10 < rows {
+            let height = if first_page {
+                declared.min(rows)
+            } else if held_rows && height + 10 < rows {
                 rows
             } else {
                 height
@@ -3661,6 +3672,25 @@ impl DocumentCore {
             .unwrap_or_default()
     }
 
+    /// 명령이 정한 본문 표의 높이는 다음 쪽 나누기가 행 내용으로 다시 맞추지 않는다. 불러온 첫 쪽 조각의 높이도
+    /// 더는 맞지 않으므로 저장할 때 다시 구한다.
+    fn hold_resized_table_height(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+    ) {
+        self.held_table_heights
+            .insert((section_idx, parent_para_idx, control_idx));
+        let mark = self
+            .get_table_mut(section_idx, parent_para_idx, control_idx)
+            .ok()
+            .and_then(|table| table.common.mark.get());
+        if let Some(mark) = mark {
+            self.split_when_loaded.remove(&mark);
+        }
+    }
+
     /// 크기를 바꾼 본문 표의 저장 줄을 함께 키운다. 표가 소유한 줄이 아니면 그 문단의 저장 줄을 버린다.
     /// 부르는 쪽은 구역이 아니라 이 문단만 다시 짜야 쪽 나누기가 잰 높이로 줄을 마저 맞춘다.
     fn sync_resized_table_host(
@@ -4066,9 +4096,7 @@ impl DocumentCore {
         } else {
             Vec::new()
         };
-        // 끈 만큼 정한 표 높이는 다음 쪽 나누기가 행 내용으로 다시 맞추지 않는다.
-        self.held_table_heights
-            .insert((section_idx, parent_para_idx, control_idx));
+        self.hold_resized_table_height(section_idx, parent_para_idx, control_idx);
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let prior_height = table.common.height;
         let (reflow_cells, _) = Self::apply_cell_resize_updates(
@@ -5074,9 +5102,11 @@ impl DocumentCore {
 
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
 
+        let prior_height = table.common.height;
         if let Some(v) = json_i16(json, "cellSpacing") {
-            table.cell_spacing = v;
+            table.set_cell_spacing(v);
         }
+        let resized = table.common.height != prior_height;
         if let Some(v) = json_i16(json, "paddingLeft") {
             table.padding.left = v;
         }
@@ -5521,6 +5551,11 @@ impl DocumentCore {
             self.reflow_attached_caption(section_idx, parent_para_idx, path, true)?;
         }
 
+        if resized && path.len() == 1 {
+            // 간격으로 바뀐 표 높이도 크기 조절처럼 그 표가 놓인 줄과 뒤 문단이 따른다.
+            self.hold_resized_table_height(section_idx, parent_para_idx, control_idx);
+            self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior_height)?;
+        }
         if path.len() > 1 {
             // 칸 안 표: 표를 담은 칸 문단의 줄 높이와 뒤 문단 위치가 표 크기를 따른다.
             let depth = path.len() - 1;
@@ -5559,7 +5594,11 @@ impl DocumentCore {
             );
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        if resized && path.len() == 1 {
+            self.recompose_cell_host(section_idx, parent_para_idx);
+        } else {
+            self.recompose_section(section_idx);
+        }
         self.paginate_if_needed();
 
         if caption_created {

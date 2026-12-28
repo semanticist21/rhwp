@@ -945,7 +945,11 @@ impl DocumentCore {
         cells.sort_by(|a, b| a.row.cmp(&b.row).then(a.col.cmp(&b.col)));
 
         // --- 5. Table 구조체 조립 ---
-        let total_width: u32 = col_widths.iter().sum();
+        // 한컴은 cellspacing이 있는 HTML 표를 붙일 때도 표 크기에 간격을 넣어 적는다(간격 450인 2×2 표: 1050 → 2400).
+        let total_width = u32::try_from(cell_spacing)
+            .unwrap_or(0)
+            .saturating_mul(u32::from(col_count) + 1)
+            .saturating_add(col_widths.iter().sum());
 
         // raw_ctrl_data: CommonObjAttr 전체 (attr 포함, parse_common_obj_attr 정합)
         // [0..4] attr, [4..8] vertical_offset, [8..12] horizontal_offset,

@@ -28,11 +28,7 @@ fn content_height(measured: &MeasuredTable, dpi: f64) -> u32 {
 /// 두므로(여러 쪽에 걸친 표는 행 합보다 작은 sz를 적는다) 행 합으로 덮지 않는다.
 fn grown(table: &Table, content: u32) -> Option<u32> {
     let declared = table.common.height;
-    // 측정한 행 누계에는 행 사이의 간격도 들어간다. 간격만으로 높이를 키우지 않는다.
-    let spacing = table.inner_cell_spacing_hu(usize::from(table.row_count));
-    let rows = table
-        .edited_row_height_sum(&[])
-        .saturating_add(spacing.max(0) as u32);
+    let rows = table.edited_row_height_sum(&[]);
     (declared > 0
         && !table.holds_first_page_height()
         && content > declared.saturating_add(ROUNDING_HU)
@@ -47,14 +43,14 @@ fn grown(table: &Table, content: u32) -> Option<u32> {
 /// 쪽 밖으로 나간다. 파일에서 읽은 표의 높이는 한컴 조판값이므로 줄이지 않는다.
 fn saved_height(table: &Table, content: u32) -> Option<u32> {
     let declared = table.common.height;
+    // 누적 행 높이는 행 사이의 간격까지만 담는다. 표 높이에는 첫 행 위와 마지막 행 아래의 간격도
+    // 들어간다(측정의 declared_table_body_height).
+    let height = content.saturating_add_signed(table.outer_cell_spacing_hu());
     if is_new_table_laid_out_by_rows(table) {
-        // 누적 행 높이는 행 사이의 간격까지만 담는다. 표 외곽에는 첫 행 위와
-        // 마지막 행 아래의 간격도 포함한다(측정의 declared_table_body_height).
-        let height = content.saturating_add_signed(table.outer_cell_spacing_hu());
         // 화소에서 HWPUNIT으로 되돌리며 1이 모자란 경우는 그대로 둔다.
         return (height > declared || height.saturating_add(1) < declared).then_some(height);
     }
-    grown(table, content)
+    grown(table, height)
 }
 
 /// rhwp가 이번 세션에 다시 짠 칸 문단이 있는 표인가. 한컴이 저장한 줄을 그대로 가진 표는 그
@@ -185,7 +181,9 @@ impl DocumentCore {
         // 것은 자리차지 표에서만 재었으므로 어울림 표 등은 적힌 높이를 그대로 둔다.
         let split_when_loaded =
             (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
-        if height.is_none() || split_when_loaded || !is_para_topbottom_float(&table.common) {
+        // 이번에 정한 전체 높이도 조각 높이로 적는다. 전체 높이로 두면 다시 열 때 첫 쪽에 놓는 행이 달라진다.
+        let holds_piece = height.is_none() && table.holds_first_page_height();
+        if holds_piece || split_when_loaded || !is_para_topbottom_float(&table.common) {
             return Ok(None);
         }
         Ok(self
