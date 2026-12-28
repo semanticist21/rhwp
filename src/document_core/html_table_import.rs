@@ -212,8 +212,6 @@ impl DocumentCore {
             .transpose()?;
 
         // --- 1. HTML 파싱: 행/셀 구조 추출 ---
-        let table_lower = table_html.to_lowercase();
-
         struct ParsedCell {
             col_span: u16,
             row_span: u16,
@@ -241,36 +239,15 @@ impl DocumentCore {
         };
 
         let mut pos = 0;
-        while let Some(tr_start) = table_lower[pos..].find("<tr") {
-            let tr_abs = pos + tr_start;
+        while let Some((tr_abs, _)) = find_open_tag(table_html, pos, &["tr"]) {
             let tr_end = find_closing_tag(table_html, tr_abs, "tr");
             let tr_inner = &table_html[tr_abs..tr_end.min(table_html.len())];
-            let tr_inner_lower = tr_inner.to_lowercase();
 
             let mut row_cells: Vec<ParsedCell> = Vec::new();
 
             // <td>와 <th>를 출현 순서대로 처리
             let mut td_pos = 0;
-            loop {
-                let td_match = tr_inner_lower[td_pos..].find("<td");
-                let th_match = tr_inner_lower[td_pos..].find("<th");
-
-                let (tag_offset, is_th) = match (td_match, th_match) {
-                    (Some(a), Some(b)) => {
-                        if a <= b {
-                            (a, false)
-                        } else {
-                            (b, true)
-                        }
-                    }
-                    (Some(a), None) => (a, false),
-                    (None, Some(b)) => (b, true),
-                    (None, None) => break,
-                };
-
-                let cell_abs = td_pos + tag_offset;
-                let tag_name = if is_th { "th" } else { "td" };
-
+            while let Some((cell_abs, tag_name)) = find_open_tag(tr_inner, td_pos, &["td", "th"]) {
                 // <td ...> 태그에서 속성 추출
                 if let Some(gt) = tr_inner[cell_abs..].find('>') {
                     let tag_str = &tr_inner[cell_abs..cell_abs + gt + 1];
@@ -370,13 +347,13 @@ impl DocumentCore {
                         },
                         background_color,
                         content_html,
-                        is_header: is_th,
+                        is_header: tag_name == "th",
                         vertical_align,
                     });
 
                     td_pos = content_end
                         .saturating_add(close_tag.len())
-                        .min(tr_inner_lower.len());
+                        .min(tr_inner.len());
                 } else {
                     break;
                 }
@@ -405,7 +382,7 @@ impl DocumentCore {
         // --- 2. 그리드 정규화: 실제 col 인덱스 계산 ---
         let invalid_grid =
             || crate::error::HwpError::RenderError("표의 행이나 열이 너무 많습니다".to_string());
-        let mut row_count = u16::try_from(parsed_rows.len()).map_err(|_| invalid_grid())?;
+        let row_count = u16::try_from(parsed_rows.len()).map_err(|_| invalid_grid())?;
         // 행×열 배열 대신 열마다 마지막 점유 행만 보관한다.
         let mut occupied_until: Vec<usize> = Vec::new();
 
@@ -424,8 +401,9 @@ impl DocumentCore {
         for (ri, row) in parsed_rows.iter().enumerate() {
             let mut col_cursor: usize = 0;
             for (ci, cell) in row.iter().enumerate() {
-                let end_row = ri + usize::from(cell.row_span);
-                row_count = row_count.max(u16::try_from(end_row).map_err(|_| invalid_grid())?);
+                // 브라우저처럼 마지막 행을 넘는 rowspan 은 자른다. 없는 행을 남기면 저장하지 못한다.
+                let row_span = cell.row_span.min(row_count - ri as u16);
+                let end_row = ri + usize::from(row_span);
                 let end_col = loop {
                     let end = col_cursor + usize::from(cell.col_span);
                     u16::try_from(end).map_err(|_| invalid_grid())?;
@@ -445,7 +423,7 @@ impl DocumentCore {
                     row: ri as u16,
                     col,
                     col_span: cell.col_span,
-                    row_span: cell.row_span,
+                    row_span,
                     parsed_row: ri,
                     parsed_col: ci,
                 });
@@ -460,6 +438,59 @@ impl DocumentCore {
             > crate::model::table::MAX_TABLE_GRID_CELLS
         {
             return Err(invalid_grid());
+        }
+
+        // 칸이 모자란 자리는 한컴처럼 빈 칸으로 채운다. 빈 자리가 남은 HWPX 는 한컴 2024 가 열다가 꺼진다.
+        // 격자가 크면 이어진 자리를 한 칸으로 채워 칸 수가 불어나지 않게 한다.
+        let single = usize::from(row_count) * usize::from(col_count) <= 2000;
+        let (blank_padding, blank_inner_margin) = html_padding("", [141; 4]);
+        let mut covered_until = vec![0usize; usize::from(col_count)];
+        let mut placed = 0;
+        let placed_len = cell_positions.len();
+        for ri in 0..usize::from(row_count) {
+            while placed < placed_len && usize::from(cell_positions[placed].row) == ri {
+                let cp = &cell_positions[placed];
+                covered_until[usize::from(cp.col)..usize::from(cp.col + cp.col_span)]
+                    .fill(ri + usize::from(cp.row_span));
+                placed += 1;
+            }
+            let mut col = 0;
+            while col < covered_until.len() {
+                if covered_until[col] > ri {
+                    col += 1;
+                    continue;
+                }
+                let mut end = col + 1;
+                while !single && end < covered_until.len() && covered_until[end] <= ri {
+                    end += 1;
+                }
+                let col_span = (end - col) as u16;
+                cell_positions.push(CellPos {
+                    row: ri as u16,
+                    col: col as u16,
+                    col_span,
+                    row_span: 1,
+                    parsed_row: ri,
+                    parsed_col: parsed_rows[ri].len(),
+                });
+                parsed_rows[ri].push(ParsedCell {
+                    col_span,
+                    row_span: 1,
+                    width_pt: 0.0,
+                    height_pt: 0.0,
+                    padding: blank_padding.clone(),
+                    apply_inner_margin: blank_inner_margin,
+                    border_widths_pt: [attr_border_pt; 4],
+                    border_colors: [0; 4],
+                    border_styles: [1; 4],
+                    stored_borders: None,
+                    background_color: None,
+                    content_html: String::new(),
+                    is_header: false,
+                    vertical_align: 0,
+                });
+                col = end;
+            }
         }
 
         // 표 문단은 바깥 문단 모양이 있으면 그것을, 없으면 기본 문단 모양(0)을 쓴다.
@@ -1753,9 +1784,9 @@ pub(crate) fn validate_html_common(html: &str) -> Result<usize, crate::error::Hw
         };
         let tag = &rest[..=end];
         let lower = tag.to_ascii_lowercase();
-        if lower.starts_with("<img") || lower.starts_with("<table") {
+        if opens_tag(&lower, "img") || opens_tag(&lower, "table") {
             if let Some(common) = parse_html_common(tag)? {
-                if lower.starts_with("<table") {
+                if opens_tag(&lower, "table") {
                     parse_floating_outer_margin(tag, common.margin)?;
                 } else {
                     html_img_src(tag)

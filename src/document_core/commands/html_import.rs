@@ -376,7 +376,7 @@ fn begins_with_inline_paragraph(html: &str) -> bool {
         return false;
     };
     let tag = &content[..=end];
-    if !tag.to_lowercase().starts_with("<div")
+    if !opens_tag(tag, "div")
         || !matches!(
             extract_html_attr(tag, "data-rhwp-paragraph").as_deref(),
             Some("inline" | "objects")
@@ -1277,7 +1277,7 @@ impl DocumentCore {
                 let tag_str: String = chars[tag_start..=tag_end].iter().collect();
                 let tag_lower = tag_str.to_lowercase();
 
-                if tag_lower.starts_with("<table") {
+                if opens_tag(&tag_lower, "table") {
                     self.flush_inline_run(&mut paragraphs, &mut pending_text);
 
                     // 표 전체 추출
@@ -1296,28 +1296,41 @@ impl DocumentCore {
                     }
                     pos = table_end;
                     continue;
-                } else if tag_lower.starts_with("<img") {
+                } else if opens_tag(&tag_lower, "img") {
                     self.flush_inline_run(&mut paragraphs, &mut pending_text);
 
                     self.parse_img_html(&mut paragraphs, &tag_str);
                     pos = tag_end + 1;
                     continue;
-                } else if tag_lower.starts_with("<p") {
+                } else if let Some(name) = ["p", "pre"]
+                    .into_iter()
+                    .find(|name| opens_tag(&tag_lower, name))
+                {
                     self.flush_inline_run(&mut paragraphs, &mut pending_text);
 
                     // <p> 블록 추출
                     let p_content_start = tag_end + 1;
-                    let p_end = find_closing_tag_chars(&chars, pos, "p");
+                    let p_end = find_closing_tag_chars(&chars, pos, name);
                     let p_inner: String = chars[p_content_start..p_end.min(len)].iter().collect();
                     // </p> 태그 제거
-                    let p_inner = if let Some(idx) = p_inner.rfind("</p>") {
+                    let p_inner = if let Some(idx) = p_inner.rfind(&format!("</{name}>")) {
                         &p_inner[..idx]
                     } else {
                         &p_inner
                     };
 
+                    // <pre> 의 줄바꿈은 글이다. 여는 태그 바로 뒤와 맨 끝의 하나는 HTML 이 보이지 않게 한다.
+                    let pre;
+                    let p_inner = if name == "pre" {
+                        pre = p_inner.replace("\r\n", "\n");
+                        let text = pre.strip_prefix('\n').unwrap_or(&pre);
+                        text.strip_suffix('\n').unwrap_or(text)
+                    } else {
+                        p_inner
+                    };
+
                     // <p> 내부에 <table>이 있으면 재귀적으로 처리
-                    if p_inner.to_lowercase().contains("<table") {
+                    if find_open_tag(p_inner, 0, &["table"]).is_some() {
                         let sub_paras =
                             self.parse_html_to_paragraphs_at_depth(p_inner, depth + 1, width)?;
                         paragraphs.extend(sub_paras);
@@ -1335,7 +1348,7 @@ impl DocumentCore {
 
                     pos = p_end;
                     continue;
-                } else if tag_lower.starts_with("<div") {
+                } else if opens_tag(&tag_lower, "div") {
                     self.flush_inline_run(&mut paragraphs, &mut pending_text);
                     // div 내부의 콘텐츠를 재귀적으로 처리
                     let div_content_start = tag_end + 1;
@@ -1400,12 +1413,12 @@ impl DocumentCore {
                     paragraphs.extend(sub_paras);
                     pos = div_end;
                     continue;
-                } else if tag_lower.starts_with("<ul") || tag_lower.starts_with("<ol") {
+                } else if opens_tag(&tag_lower, "ul") || opens_tag(&tag_lower, "ol") {
                     // [Gmail 등 웹메일 서명 붙여넣기가 raw 태그로 나오던 결함] 목록 태그
                     // 자체는 컨테이너일 뿐이라 <div>처럼 내부를 재귀 처리한다 — <li> 각각이
                     // 실제 항목 문단이 된다.
                     self.flush_inline_run(&mut paragraphs, &mut pending_text);
-                    let list_tag_name = if tag_lower.starts_with("<ul") {
+                    let list_tag_name = if opens_tag(&tag_lower, "ul") {
                         "ul"
                     } else {
                         "ol"
@@ -1426,7 +1439,7 @@ impl DocumentCore {
                     paragraphs.extend(sub_paras);
                     pos = list_end;
                     continue;
-                } else if tag_lower.starts_with("<li") {
+                } else if opens_tag(&tag_lower, "li") {
                     // <li> 내부 전체(중첩 span/strong 등 포함)를 한 문단으로 묶어
                     // parse_inline_content 로 서식까지 보존해 파싱하고, 글머리 기호를
                     // 앞에 붙인다. 표 없는 최상위 <p> 처리와 동일한 패턴.
@@ -1460,9 +1473,7 @@ impl DocumentCore {
                     }
                     pos = li_end;
                     continue;
-                } else if tag_lower.strip_prefix("<br").is_some_and(|tail| {
-                    tail.starts_with(['>', '/']) || tail.starts_with(char::is_whitespace)
-                }) {
+                } else if opens_tag(&tag_lower, "br") {
                     line_break = true;
                     // <br> → 문단 구분. 서식 태그만 든 구간(<b><br></b>)도 빈 줄이다.
                     let blank = pending_text.is_empty() || pending_text.contains('<');
@@ -1476,7 +1487,7 @@ impl DocumentCore {
                     pending_text = reopen;
                     pos = tag_end + 1;
                     continue;
-                } else if tag_lower.starts_with("<span") {
+                } else if opens_tag(&tag_lower, "span") {
                     // Chrome 은 문단 중간부터 고른 글을 <p> 없이 <span style>·<b style> 로 쓴다.
                     // 서식 태그를 앞뒤 글과 한 인라인 구간에 모아 한 문단으로 읽는다.
                     // span 은 안쪽 그림까지 통째로 넣는다.

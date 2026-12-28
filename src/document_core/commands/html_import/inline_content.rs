@@ -64,7 +64,7 @@ impl DocumentCore {
                     }
                     pos = tag_end + 1;
                     continue;
-                } else if tag_lower.starts_with("<br") {
+                } else if opens_tag(&tag_lower, "br") {
                     // 닫힌 서식의 마지막 글자 모양이 강제 줄바꿈까지 번지지 않게 한다.
                     if !open_styles.is_empty() || !style_runs.is_empty() {
                         let css: Vec<&str> = open_styles
@@ -81,7 +81,7 @@ impl DocumentCore {
                     full_text.push('\n');
                     pos = tag_end + 1;
                     continue;
-                } else if tag_lower.starts_with("<img") {
+                } else if opens_tag(&tag_lower, "img") {
                     // 글 사이 그림은 그 자리에 글자처럼 취급하는 그림으로 넣는다.
                     // 종전에는 기타 태그로 버려 `<p>앞<img>뒤</p>` 의 그림이 사라졌다.
                     if let Some(control) =
