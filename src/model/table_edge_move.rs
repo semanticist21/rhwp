@@ -152,6 +152,7 @@ impl Table {
             }
             placed.push((top, bottom - top));
         }
+        let zones = self.zone_areas();
         for (i, cell) in self.cells.iter_mut().enumerate() {
             (cell.row, cell.row_span) = placed[i];
             if resized[i] {
@@ -166,15 +167,20 @@ impl Table {
                 .min_by_key(|&(_, &l)| (l - pos).abs())
                 .map_or(0, |(at, _)| at as u16)
         };
-        for zone in &mut self.zones {
-            let (s, e) = (usize::from(zone.start_row), usize::from(zone.end_row) + 1);
-            let (Some(&from), Some(&to)) = (before.get(s), before.get(e)) else {
-                continue;
-            };
-            let (s, e) = (nearest(from), nearest(to));
-            zone.start_row = s;
-            zone.end_row = e.max(s + 1) - 1;
-        }
+        let zones: Vec<_> = zones
+            .into_iter()
+            .map(|area| {
+                let [top, left, bottom, right] = area;
+                let (Some(&from), Some(&to)) = (
+                    before.get(usize::from(top)),
+                    before.get(usize::from(bottom)),
+                ) else {
+                    return area;
+                };
+                let top = nearest(from);
+                [top, left, nearest(to).max(top + 1), right]
+            })
+            .collect();
         self.row_count = rows;
         let mut order: Vec<usize> = (0..self.cells.len()).collect();
         order.sort_by_key(|&i| (self.cells[i].row, self.cells[i].col));
@@ -185,6 +191,7 @@ impl Table {
         self.cells = order.iter().filter_map(|&i| cells[i].take()).collect();
         self.rebuild_row_sizes();
         self.rebuild_grid();
+        self.place_zones(zones);
         let mut moved_to = vec![0; order.len()];
         for (new, &old) in order.iter().enumerate() {
             moved_to[old] = new;

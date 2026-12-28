@@ -106,6 +106,7 @@ fn serialize_hwp_inner_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
+    let doc = &*crate::model::table_row_grid::for_save(doc);
     // 원본 바탕쪽 목록이 바탕쪽 모델과 어긋났으면 낡은 원본 대신 모델로 다시 쓴다.
     let rewritten;
     let doc = match crate::model::section_tail::validate_preservation(doc) {

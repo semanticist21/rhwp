@@ -89,13 +89,7 @@ fn html_cell_border_fill_id(
         .zones
         .iter()
         .rev()
-        .find(|zone| {
-            zone.border_fill_id > 0
-                && zone.start_row <= cell.row
-                && cell.row <= zone.end_row
-                && zone.start_col <= cell.col
-                && cell.col <= zone.end_col
-        })
+        .find(|zone| zone.border_fill_id > 0 && table.zone_covers(zone, cell))
         .map(|zone| zone.border_fill_id)
         .unwrap_or(cell.border_fill_id)
 }

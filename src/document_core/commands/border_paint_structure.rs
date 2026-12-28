@@ -100,7 +100,7 @@ impl StructureEdit {
             Self::Merge(r0, c0, r1, c1) => {
                 table.merge_cells(r0, c0, r1, c1)?;
                 // 띠는 줄어든 격자의 바깥 변으로 다시 그린다.
-                super::table_ops::collapse_fully_merged_grid(table, (r0, c0, r1, c1));
+                super::table_ops::collapse_merged_grid(table, (r0, c0, r1, c1));
                 Ok(())
             }
             Self::Unmerge(r, c) => table.split_cell(r, c),

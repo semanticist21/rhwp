@@ -346,7 +346,14 @@ impl DocumentCore {
                     i = i.checked_add(1).ok_or_else(invalid)?;
                 }
             }
-            // 행마다 바로 아래에 행을 넣고, 그 구간을 원래 묶음과 베낀 묶음으로 채운다.
+            // 행마다 바로 아래에 행을 넣고, 그 구간을 원래 묶음과 베낀 묶음으로 채운다. 셀 영역은
+            // 묶음 뒤에 묶음 높이만큼 끼운 것처럼 옮긴다.
+            let mut zones = next.zones.clone();
+            for zone in &mut zones {
+                for row in [&mut zone.start_row, &mut zone.end_row] {
+                    *row = row.saturating_add(if *row >= rows.end { height } else { 0 });
+                }
+            }
             for i in 0..height {
                 next.insert_row(rows.start + 2 * i, true)
                     .map_err(HwpError::RenderError)?;
@@ -365,6 +372,7 @@ impl DocumentCore {
                 c
             }));
             next.cells.sort_by_key(|c| (c.row, c.col));
+            next.zones = zones;
             next.rebuild_row_sizes();
             next.rebuild_grid();
             let duplicate = instance[group.range.clone()].to_owned();

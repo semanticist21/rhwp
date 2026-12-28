@@ -19,6 +19,8 @@ pub use equal_size::CellSizeAxis;
 #[path = "table_edge_move.rs"]
 mod edge_move;
 pub use edge_move::CellEdgeNeighbours;
+#[path = "table_zones.rs"]
+mod zones;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum CellSplitMode {
@@ -1581,23 +1583,16 @@ impl Table {
         }
         result.row_count = end_row - start_row + 1;
         result.col_count = end_col - start_col + 1;
-        result.zones = self
-            .zones
-            .iter()
-            .filter_map(|zone| {
-                let top = zone.start_row.max(start_row);
-                let left = zone.start_col.max(start_col);
-                let bottom = zone.end_row.min(end_row);
-                let right = zone.end_col.min(end_col);
-                (top <= bottom && left <= right).then(|| TableZone {
-                    start_row: top - start_row,
-                    start_col: left - start_col,
-                    end_row: bottom - start_row,
-                    end_col: right - start_col,
-                    border_fill_id: zone.border_fill_id,
-                })
-            })
-            .collect();
+        result.place_zones(
+            (self.zone_areas().into_iter()).map(|[top, left, bottom, right]| {
+                [
+                    top.saturating_sub(start_row),
+                    left.saturating_sub(start_col),
+                    bottom.saturating_sub(start_row),
+                    right.saturating_sub(start_col),
+                ]
+            }),
+        );
         if result.caption.take().is_some() {
             // attr bit 29는 캡션 존재 플래그다(캡션 지우기와 같다).
             result.attr &= !(1 << 29);
@@ -1707,6 +1702,7 @@ impl Table {
                 changed.push((cell_idx, para_count));
             }
         }
+        self.remove_rows_without_cells(start_row..end_row + 1);
 
         Ok(changed)
     }
@@ -1768,6 +1764,7 @@ impl Table {
         self.row_sizes = row_sizes;
         self.update_ctrl_dimensions();
         self.rebuild_grid();
+        self.remove_rows_without_cells(0..target_rows);
 
         Ok(self
             .cells
@@ -2287,6 +2284,8 @@ impl Table {
         let original_height = self.common.height;
         let col_widths = self.get_column_widths();
 
+        let zones = self.zone_areas();
+
         // 셀 height용
         let row_heights = self.get_row_heights();
         let new_cell_height: HwpUnit = if (row_idx as usize) < row_heights.len() {
@@ -2421,6 +2420,16 @@ impl Table {
 
         // 그리드 인덱스 재구축
         self.rebuild_grid();
+        // 영역 앞에 넣은 줄은 영역을 밀고, 안에 넣은 줄은 영역이 품는다.
+        self.place_zones(zones.into_iter().map(|[top, left, bottom, right]| {
+            let moved = |line: u16, past: bool| line.saturating_add(u16::from(past));
+            [
+                moved(top, top >= target_row),
+                left,
+                moved(bottom, bottom > target_row),
+                right,
+            ]
+        }));
 
         Ok(())
     }
@@ -2465,6 +2474,7 @@ impl Table {
         let col_widths = self.get_column_widths();
         let row_heights = self.get_row_heights();
         let new_col_width = col_widths[col_idx as usize];
+        let zones = self.zone_areas();
 
         // 병합 셀 확장 + 기존 셀 시프트
         let mut covered_rows = vec![false; self.row_count as usize];
@@ -2553,6 +2563,15 @@ impl Table {
 
         // 그리드 인덱스 재구축
         self.rebuild_grid();
+        self.place_zones(zones.into_iter().map(|[top, left, bottom, right]| {
+            let moved = |line: u16, past: bool| line.saturating_add(u16::from(past));
+            [
+                top,
+                moved(left, left >= target_col),
+                bottom,
+                moved(right, right > target_col),
+            ]
+        }));
 
         Ok(())
     }
@@ -2583,6 +2602,8 @@ impl Table {
             .get(row_idx as usize)
             .copied()
             .unwrap_or(0);
+
+        let zones = self.zone_areas();
 
         // 삭제 행을 걸치는 병합 셀: row_span 축소, height 축소
         // [#4264] row/row_span은 파일에서 그대로 온 u16이라 saturating_add 없이
@@ -2641,6 +2662,10 @@ impl Table {
 
         // 그리드 인덱스 재구축
         self.rebuild_grid();
+        self.place_zones(zones.into_iter().map(|[top, left, bottom, right]| {
+            let moved = |line: u16| line - u16::from(line > row_idx);
+            [moved(top), left, moved(bottom), right]
+        }));
 
         Ok(())
     }
@@ -2664,6 +2689,7 @@ impl Table {
         // 삭제 열의 폭 (셀 width 축소용)
         let col_widths = self.get_column_widths();
         let deleted_width = col_widths[col_idx as usize];
+        let zones = self.zone_areas();
 
         // 삭제 열을 걸치는 병합 셀: col_span 축소, width 축소
         // [#4264] col/col_span은 파일에서 그대로 온 u16이라 saturating_add 없이
@@ -2718,6 +2744,10 @@ impl Table {
 
         // 그리드 인덱스 재구축
         self.rebuild_grid();
+        self.place_zones(zones.into_iter().map(|[top, left, bottom, right]| {
+            let moved = |line: u16| line - u16::from(line > col_idx);
+            [top, moved(left), bottom, moved(right)]
+        }));
 
         Ok(())
     }
@@ -2794,9 +2824,23 @@ impl Table {
         let new_width: HwpUnit = (start_col..=end_col)
             .map(|c| col_widths.get(c as usize).copied().unwrap_or(0))
             .sum();
-        let new_height: HwpUnit = (start_row..=end_row)
+        let row_height_sum: HwpUnit = (start_row..=end_row)
             .map(|r| raw_row_heights.get(r as usize).copied().unwrap_or(0))
             .sum();
+        // 한 줄짜리 셀이 없는 행은 높이를 알 수 없다(0). 그 행을 덮는 셀을 쌓은 높이보다 낮아지지 않게 한다.
+        let new_height = (start_col..=end_col)
+            .map(|c| {
+                self.cells
+                    .iter()
+                    .filter(|cell| {
+                        (start_row..=end_row).contains(&cell.row)
+                            && cell.col <= c
+                            && c - cell.col < cell.col_span
+                    })
+                    .fold(0, |sum: HwpUnit, cell| sum.saturating_add(cell.height))
+            })
+            .fold(row_height_sum, HwpUnit::max);
+        let zones = self.zone_areas();
 
         // 비주 셀을 제거하며 (한컴 오피스와 동일하게 셀을 실제로 제거) 그 문단을 통째로
         // 옮긴다. 컨트롤·필드 범위와 빈 문단도 그대로 간다. 빈 셀(컨트롤 없는 빈 문단
@@ -2858,6 +2902,19 @@ impl Table {
 
         // 그리드 인덱스 재구축
         self.rebuild_grid();
+        // 합친 칸을 통째로 품는 영역만 남는다. 걸치거나 합친 칸보다 작은 영역은 한컴처럼 없앤다.
+        self.place_zones(zones.into_iter().map(|area| {
+            let [top, left, bottom, right] = area;
+            let apart =
+                bottom <= start_row || top > end_row || right <= start_col || left > end_col;
+            let holds =
+                top <= start_row && bottom > end_row && left <= start_col && right > end_col;
+            if apart || holds {
+                area
+            } else {
+                [0; 4]
+            }
+        }));
 
         Ok(())
     }
@@ -2938,6 +2995,8 @@ impl Table {
             }
         };
 
+        let zones = self.zone_areas();
+
         // 주 셀 축소
         let new_width = split_col_widths[0];
         let primary = &mut self.cells[cell_idx];
@@ -2975,6 +3034,7 @@ impl Table {
 
         // 그리드 인덱스 재구축
         self.rebuild_grid();
+        self.place_zones(zones);
 
         Ok(())
     }
@@ -3186,6 +3246,8 @@ impl Table {
                 checked_table_u16_add(sub_row_offsets[i - 1], sub_rspans[i - 1], "분할 행 오프셋")?;
         }
 
+        let zones = self.zone_areas();
+
         // 기존 셀 조정 (대상 셀 제외)
         for i in 0..self.cells.len() {
             if i == cell_idx {
@@ -3283,17 +3345,18 @@ impl Table {
             // [#10462] 표 폭 = 격자 오른쪽 끝(나누기 전과 같다). `update_ctrl_dimensions` 의 열 합은
             // span 1 칸이 없는 열을 기본 폭으로 세어 줄마다 경계가 다른 표에서 틀린다.
             self.sync_ctrl_dimensions(plan.width, self.common.height);
-            // 기존 셀 영역의 물리적 경계도 같은 새 격자로 옮겨 서식을 보존한다.
-            for zone in &mut self.zones {
-                let start = usize::from(zone.start_col);
-                let end = usize::from(zone.end_col) + 1;
-                if start < end && end < plan.map.len() {
-                    zone.start_col = plan.map[start];
-                    zone.end_col = plan.map[end] - 1;
-                }
-            }
         }
         self.rebuild_grid();
+        // 셀 영역도 셀과 같은 새 격자로 옮긴다. 나눈 칸을 품던 영역은 나눈 칸을 모두 품는다.
+        self.place_zones(zones.into_iter().map(|[top, left, bottom, right]| {
+            let row =
+                |line: u16| line.saturating_add(if line > target_row { extra_rows } else { 0 });
+            let col = |line: u16| match &col_plan {
+                Some(plan) => plan.map[usize::from(line).min(plan.map.len() - 1)],
+                None => line.saturating_add(if line > target_col { extra_cols } else { 0 }),
+            };
+            [row(top), col(left), row(bottom), col(right)]
+        }));
 
         Ok(())
     }

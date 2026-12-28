@@ -150,6 +150,7 @@ impl Table {
                 .map(|at| line_of[at].1)
                 .unwrap_or(0)
         };
+        let zones = self.zone_areas();
         for (cell, &(s, e)) in self.cells.iter_mut().zip(&edges) {
             cell.col = line(s);
             cell.col_span = line(e) - line(s);
@@ -162,17 +163,19 @@ impl Table {
                 .min_by_key(|&(_, &l)| (l - pos).abs())
                 .map_or(0, |(at, _)| at as u16)
         };
-        for zone in &mut self.zones {
-            let (s, e) = (usize::from(zone.start_col), usize::from(zone.end_col) + 1);
-            let (Some(&from), Some(&to)) = (before.get(s), before.get(e)) else {
-                continue;
-            };
-            let (s, e) = (nearest(from), nearest(to));
-            zone.start_col = s;
-            zone.end_col = e.max(s + 1) - 1;
-        }
         self.col_count = cols;
         self.rebuild_grid();
+        self.place_zones(zones.into_iter().map(|area| {
+            let [top, left, bottom, right] = area;
+            let (Some(&from), Some(&to)) = (
+                before.get(usize::from(left)),
+                before.get(usize::from(right)),
+            ) else {
+                return area;
+            };
+            let left = nearest(from);
+            [top, left, bottom, nearest(to).max(left + 1)]
+        }));
         true
     }
 
@@ -678,19 +681,16 @@ impl Table {
         let index = |pos: i64| grid.binary_search(&pos).unwrap_or_else(|at| at) as u16;
 
         // 셀 영역(zone)은 옮긴 경계를 덮는 가장 가까운 새 격자선으로 넓힌다.
-        for zone in &mut self.zones {
-            let (zs, ze) = if height {
-                (&mut zone.start_row, &mut zone.end_row)
-            } else {
-                (&mut zone.start_col, &mut zone.end_col)
-            };
-            let (s, e) = (usize::from(*zs), usize::from(*ze) + 1);
+        let mut zones = self.zone_areas();
+        for [top, left, bottom, right] in &mut zones {
+            let (zs, ze) = if height { (top, bottom) } else { (left, right) };
+            let (s, e) = (usize::from(*zs), usize::from(*ze));
             if e > usize::from(lines) || s >= e {
                 continue;
             }
             let first = grid.partition_point(|&g| g <= moved(s)).saturating_sub(1);
             *zs = first as u16;
-            *ze = index(moved(e)).max(first as u16 + 1) - 1;
+            *ze = index(moved(e)).max(first as u16 + 1);
         }
 
         let mut width_changed = vec![false; self.cells.len()];
@@ -749,6 +749,7 @@ impl Table {
         self.rebuild_row_sizes();
         self.sync_ctrl_dimensions(total_width, total_height);
         self.rebuild_grid();
+        self.place_zones(zones);
         let mut moved_to = vec![0; order.len()];
         let mut widened = Vec::new();
         for (new, &old) in order.iter().enumerate() {

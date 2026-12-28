@@ -922,20 +922,14 @@ impl DocumentCore {
                 end_col,
             );
         }
+        let edit = StructureEdit::Merge(start_row, start_col, end_row, end_col);
         let (_, _, cells) = self.edit_table_by_path(
             section_idx,
             parent_para_idx,
             path,
             true,
             Reflow::Cell(start_row, start_col),
-            |table| {
-                table.merge_cells(start_row, start_col, end_row, end_col)?;
-                super::table_ops::collapse_fully_merged_grid(
-                    table,
-                    (start_row, start_col, end_row, end_col),
-                );
-                Ok(())
-            },
+            |table| edit.apply(table, |_, _| {}),
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!("\"cellCount\":{}", cells)))

@@ -203,8 +203,6 @@ pub struct SerializeContext {
     /// ID 풀과 마찬가지로 한 번의 직렬화 생명주기에만 속하며, 완료 시 바이트와 함께
     /// `SerializedDocument`로 이동한다.
     pub content_loss: ContentLossReport,
-    pub(crate) table_instance_ids: IdPool<u32>,
-    pub(crate) table_row_grids: crate::model::table_row_grid::Writer,
     /// 표지 번호가 없는(HWP 출처) 변경 추적 영역에 붙이는 HWPX `Id`.
     pub(crate) track_mark_seq: u32,
 }
@@ -234,8 +232,6 @@ impl Default for SerializeContext {
             sub_list_depth: 0,
             body_coldef_template_pending: false,
             content_loss: ContentLossReport::new(SerializedFormat::Hwpx),
-            table_row_grids: Default::default(),
-            table_instance_ids: Default::default(),
             track_mark_seq: 1_000_000,
         }
     }
@@ -280,7 +276,6 @@ impl SerializeContext {
         ctx.border_fill_ids.reservation = reservation.clone();
         ctx.tab_pr_ids.reservation = reservation.clone();
         ctx.numbering_ids.reservation = reservation.clone();
-        ctx.table_instance_ids.reservation = reservation.clone();
         ctx.style_ids.reservation = reservation;
 
         // [#8303] HWP3 원본 산출물도 문단 축으로 낸다 — 한컴 2020·2024 가 같은 HWP3 을
@@ -591,7 +586,6 @@ impl SerializeContext {
             &self.tab_pr_ids.storage_failure,
             &self.numbering_ids.storage_failure,
             &self.style_ids.storage_failure,
-            &self.table_instance_ids.storage_failure,
         ]
         .into_iter()
         .find_map(Option::as_deref)
@@ -910,8 +904,6 @@ fn register_border_fills_in_control(
 ) -> Result<(), SerializeError> {
     match ctrl {
         Control::Table(tbl) => {
-            ctx.table_instance_ids.register(tbl.common.instance_id);
-            ctx.check_storage()?;
             register_table_border_fills(ctx, tbl)?;
             for cell in &tbl.cells {
                 register_border_fills_in_paragraphs(ctx, &cell.paragraphs, depth + 1)?;

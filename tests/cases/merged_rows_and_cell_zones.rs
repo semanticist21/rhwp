@@ -1,0 +1,510 @@
+//! 합치기로 셀이 시작하지 않게 된 행과 하나의 셀처럼 적용한 범위(cellzone)의 자리.
+//! 한글 2024(13.0.0.4132, Windows)로 같은 편집을 하고 저장한 `tests/fixtures/cell_zones_hancom2024`의
+//! 표와 우리 편집 결과를 견주고, 저장 전후가 HWP와 HWPX에서 같은지 본다. 절대 좌표는 고정하지 않는다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::document_core::DocumentCore;
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::table::Table;
+use rhwp::serializer::hwpx::package_check::check_package;
+use rhwp::serializer::hwpx::roundtrip::{
+    diff_exported_hwpx_documents, hwpx_export_expected_document,
+};
+
+const RED: &str = r##"{"fillType":"solid","fillColor":"#cc3344"}"##;
+const BLUE: &str = r##"{"fillType":"solid","fillColor":"#3344cc"}"##;
+const LINE: &str = r##"{"borderLeft":{"type":1,"width":5,"color":"#118833"},"borderRight":{"type":1,"width":5,"color":"#118833"},"borderTop":{"type":1,"width":5,"color":"#118833"},"borderBottom":{"type":1,"width":5,"color":"#118833"}}"##;
+const HP: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
+
+type Path = Vec<(usize, usize, usize)>;
+/// (시작 행, 시작 열, 끝 행, 끝 열)
+type Area = (u16, u16, u16, u16);
+
+fn tables<'a>(paragraphs: &'a [Paragraph], out: &mut Vec<&'a Table>) {
+    for control in paragraphs.iter().flat_map(|p| &p.controls) {
+        if let Control::Table(table) = control {
+            out.push(table);
+            for cell in &table.cells {
+                tables(&cell.paragraphs, out);
+            }
+        }
+    }
+}
+
+/// 표마다 행·열 수, 칸의 자리·병합·크기, 범위의 자리와 실제 모양.
+fn shape(core: &DocumentCore) -> String {
+    let doc = core.document();
+    let mut found = Vec::new();
+    for section in &doc.sections {
+        tables(&section.paragraphs, &mut found);
+    }
+    let mut out = String::new();
+    for t in found {
+        out += &format!("{}x{} {:?}\n", t.row_count, t.col_count, t.row_sizes);
+        for c in &t.cells {
+            out += &format!(
+                "  칸 {:?}\n",
+                (c.row, c.col, c.row_span, c.col_span, c.width, c.height)
+            );
+        }
+        for z in &t.zones {
+            let look = &doc.doc_info.border_fills[usize::from(z.border_fill_id) - 1];
+            out += &format!(
+                "  범위 {:?} {:?} {:?}\n",
+                (z.start_row, z.start_col, z.end_row, z.end_col),
+                look.borders,
+                look.fill
+            );
+        }
+    }
+    out
+}
+
+fn new_table(rows: u16, cols: u16) -> (DocumentCore, usize, Path) {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let made: serde_json::Value =
+        serde_json::from_str(&core.create_table_native(0, 0, 0, rows, cols).unwrap()).unwrap();
+    let para = made["paraIdx"].as_u64().unwrap() as usize;
+    let control = made["controlIdx"].as_u64().unwrap() as usize;
+    (core, para, vec![(control, 0, 0)])
+}
+
+fn zone(core: &mut DocumentCore, para: usize, path: &Path, a: Area, look: &str) {
+    core.set_cell_zone_properties_by_path_native(0, para, path, a.0, a.1, a.2, a.3, look)
+        .unwrap();
+}
+
+fn merge(core: &mut DocumentCore, para: usize, path: &Path, a: Area) {
+    core.merge_table_cells_by_path_native(0, para, path, a.0, a.1, a.2, a.3)
+        .unwrap();
+}
+
+/// 한컴이 읽는 표준 XML: 모든 행에 셀이 있고 범위는 표 안의 행을 가리킨다.
+fn assert_standard_rows(bytes: &[u8], label: &str) {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("Contents/section0.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let xml = roxmltree::Document::parse(&xml).unwrap();
+    for table in xml.descendants().filter(|n| n.has_tag_name((HP, "tbl"))) {
+        let count: usize = table.attribute("rowCnt").unwrap().parse().unwrap();
+        let rows: Vec<_> = table
+            .children()
+            .filter(|n| n.has_tag_name((HP, "tr")))
+            .collect();
+        assert_eq!(rows.len(), count, "{label}: 행 수");
+        for (index, row) in rows.iter().enumerate() {
+            assert!(
+                row.children().any(|n| n.has_tag_name((HP, "tc"))),
+                "{label}: {index}번째 행에 셀이 없다"
+            );
+        }
+        let address = |node: roxmltree::Node, row: &str, col: &str| {
+            [row, col].map(|name| node.attribute(name).unwrap().to_string())
+        };
+        let cells: Vec<_> = rows
+            .iter()
+            .flat_map(|row| row.children())
+            .filter_map(|cell| cell.children().find(|n| n.has_tag_name((HP, "cellAddr"))))
+            .map(|n| address(n, "rowAddr", "colAddr"))
+            .collect();
+        let zones = table
+            .children()
+            .find(|n| n.has_tag_name((HP, "cellzoneList")));
+        for zone in zones.into_iter().flat_map(|n| n.children()) {
+            assert!(
+                cells.contains(&address(zone, "endRowAddr", "endColAddr")),
+                "{label}: 범위의 끝 주소에 셀이 없다"
+            );
+        }
+    }
+}
+
+/// 저장하고 다시 여는 모든 경로에서 표가 같다.
+fn assert_saves(core: &DocumentCore, label: &str) {
+    let before = shape(core);
+    let page = core.render_page_svg_native(0).unwrap();
+    let hwp = core
+        .export_hwp_native()
+        .unwrap_or_else(|e| panic!("{label}: HWP {e}"));
+    let hwpx = core
+        .export_hwpx_native()
+        .unwrap_or_else(|e| panic!("{label}: HWPX {e}"));
+    assert_eq!(shape(core), before, "{label}: 저장은 문서를 바꾸지 않는다");
+    assert_standard_rows(&hwpx, label);
+    let package = check_package(&hwpx, core.document());
+    assert!(package.is_ok(), "{label}: {}", package.summary());
+
+    let from_hwp = DocumentCore::from_bytes(&hwp).unwrap();
+    let from_hwpx = DocumentCore::from_bytes(&hwpx).unwrap();
+    let diff = diff_exported_hwpx_documents(
+        &hwpx_export_expected_document(core.document()),
+        from_hwpx.document(),
+    );
+    assert!(diff.is_empty(), "{label}: {diff:?}");
+    let hwpx_of_hwp = from_hwp
+        .export_hwpx_native()
+        .unwrap_or_else(|e| panic!("{label}: HWP를 다시 연 뒤 HWPX {e}"));
+    assert_standard_rows(&hwpx_of_hwp, label);
+    let again = from_hwpx.export_hwpx_native().unwrap();
+    let hwp_of_hwpx = from_hwpx.export_hwp_native().unwrap();
+    for (name, saved) in [
+        ("HWP", from_hwp),
+        ("HWPX", from_hwpx),
+        ("HWP→HWPX", DocumentCore::from_bytes(&hwpx_of_hwp).unwrap()),
+        ("HWPX→HWPX", DocumentCore::from_bytes(&again).unwrap()),
+        ("HWPX→HWP", DocumentCore::from_bytes(&hwp_of_hwpx).unwrap()),
+    ] {
+        assert_eq!(shape(&saved), before, "{label}: {name}");
+        assert_eq!(
+            saved.render_page_svg_native(0).unwrap(),
+            page,
+            "{label}: {name} 쪽 그림"
+        );
+    }
+}
+
+/// 한컴이 저장한 표본을 열어 (문서, 표가 든 문단, 표 경로)를 준다.
+fn hancom(name: &str) -> (DocumentCore, usize, Path) {
+    let core = open(&format!("{name}.hwpx"));
+    let at = core.document().sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find_map(|(para, p)| {
+            let control = p
+                .controls
+                .iter()
+                .position(|c| matches!(c, Control::Table(_)))?;
+            Some((para, control))
+        })
+        .unwrap();
+    (core, at.0, vec![(at.1, 0, 0)])
+}
+
+fn open(file: &str) -> DocumentCore {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cell_zones_hancom2024")
+        .join(file);
+    DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// 표의 행·열 수, 칸의 (행, 열, 줄 수, 칸 수, 너비, 높이), 범위.
+type Grid = ((u16, u16), Vec<(u16, u16, u16, u16, u32, u32)>, Vec<Area>);
+
+fn grid(core: &DocumentCore) -> Grid {
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    let t = found[0];
+    (
+        (t.row_count, t.col_count),
+        t.cells
+            .iter()
+            .map(|c| (c.row, c.col, c.row_span, c.col_span, c.width, c.height))
+            .collect(),
+        t.zones
+            .iter()
+            .map(|z| (z.start_row, z.start_col, z.end_row, z.end_col))
+            .collect(),
+    )
+}
+
+/// 칸의 크기를 뺀 격자.
+fn spans(core: &DocumentCore) -> Grid {
+    let (size, mut cells, zones) = grid(core);
+    for cell in &mut cells {
+        (cell.4, cell.5) = (0, 0);
+    }
+    (size, cells, zones)
+}
+
+#[test]
+fn a_merge_removes_rows_and_zones_like_hancom() {
+    for (before, area, after) in [
+        // 첫 행만 칠한 표: 합치면 둘째 행과 범위가 사라진다.
+        ("c1-0", (1, 0, 2, 1), "c1-m"),
+        ("c2-0", (1, 0, 2, 1), "c2-m"),
+        ("c3-0", (1, 0, 2, 1), "c3-m"),
+        // 합친 칸과 같은 범위: 남고 끝은 합친 칸의 주소다.
+        ("c5-wundo", (1, 0, 2, 1), "c1c-m"),
+    ] {
+        let (mut core, para, path) = hancom(before);
+        let start = grid(&core);
+        let undo = core.save_snapshot_native();
+        merge(&mut core, para, &path, area);
+        assert_eq!(grid(&core), grid(&hancom(after).0), "{before}→{after}");
+        assert_saves(&core, after);
+
+        let redo = core.save_snapshot_native();
+        core.restore_snapshot_native(undo).unwrap();
+        assert_eq!(grid(&core), start, "{before}: 되돌리기");
+        core.restore_snapshot_native(redo).unwrap();
+        assert_eq!(grid(&core), grid(&hancom(after).0), "{before}: 다시 실행");
+    }
+}
+
+#[test]
+fn a_zone_around_a_merged_cell_keeps_or_goes_like_hancom() {
+    for (area, after) in [
+        ((1, 0, 2, 1), "c6a-m"),
+        ((2, 0, 3, 1), "c6b-m"),
+        ((3, 0, 3, 1), "c6d-m"),
+        ((3, 1, 4, 1), "c6e-m"),
+    ] {
+        let (mut core, para, path) = new_table(5, 2);
+        zone(&mut core, para, &path, (1, 0, 3, 1), RED);
+        merge(&mut core, para, &path, area);
+        assert_eq!(spans(&core), spans(&hancom(after).0), "{after}");
+        assert_saves(&core, after);
+    }
+}
+
+#[test]
+fn splitting_a_merged_cell_grows_a_surviving_zone_like_hancom() {
+    for (before, after) in [("c1-0", "c5-split"), ("c5-wundo", "c5-wsplit")] {
+        let (mut core, para, path) = hancom(before);
+        merge(&mut core, para, &path, (1, 0, 2, 1));
+        core.split_table_cell_into_by_path_native(0, para, &path, 1, 0, 2, 2, true, false)
+            .unwrap();
+        assert_eq!(spans(&core), spans(&hancom(after).0), "{after}");
+        assert_saves(&core, after);
+    }
+}
+
+#[test]
+fn inserted_and_deleted_lines_move_zones_like_hancom() {
+    // (줄인지, 지우는지, 기준 번호, 뒤에 넣는지)
+    let cases = [
+        ((true, false, 0, false), "c4-up-r0"),
+        ((true, false, 1, false), "c4-up-r1"),
+        ((true, false, 1, true), "c4-low-r1"),
+        ((true, false, 3, true), "c4-low-r3"),
+        ((true, true, 0, false), "c4-del-r0"),
+        ((true, true, 1, false), "c4-del-r1"),
+        ((true, true, 2, false), "c4-del-r2"),
+        ((true, true, 3, false), "c4-del-r3"),
+        ((false, false, 1, false), "c4-left-c1"),
+        ((false, false, 1, true), "c4-right-c1"),
+        ((false, false, 3, true), "c4-right-c3"),
+        ((false, true, 1, false), "c4-del-c1"),
+        ((false, true, 3, false), "c4-del-c3"),
+    ];
+    for ((row, delete, index, after), name) in cases {
+        let (mut core, para, path) = hancom("c4-0");
+        core.edit_table_lines_by_path(0, para, &path, row, delete, index, after)
+            .unwrap();
+        assert_eq!(grid(&core), grid(&hancom(name).0), "{name}");
+        assert_saves(&core, name);
+    }
+    let (mut core, para, path) = new_table(4, 2);
+    zone(&mut core, para, &path, (1, 0, 1, 1), RED);
+    core.delete_table_row_native(0, para, path[0].0, 1).unwrap();
+    assert_eq!(spans(&core), spans(&hancom("c4-one-del").0));
+}
+
+/// 세로로만 합쳐도 마지막 셀이 사라진 행을 지운다. 셀이 없는 열은 그대로 둔다.
+#[test]
+fn only_rows_that_lost_every_cell_are_removed() {
+    let (mut core, para, path) = new_table(4, 2);
+    let height = grid(&core).1[2].5;
+    merge(&mut core, para, &path, (1, 0, 2, 0));
+    assert_eq!(grid(&core).0, (4, 2), "옆 칸이 시작하는 행은 남는다");
+    merge(&mut core, para, &path, (1, 1, 2, 1));
+    let (size, cells, _) = grid(&core);
+    assert_eq!(size, (3, 2));
+    let merged: Vec<_> = cells.iter().filter(|c| c.0 == 1).collect();
+    assert_eq!(merged.len(), 2);
+    for cell in merged {
+        assert_eq!((cell.2, cell.5), (1, height * 2), "합친 높이");
+    }
+    merge(&mut core, para, &path, (0, 0, 0, 1));
+    merge(&mut core, para, &path, (1, 0, 1, 1));
+    merge(&mut core, para, &path, (2, 0, 2, 1));
+    assert_eq!(grid(&core).0, (3, 2), "셀이 없는 열은 두고 연다");
+    assert_saves(&core, "셀 없는 열");
+}
+
+/// 한 줄짜리 셀이 없는 행도 합친 높이에서 빠지지 않는다.
+#[test]
+fn merging_staggered_cells_keeps_their_height() {
+    let (mut core, para, path) = new_table(4, 2);
+    let height = grid(&core).1[0].5;
+    merge(&mut core, para, &path, (0, 0, 1, 0));
+    merge(&mut core, para, &path, (2, 0, 3, 0));
+    merge(&mut core, para, &path, (1, 1, 2, 1));
+    merge(&mut core, para, &path, (0, 0, 3, 1));
+    let (size, cells, _) = grid(&core);
+    assert_eq!((size, cells.len()), ((1, 1), 1));
+    assert_eq!(cells[0].5, height * 4);
+}
+
+#[test]
+fn nested_and_repeated_header_tables_merge_the_same_way() {
+    let (mut core, para, outer) = new_table(3, 2);
+    let made: serde_json::Value = serde_json::from_str(
+        &core
+            .create_table_in_cell_by_path_native(0, para, &outer, 0, 3, 2, None, None, true)
+            .unwrap(),
+    )
+    .unwrap();
+    let inner: Path = made["cellPath"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            let at = |key: &str| step[key].as_u64().unwrap() as usize;
+            (at("controlIndex"), at("cellIndex"), at("cellParaIndex"))
+        })
+        .collect();
+    for path in [&inner, &outer] {
+        zone(&mut core, para, path, (1, 0, 2, 1), RED);
+        merge(&mut core, para, path, (1, 0, 2, 1));
+    }
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    for table in found {
+        assert_eq!((table.row_count, table.cells.len()), (2, 3));
+        let zone = &table.zones[0];
+        assert_eq!(
+            (zone.start_row, zone.start_col, zone.end_row, zone.end_col),
+            (1, 0, 1, 0)
+        );
+    }
+    assert_saves(&core, "칸 안의 표");
+
+    // 제목 줄 둘을 합치면 제목 줄 하나가 쪽마다 되풀이된다.
+    let (mut core, para, path) = new_table(80, 2);
+    for cell in 0..4 {
+        core.set_cell_properties_by_path_native(0, para, &path, cell, r#"{"isHeader":true}"#)
+            .unwrap();
+    }
+    core.set_table_properties_native(0, para, path[0].0, r#"{"repeatHeader":true}"#)
+        .unwrap();
+    assert!(core.page_count() > 1);
+    merge(&mut core, para, &path, (0, 0, 1, 1));
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    assert_eq!(found[0].row_count, 79);
+    assert_eq!(found[0].leading_header_rows(), vec![0]);
+    assert!(core.page_count() > 1);
+    assert_saves(&core, "제목 줄");
+}
+
+/// 합친 칸을 끝으로 하는 범위는 고른 블록과 같은 자리로 읽히고, 같은 자리에 다시 주면 바뀐다.
+#[test]
+fn a_zone_ending_at_a_merged_cell_is_found_by_the_selected_block() {
+    let (mut core, para, path) = new_table(5, 2);
+    zone(&mut core, para, &path, (1, 0, 3, 1), RED);
+    merge(&mut core, para, &path, (2, 0, 3, 1));
+    assert_eq!(grid(&core).2, [(1, 0, 2, 0)]);
+    let read = |core: &DocumentCore| -> serde_json::Value {
+        serde_json::from_str(
+            &core
+                .get_table_properties_native(0, para, path[0].0)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let zones = read(&core)["cellZones"].clone();
+    assert_eq!(zones[0]["endRow"], 2);
+    assert_eq!(zones[0]["endCol"], 1);
+    // 끝 칸보다 오른쪽에서 시작하는 셀도 범위의 모양으로 읽힌다.
+    let cell: serde_json::Value = serde_json::from_str(
+        &core
+            .get_cell_properties_by_cell_path_native(0, para, &path, 3)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cell["borderFillId"], zones[0]["borderFillId"]);
+    zone(&mut core, para, &path, (1, 0, 2, 1), BLUE);
+    assert_eq!(grid(&core).2, [(1, 0, 2, 0)]);
+    assert_ne!(
+        read(&core)["cellZones"][0]["borderFillId"],
+        zones[0]["borderFillId"]
+    );
+}
+
+/// 이미 셀이 없는 행이나 셀이 아닌 끝 주소를 가진 문서도 저장하면 한컴이 읽는 표가 된다.
+#[test]
+fn documents_that_already_have_empty_rows_are_saved_without_them() {
+    fn first_table(core: &mut DocumentCore, para: usize, control: usize) -> &mut Table {
+        match &mut core.document_mut().sections[0].paragraphs[para].controls[control] {
+            Control::Table(table) => table,
+            _ => panic!("표가 아니다"),
+        }
+    }
+    let (mut core, para, path) = new_table(6, 3);
+    core.insert_text_in_cell_native(0, para, path[0].0, 5, 0, 0, "합친 칸")
+        .unwrap();
+    let table = first_table(&mut core, para, path[0].0);
+    let height = table.cells[0].height;
+    table.merge_cells(1, 0, 3, 2).unwrap();
+    // 앞 버전이 남긴 모양: 셀이 없는 행에서 끝나거나 시작하고 끝 주소에 셀이 없다.
+    let fill = table.cells[0].border_fill_id;
+    for (start_row, end_row) in [(1, 1), (0, 2), (2, 4)] {
+        table.zones.push(rhwp::model::table::TableZone {
+            start_row,
+            start_col: 0,
+            end_row,
+            end_col: 2,
+            border_fill_id: fill,
+        });
+    }
+    let live = shape(&core);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let saved = DocumentCore::from_bytes(&bytes).unwrap();
+        let (size, cells, zones) = grid(&saved);
+        assert_eq!(size, (4, 3));
+        let merged = cells.iter().find(|c| c.0 == 1).unwrap();
+        assert_eq!((merged.2, merged.3, merged.5), (1, 3, height * 3));
+        assert_eq!(zones, [(1, 0, 1, 0), (0, 0, 1, 0), (1, 0, 2, 2)]);
+        let mut found = Vec::new();
+        tables(&saved.document().sections[0].paragraphs, &mut found);
+        assert_eq!(found[0].cells[3].paragraphs[0].text, "합친 칸");
+        assert_saves(&saved, "정리한 문서");
+    }
+    assert_eq!(shape(&core), live, "저장은 문서를 바꾸지 않는다");
+    let saved = core.export_hwpx_native().unwrap();
+    let diff = diff_exported_hwpx_documents(
+        &hwpx_export_expected_document(core.document()),
+        DocumentCore::from_bytes(&saved).unwrap().document(),
+    );
+    assert!(diff.is_empty(), "{diff:?}");
+}
+
+/// 앞 버전이 저장한 HWP는 고치지 않고 다시 저장해도 셀이 없는 행이 남지 않는다.
+#[test]
+fn an_unedited_hwp_with_an_empty_row_is_not_copied_as_is() {
+    let core = open("row-without-cells.hwp");
+    let (size, cells, zones) = grid(&core);
+    assert_eq!((size, cells.len(), zones), ((3, 2), 3, vec![(1, 0, 1, 1)]));
+    let saved = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+    let (size, cells, zones) = grid(&saved);
+    assert_eq!((size, cells.len(), zones), ((2, 2), 3, vec![(1, 0, 1, 0)]));
+    assert_saves(&saved, "앞 버전 HWP");
+}
+
+/// 행·열을 바꾸면 셀이 없던 열이 행이 된다. 그 행도 남기지 않는다.
+#[test]
+fn transposing_does_not_leave_rows_without_cells() {
+    let (mut core, para, path) = new_table(2, 3);
+    for row in 0..2 {
+        merge(&mut core, para, &path, (row, 0, row, 1));
+    }
+    assert_eq!(grid(&core).0, (2, 3));
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    let mut table = found[0].clone();
+    table.transpose_table_in_place().unwrap();
+    assert_eq!((table.row_count, table.col_count), (2, 2));
+    assert!(table.cells.iter().all(|cell| cell.row_span == 1));
+}
