@@ -315,8 +315,9 @@ fn reopen(
 }
 
 /// 넣은 문단 끝을 거절하면 뒤 문단과 잇는다. 이은 문단은 앞 문단의 모양을 쓴다. 앞 문단의 넣은 글을 먼저 거절해 비었어도
-/// 같아야 처리하는 순서와 관계없이 원래 모양이 돌아온다.
-fn join_next(paragraphs: &mut Vec<Paragraph>, index: usize) -> Result<(), HwpError> {
+/// 같아야 처리하는 순서와 관계없이 원래 모양이 돌아온다. 지운 문단 끝(`deleted`)이면 한글처럼 뒤 문단 맨 앞의 단 정의도
+/// 지운다.
+fn join_next(paragraphs: &mut Vec<Paragraph>, index: usize, deleted: bool) -> Result<(), HwpError> {
     if index + 1 >= paragraphs.len() {
         return Ok(());
     }
@@ -339,6 +340,13 @@ fn join_next(paragraphs: &mut Vec<Paragraph>, index: usize) -> Result<(), HwpErr
             p.tracking = None;
         }
     }
+    if deleted && !empty {
+        let next = &mut paragraphs[index + 1];
+        while let Some(at) = (next.controls.iter()).position(|c| matches!(c, Control::ColumnDef(_)))
+        {
+            next.remove_control(at);
+        }
+    }
     if paragraphs[index + 1]
         .controls
         .iter()
@@ -357,6 +365,106 @@ fn join_next(paragraphs: &mut Vec<Paragraph>, index: usize) -> Result<(), HwpErr
     Ok(())
 }
 
+/// 아직 닫히지 않은 삽입. `stored`는 원본 표지 번호, `mark`는 지금 조각의 번호다.
+struct OpenInsertion {
+    change: u32,
+    stored: u32,
+    mark: u32,
+}
+
+/// 삽입 안에 다른 삽입이 들었으면 한글처럼 겹치지 않는 조각으로 나눈다. 안쪽 글은 안쪽 삽입만의 것이라 바깥 삽입을
+/// 거절해도 남고, 바깥 삽입의 뒤쪽은 새 조각이 된다. 새 조각의 표지 번호는 저장기가 붙인다.
+fn separate_insertions(items: &mut Vec<TrackedAt>, open: &mut Vec<OpenInsertion>) {
+    let mut out: Vec<TrackedAt> = Vec::with_capacity(items.len());
+    for mut entry in items.drain(..) {
+        let pos = entry.pos;
+        match &mut entry.item {
+            TrackedItem::Hidden(fragment) => {
+                if let Some(tracking) = &mut fragment.tracking {
+                    separate_insertions(&mut tracking.items, open);
+                }
+            }
+            TrackedItem::Begin {
+                kind: tc::INSERT,
+                change,
+                mark,
+            } => {
+                if let Some(outer) = open.last() {
+                    let starts_here = |e: &TrackedAt| {
+                        e.pos == pos
+                            && matches!(e.item, TrackedItem::Begin { kind: tc::INSERT, change, mark }
+                                if (change, mark) == (outer.change, outer.mark))
+                    };
+                    if out.last().is_some_and(starts_here) {
+                        out.pop();
+                    } else {
+                        out.push(TrackedAt {
+                            pos,
+                            item: TrackedItem::End {
+                                kind: tc::INSERT,
+                                change: outer.change,
+                                mark: outer.mark,
+                                paraend: false,
+                            },
+                        });
+                    }
+                }
+                open.push(OpenInsertion {
+                    change: *change,
+                    stored: *mark,
+                    mark: *mark,
+                });
+            }
+            TrackedItem::End {
+                kind: tc::INSERT,
+                change,
+                mark,
+                paraend,
+            } => {
+                let Some(at) = open
+                    .iter()
+                    .rposition(|o| (o.change, o.stored) == (*change, *mark))
+                else {
+                    out.push(entry);
+                    continue;
+                };
+                let own = open.remove(at);
+                if at < open.len() {
+                    // 뒤에 시작한 삽입이 아직 열려 있다. 이 삽입은 그 시작에서 이미 닫았다.
+                    continue;
+                }
+                *mark = own.mark;
+                let paraend = *paraend;
+                // 안쪽 삽입과 함께 끝나 글이 남지 않은 뒤쪽 조각은 두지 않는다. 문단 끝만 이 삽입의 것이면 남긴다.
+                let empty = matches!(out.last(), Some(TrackedAt { pos: from, item: TrackedItem::Begin { kind: tc::INSERT, change, mark } })
+                        if *from == pos && (*change, *mark) == (own.change, own.mark))
+                    && matches!(out.iter().rev().nth(1), Some(TrackedAt { pos: at, item: TrackedItem::End { kind: tc::INSERT, change, paraend: ended, .. } })
+                        if *at == pos && *change != own.change && (*ended || !paraend));
+                if empty {
+                    out.pop();
+                } else {
+                    out.push(entry);
+                }
+                if let Some(outer) = open.last_mut() {
+                    outer.mark = 0;
+                    out.push(TrackedAt {
+                        pos,
+                        item: TrackedItem::Begin {
+                            kind: tc::INSERT,
+                            change: outer.change,
+                            mark: 0,
+                        },
+                    });
+                }
+                continue;
+            }
+            _ => {}
+        }
+        out.push(entry);
+    }
+    *items = out;
+}
+
 /// 목록의 문단에서 결정한 변경의 범위를 모두 처리하고 그 수를 돌려준다.
 pub(super) fn resolve(
     paragraphs: &mut Vec<Paragraph>,
@@ -364,17 +472,33 @@ pub(super) fn resolve(
 ) -> Result<usize, HwpError> {
     let erase = (decision.kind == tc::INSERT) != decision.accept;
     let mut count = 0;
+    if decision.kind == tc::INSERT {
+        for p in paragraphs.iter_mut().filter(|p| has_target(p, decision.id)) {
+            let items = &mut p.tracking.as_mut().ok_or_else(unsupported)?.items;
+            separate_insertions(items, &mut Vec::new());
+            // 안쪽 삽입이 모두 덮은 삽입은 제 글이 없어 표지까지 사라졌다. 처리할 글이 없는 결정으로 센다.
+            count += usize::from(!has_target(p, decision.id));
+        }
+    }
+    let loose_ends = if erase {
+        loose_field_ends(paragraphs)
+    } else {
+        Vec::new()
+    };
     for index in (0..paragraphs.len()).rev() {
         let ends = Ends::of(&paragraphs[index], decision, erase);
         let p = &mut paragraphs[index];
+        if erase && decision.kind == tc::DELETE {
+            spare_field_ends(p, decision);
+        }
         if erase || decision.hides(decision.kind, decision.id) {
-            while resolve_last(p, decision, erase)? {
+            while resolve_last(p, decision, erase, &loose_ends)? {
                 count += 1;
             }
         } else {
             count += strip(p, decision);
         }
-        ends.apply(paragraphs, index, erase)?;
+        ends.apply(paragraphs, index, decision, erase)?;
     }
     Ok(count)
 }
@@ -429,7 +553,8 @@ impl Ends {
                 ends.hidden.push((order, shape));
             }
         }
-        ends.visible = insert
+        // 보이는 채로 남긴 삭제도 문단 끝까지 지웠다고 적었으면 뒤 문단과 잇는다. 숨긴 삭제의 문단 끝은 위의 숨은 경계다.
+        ends.visible = (insert || (erase && !decision.hides(tc::DELETE, decision.id)))
             && reaches(items, items.len(), length(p), |item| {
                 own(item) && ends_paragraph(item)
             });
@@ -440,10 +565,11 @@ impl Ends {
         self,
         paragraphs: &mut Vec<Paragraph>,
         index: usize,
+        decision: &Decision,
         erase: bool,
     ) -> Result<(), HwpError> {
         if self.visible {
-            join_next(paragraphs, index)?;
+            join_next(paragraphs, index, decision.kind == tc::DELETE)?;
         }
         for (order, shape) in self.hidden.into_iter().rev() {
             let items = &mut paragraphs[index]
@@ -534,7 +660,159 @@ fn drop_end(p: &mut Paragraph, at: usize, decision: &Decision) {
     p.invalidate_layout_inputs();
 }
 
-fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<bool, HwpError> {
+/// 앞 문단에서 시작한 필드를 닫는 끝 표지의 필드 번호. 숨은 원문 안의 것도 든다.
+fn loose_field_ends(paragraphs: &[Paragraph]) -> Vec<u32> {
+    let mut ids = Vec::new();
+    for p in paragraphs {
+        ids.extend(p.orphan_field_ends.iter().map(|end| end.begin_id_ref));
+        for entry in p.tracking.iter().flat_map(|t| &t.items) {
+            if let TrackedItem::Hidden(fragment) = &entry.item {
+                ids.extend(loose_field_ends(std::slice::from_ref(fragment)));
+            }
+        }
+    }
+    ids
+}
+
+/// 필드의 시작과 끝 표지를 서로 다른 범위로 지우면 한글은 필드를 걷고 사이의 글을 남긴다. 끝 표지는 시작 표지를 지우는
+/// 범위가 함께 걷으므로, 끝 표지가 든 범위는 그 표지 앞뒤로 나눈다.
+fn spare_field_ends(p: &mut Paragraph, decision: &Decision) {
+    let slots = crate::serializer::body_text::control_stream_slots(p);
+    let ends = crate::serializer::body_text::field_stream_ends(p);
+    let Some(items) = p.tracking.as_ref().map(|t| &t.items) else {
+        return;
+    };
+    let mut open: Vec<(u32, u32)> = Vec::new();
+    let mut spans = Vec::new();
+    for entry in items {
+        match entry.item {
+            TrackedItem::Begin {
+                kind: tc::DELETE,
+                change,
+                mark,
+            } if change == decision.id => open.push((mark, entry.pos)),
+            TrackedItem::End {
+                kind: tc::DELETE,
+                change,
+                mark,
+                ..
+            } if change == decision.id => {
+                if let Some(at) = open.iter().rposition(|(m, _)| *m == mark) {
+                    spans.push((mark, open.remove(at).1, entry.pos));
+                }
+            }
+            _ => {}
+        }
+    }
+    let holding = |at: u32| (spans.iter()).find(|(_, from, to)| (*from..*to).contains(&at));
+    let mut cuts: Vec<(u32, u32)> = (p.field_ranges.iter().zip(&ends))
+        .filter(|(range, _)| p.spanning_field_id(range.control_idx).is_some())
+        .filter_map(|(range, end)| {
+            let (begin, _) = (*slots.get(range.control_idx)?)?;
+            let end = (*end)?;
+            let (first, last) = (holding(begin)?, holding(end)?);
+            (first != last).then_some((end, last.0))
+        })
+        .collect();
+    cuts.sort_unstable();
+    let Some(tracking) = p.tracking.as_mut() else {
+        return;
+    };
+    let items = &mut tracking.items;
+    for (end, mark) in cuts {
+        let entry = |pos, item| TrackedAt { pos, item };
+        let (kind, change) = (tc::DELETE, decision.id);
+        let at = items.partition_point(|e| e.pos <= end);
+        let after = end + crate::model::control::CTRL_CHAR_CODE_UNITS;
+        let closed = TrackedItem::End {
+            kind,
+            change,
+            mark,
+            paraend: false,
+        };
+        items.insert(at, entry(end, closed));
+        items.insert(
+            at + 1,
+            entry(after, TrackedItem::Begin { kind, change, mark }),
+        );
+    }
+}
+
+/// `pos` 앞에서 걷은 끝 표지의 폭.
+fn lifted_before(lifted: &[u32], pos: u32) -> u32 {
+    lifted.iter().filter(|&&end| end < pos).count() as u32
+        * crate::model::control::CTRL_CHAR_CODE_UNITS
+}
+
+/// 지운 것으로 정한 `[from, to)`를 떼어 낸다. 한글처럼 시작 표지만 범위에 든 누름틀·책갈피·메모는 필드를 걷고 남은 글을
+/// 본문에 두며, 필드 안의 글만 지우면 필드를 남긴다. 범위 뒤에서 함께 걷은 끝 표지의 자리(원래 축)를 돌려준다.
+fn erase_deleted(
+    p: &mut Paragraph,
+    from: u32,
+    mut to: u32,
+    loose_ends: &[u32],
+) -> Result<Vec<u32>, HwpError> {
+    let slots = crate::serializer::body_text::control_stream_slots(p);
+    let ends = crate::serializer::body_text::field_stream_ends(p);
+    let mut lifted = Vec::new();
+    for index in (0..p.controls.len()).rev() {
+        let starts_inside =
+            matches!(slots.get(index), Some(Some((at, _))) if (from..to).contains(at));
+        let Some((id, _)) = p.spanning_field_id(index).filter(|_| starts_inside) else {
+            continue;
+        };
+        let removed = match p.field_ranges.iter().position(|r| r.control_idx == index) {
+            Some(range) => {
+                let end = ends[range].ok_or_else(unsupported)?;
+                if end < to {
+                    continue;
+                }
+                lifted.push(end);
+                p.unwrap_field_control(index)
+            }
+            // 다른 문단이나 숨은 원문에서 닫히는 필드는 짝을 함께 걷을 수 없다.
+            None => !loose_ends.contains(&id) && p.remove_unclosed_field_begin(index),
+        };
+        if !removed {
+            return Err(unsupported());
+        }
+        to -= crate::model::control::CTRL_CHAR_CODE_UNITS;
+    }
+    if from == to {
+        return Ok(lifted);
+    }
+    let start = p.char_offsets.partition_point(|&at| at < from);
+    let stop = p.char_offsets.partition_point(|&at| at < to);
+    let text: u32 = (p.text.chars().skip(start).take(stop - start))
+        .map(Paragraph::char_stream_len)
+        .sum();
+    if inside_closed_field(p, from) || inside_closed_field(p, to) {
+        // 링크처럼 나누면 되살아나지 않는 필드는 안쪽 글만 지운다. 링크 글이 하나도 남지 않는 범위는 받지 않는다.
+        let within = p.field_ranges.iter().any(|r| {
+            r.start_char_idx <= start
+                && stop <= r.end_char_idx
+                && stop - start < r.end_char_idx - r.start_char_idx
+        });
+        if !within || text != to - from || p.char_offsets.get(start) != Some(&from) {
+            return Err(unsupported());
+        }
+        p.delete_text_at(start, stop - start);
+        return Ok(lifted);
+    }
+    if (cut_span(p, from, to)?.controls.iter())
+        .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+    {
+        return Err(unsupported());
+    }
+    Ok(lifted)
+}
+
+fn resolve_last(
+    p: &mut Paragraph,
+    decision: &Decision,
+    erase: bool,
+    loose_ends: &[u32],
+) -> Result<bool, HwpError> {
     let Some(items) = p.tracking.as_ref().map(|t| &t.items) else {
         return Ok(false);
     };
@@ -600,11 +878,14 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
         .ok_or_else(unsupported)?;
     let (from, to) = (marks.remove(begin).pos, closing.pos);
     let end = end - 1;
+    let mut lifted = Vec::new();
     let ending = matches!(closing.item, TrackedItem::End { paraend: true, .. });
     // 지우는 삽입이 문단 끝은 두고 글만 덮으면, 그 끝을 숨기는 다른 삭제는 남아야 한다.
     let spares_end = decision.kind == tc::INSERT && !ending && meets_break && to == flat_end;
     if erase {
-        if from < to
+        if from < to && decision.kind == tc::DELETE {
+            lifted = erase_deleted(p, from, to, loose_ends)?;
+        } else if from < to
             && cut_span(p, from, to)?
                 .controls
                 .iter()
@@ -647,7 +928,7 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
         }
         for mark in &mut marks {
             mark.pos = if mark.pos >= to {
-                mark.pos - (to - from)
+                mark.pos - (to - from) - lifted_before(&lifted, mark.pos)
             } else {
                 mark.pos.min(from)
             };
@@ -655,8 +936,10 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
     }
     items.extend(fold(p, marks, decision)?);
     let after = length(p);
+    let whole = lifted_before(&lifted, u32::MAX);
     for entry in &mut tail {
-        entry.pos = entry.pos + after - before;
+        let pulled = lifted_before(&lifted, entry.pos + shift);
+        entry.pos = entry.pos + after + whole - before - pulled;
     }
     items.extend(tail);
     p.tracking = history(items);
@@ -954,6 +1237,411 @@ mod tests {
                     &got[at.saturating_sub(20)..(at + 20).min(got.len())],
                     &want[at.saturating_sub(20)..(at + 20).min(want.len())]
                 );
+            }
+        }
+    }
+
+    /// 한글 2024(Windows)가 누름틀·책갈피·메모의 앞쪽, 링크 글의 일부, 문단 끝, 단 정의가 든 문단, 각주에 걸쳐 기록한
+    /// 삭제 하나와 그 파일을 모두 적용한 결과.
+    const RECORDED: &[u8] =
+        include_bytes!("../../../../tests/fixtures/tracked_deletion_across_fields/recorded.hwpx");
+    const ACCEPTED: &[u8] =
+        include_bytes!("../../../../tests/fixtures/tracked_deletion_across_fields/accepted.hwpx");
+    /// 갑의 삽입 안에 을의 삽입이 든 문단, 따로 놓인 문단, 을의 삭제가 든 문단.
+    const NESTED: &[u8] = include_bytes!(
+        "../../../../tests/fixtures/tracked_deletion_across_fields/nested-insertions.hwpx"
+    );
+
+    fn open(bytes: &[u8]) -> DocumentCore {
+        let mut core = DocumentCore::new_empty();
+        core.set_document(crate::parser::hwpx::parse_hwpx(bytes).unwrap());
+        core
+    }
+
+    /// 문단마다 글과 남은 필드(감싼 글), 단 정의·새 번호·각주의 수.
+    fn outline(document: &Document) -> Vec<String> {
+        let paragraphs = &document.sections[0].paragraphs;
+        let describe = |p: &Paragraph| {
+            let chars: Vec<char> = p.text.chars().collect();
+            let fields: Vec<String> = (p.controls.iter().enumerate())
+                .filter_map(|(index, c)| match c {
+                    Control::Field(f) => {
+                        let range = p.field_ranges.iter().find(|r| r.control_idx == index);
+                        let text = range.map(|r| {
+                            chars[r.start_char_idx..r.end_char_idx]
+                                .iter()
+                                .collect::<String>()
+                        });
+                        Some(format!("{:?}:{text:?}", f.field_type))
+                    }
+                    Control::ColumnDef(_) => Some("단".into()),
+                    Control::NewNumber(_) => Some("새 번호".into()),
+                    Control::Footnote(_) => Some("각주".into()),
+                    _ => None,
+                })
+                .collect();
+            assert!(p.orphan_field_ends.is_empty(), "{}", p.text);
+            format!("{} {fields:?}", p.text)
+        };
+        paragraphs.iter().map(describe).collect()
+    }
+
+    fn reopened(document: &Document) -> [Document; 3] {
+        let hwp = crate::serializer::serialize_document(document).unwrap();
+        let hwpx = crate::serializer::hwpx::serialize_hwpx(document).unwrap();
+        [
+            document.clone(),
+            crate::parser::parse_hwp(&hwp).unwrap(),
+            crate::parser::hwpx::parse_hwpx(&hwpx).unwrap(),
+        ]
+    }
+
+    #[test]
+    fn accepting_a_deletion_across_fields_matches_hancom() {
+        let want = outline(&open(ACCEPTED).document);
+        for source in reopened(&open(RECORDED).document) {
+            let mut core = DocumentCore::new_empty();
+            core.set_document(source.clone());
+            let before = outline(&core.document);
+            core.decide_text_change(1, true).unwrap();
+            assert!(!tc::has_changes(&core.document.doc_info));
+            for p in &core.document.sections[0].paragraphs {
+                assert_eq!(p.char_count, p.stream_len() + 1, "{}", p.text);
+                assert!(p.tracking.is_none(), "{}", p.text);
+            }
+            for document in reopened(&core.document) {
+                assert_eq!(outline(&document), want);
+            }
+            let mut core = DocumentCore::new_empty();
+            core.set_document(source);
+            core.decide_text_change(1, false).unwrap();
+            for document in reopened(&core.document) {
+                assert_eq!(outline(&document), before);
+            }
+        }
+    }
+
+    /// HWP에서는 필드의 끝 표지도 지운 범위로 남는다. 그 범위가 바깥 글까지 이어질 수도 있다.
+    #[test]
+    fn a_field_deleted_by_two_ranges_leaves_the_text_between_them() {
+        for (reach, want) in [(0, "일 앞글자 뒷글자"), (2, "일 앞글자글자")] {
+            let mut core = open(RECORDED);
+            let p = &mut core.document.sections[0].paragraphs[1];
+            let end = crate::serializer::body_text::field_stream_ends(p)[0].unwrap();
+            let items = &mut p.tracking.as_mut().unwrap().items;
+            items.retain(|e| !matches!(e.item, TrackedItem::End { .. }) || e.pos < end);
+            items.extend(markers(tc::DELETE, 1, end, end + 8 + reach));
+            core.decide_text_change(1, true).unwrap();
+            for document in reopened(&core.document) {
+                let p = &document.sections[0].paragraphs[1];
+                assert_eq!(p.text, want);
+                assert!(p.controls.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_after_a_lifted_field_keeps_its_text() {
+        let when = "2026-12-28T01:00:00Z";
+        let mut core = open(RECORDED);
+        let info = &mut core.document.doc_info;
+        let author = author_record(info, "을").unwrap();
+        let change = record(info, tc::INSERT, author, when);
+        let p = &mut core.document.sections[0].paragraphs[1];
+        assert_eq!(p.text, "일 앞글자 누름틀글자 뒷글자");
+        // 필드 끝 표지 앞의 '자'와 뒤의 '뒷'을 을의 삽입으로 둔다.
+        let at = |index: usize| (p.char_offsets[index], p.char_offsets[index] + 1);
+        let (inside, outside) = (at(10), at(12));
+        let items = &mut p.tracking.as_mut().unwrap().items;
+        let place = items.len() - 1;
+        items.splice(
+            place..place,
+            markers(tc::INSERT, change, inside.0, inside.1),
+        );
+        items.extend(markers(tc::INSERT, change, outside.0, outside.1));
+        core.decide_text_change(1, true).unwrap();
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[1].text, "일 앞글 글자");
+    }
+
+    #[test]
+    fn a_field_closed_in_another_paragraph_is_not_cut_in_half() {
+        let mut core = open(RECORDED);
+        let paragraphs = &mut core.document.sections[0].paragraphs;
+        let id = paragraphs[3].spanning_field_id(0).unwrap().0;
+        paragraphs[13]
+            .orphan_field_ends
+            .push(crate::model::paragraph::OrphanFieldEnd {
+                begin_id_ref: id,
+                ..Default::default()
+            });
+        // 앞선 문단까지 처리하다 거절해도 저장한 결과가 한 바이트도 바뀌지 않아야 한다.
+        let saved = |document: &Document| {
+            (
+                crate::serializer::serialize_document(document).unwrap(),
+                crate::serializer::hwpx::serialize_hwpx(document).unwrap(),
+            )
+        };
+        let before = saved(&core.document);
+        assert!(core.decide_text_change(1, true).is_err());
+        assert!(saved(&core.document) == before);
+    }
+
+    #[test]
+    fn deciding_an_insertion_keeps_another_reviewers_insertion_inside_it() {
+        let texts = |document: &Document| -> Vec<String> {
+            let paragraphs = document.sections[0].paragraphs[1..4].iter();
+            paragraphs.map(|p| p.text.clone()).collect()
+        };
+        for source in reopened(&open(NESTED).document) {
+            let opened = || {
+                let mut core = DocumentCore::new_empty();
+                core.set_document(source.clone());
+                core
+            };
+            // 갑을 거절하면 갑의 글만 사라지고 을의 글은 삽입 기록으로 남는다.
+            let mut core = opened();
+            core.decide_text_change(1, false).unwrap();
+            let left = ["겹침 앞 을둘  뒤", "나눔 앞 을둘  뒤", "지움 앞  뒤"];
+            for document in reopened(&core.document) {
+                assert_eq!(texts(&document), left);
+                let mut core = DocumentCore::new_empty();
+                core.set_document(document);
+                assert_eq!(tc::change_records(&core.document.doc_info).count(), 1);
+                core.decide_text_change(1, false).unwrap();
+                assert_eq!(
+                    texts(&core.document),
+                    ["겹침 앞  뒤", "나눔 앞  뒤", "지움 앞  뒤"]
+                );
+            }
+            // 을의 글을 먼저 수락하면 본문이 되어, 갑을 거절해도 남는다.
+            let mut core = opened();
+            core.decide_text_change(2, true).unwrap();
+            for document in reopened(&core.document) {
+                let mut core = DocumentCore::new_empty();
+                core.set_document(document);
+                core.decide_text_change(1, false).unwrap();
+                assert_eq!(texts(&core.document), left);
+            }
+            // 을을 거절하면 을의 글만 사라지고 갑의 앞뒤 글은 갑의 기록으로 남는다.
+            let mut core = opened();
+            core.decide_text_change(2, false).unwrap();
+            assert_eq!(texts(&core.document)[0], "겹침 앞 갑하나 갑셋 뒤");
+            core.decide_text_change(1, false).unwrap();
+            assert_eq!(texts(&core.document)[0], "겹침 앞  뒤");
+        }
+    }
+
+    #[test]
+    fn an_insertion_fully_covered_by_another_only_loses_its_record() {
+        let when = "2026-12-28T01:00:00Z";
+        for accept in [true, false] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.insert_text_native(0, 0, 0, "앞을뒤").unwrap();
+            let info = &mut core.document.doc_info;
+            for name in ["갑", "을"] {
+                let author = author_record(info, name).unwrap();
+                record(info, tc::INSERT, author, when);
+            }
+            let p = &mut core.document.sections[0].paragraphs[0];
+            let at = p.char_offsets[1];
+            let [outer_begin, outer_end] = markers(tc::INSERT, 1, at, at + 1);
+            let [begin, end] = markers(tc::INSERT, 2, at, at + 1);
+            p.tracking = history(vec![outer_begin, begin, end, outer_end]);
+            core.decide_text_change(1, accept).unwrap();
+            assert_eq!(core.document.sections[0].paragraphs[0].text, "앞을뒤");
+            assert_eq!(tc::change_records(&core.document.doc_info).count(), 1);
+            core.decide_text_change(1, false).unwrap();
+            assert_eq!(core.document.sections[0].paragraphs[0].text, "앞뒤");
+        }
+    }
+
+    /// 본문과 표의 두 칸에 세 사람의 삽입을 세 겹으로 두고, 결정하는 순서와 수락·거절을 모두 바꿔 본다.
+    #[test]
+    fn three_nested_insertions_in_body_and_cells_keep_each_authors_text() {
+        const LETTERS: &str = "앞가나다라마뒤";
+        let when = "2026-12-28T01:00:00Z";
+        // 글자마다 그 글을 넣은 사람. 0은 원래 있던 글이다.
+        let owners = [0, 1, 2, 3, 2, 1, 0];
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.create_table_native(0, 0, 0, 1, 2).unwrap();
+        for name in ["갑", "을", "병"] {
+            let info = &mut core.document.doc_info;
+            let author = author_record(info, name).unwrap();
+            record(info, tc::INSERT, author, when);
+        }
+        fn table(document: &mut Document) -> &mut crate::model::table::Table {
+            let paragraphs = &mut document.sections[0].paragraphs;
+            let mut controls = paragraphs.iter_mut().flat_map(|p| &mut p.controls);
+            let table = controls.find_map(|c| match c {
+                Control::Table(table) => Some(table),
+                _ => None,
+            });
+            table.unwrap()
+        }
+        fn texts(document: &mut Document) -> [String; 3] {
+            let body = document.sections[0].paragraphs.last().unwrap().text.clone();
+            let [left, right] = &table(document).cells[..] else {
+                panic!("두 칸이 아니다");
+            };
+            let cell = |c: &crate::model::table::Cell| c.paragraphs[0].text.clone();
+            [body, cell(left), cell(right)]
+        }
+        let nest = |p: &mut Paragraph| {
+            assert!(p.text.is_empty());
+            p.insert_text_at(0, LETTERS);
+            let at = |index: usize| p.char_offsets[index];
+            let [a, a_end] = markers(tc::INSERT, 1, at(1), at(6));
+            let [b, b_end] = markers(tc::INSERT, 2, at(2), at(5));
+            let [c, c_end] = markers(tc::INSERT, 3, at(3), at(4));
+            p.tracking = history(vec![a, b, c, c_end, b_end, a_end]);
+        };
+        nest(core.document.sections[0].paragraphs.last_mut().unwrap());
+        for cell in &mut table(&mut core.document).cells {
+            nest(&mut cell.paragraphs[0]);
+        }
+        let orders = [
+            [1, 2, 3],
+            [1, 3, 2],
+            [2, 1, 3],
+            [2, 3, 1],
+            [3, 1, 2],
+            [3, 2, 1],
+        ];
+        for source in reopened(&core.document) {
+            for order in orders {
+                for choice in 0..8 {
+                    let mut core = DocumentCore::new_empty();
+                    core.set_document(source.clone());
+                    let mut rejected = Vec::new();
+                    for (turn, &who) in order.iter().enumerate() {
+                        let accept = choice & (1 << who >> 1) != 0;
+                        let id = who - order[..turn].iter().filter(|&&o| o < who).count() as u32;
+                        core.decide_text_change(id, accept).unwrap();
+                        if !accept {
+                            rejected.push(who);
+                        }
+                        let want: String = (LETTERS.chars().zip(owners))
+                            .filter(|(_, owner)| !rejected.contains(owner))
+                            .map(|(c, _)| c)
+                            .collect();
+                        for mut document in reopened(&core.document) {
+                            let left = 2 - turn;
+                            assert_eq!(tc::change_records(&document.doc_info).count(), left);
+                            let case = format!("{order:?} {choice} {turn}");
+                            for text in texts(&mut document) {
+                                assert_eq!(text, want, "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 칸 안의 같은 삭제도 본문과 같게 처리하고, 칸 하나라도 처리할 수 없으면 문서를 그대로 둔다.
+    #[test]
+    fn a_deletion_across_fields_in_table_cells_is_decided_whole() {
+        fn cells(document: &mut Document) -> &mut Vec<crate::model::table::Cell> {
+            let paragraphs = &mut document.sections[0].paragraphs;
+            let mut controls = paragraphs.iter_mut().flat_map(|p| &mut p.controls);
+            let table = controls.find_map(|c| match c {
+                Control::Table(table) => Some(&mut table.cells),
+                _ => None,
+            });
+            table.unwrap()
+        }
+        let mut core = open(RECORDED);
+        let fields = core.document.sections[0].paragraphs[1..5].to_vec();
+        cells(&mut core.document)[0].paragraphs = fields[..2].to_vec();
+        cells(&mut core.document)[1].paragraphs = fields[2..].to_vec();
+        let texts = |document: &mut Document| -> Vec<String> {
+            let paragraphs = cells(document).iter().flat_map(|c| &c.paragraphs);
+            paragraphs.map(|p| p.text.clone()).collect()
+        };
+        let before = texts(&mut core.document);
+        let source = core.document.clone();
+        for (accept, want) in [
+            (
+                true,
+                vec![
+                    "일 앞글자 뒷글자".to_string(),
+                    "이 앞글자 뒷글자".into(),
+                    "삼 앞자들 뒷글자".into(),
+                    "사 앞글자 하이글자 뒷글자".into(),
+                ],
+            ),
+            (false, before),
+        ] {
+            let mut core = DocumentCore::new_empty();
+            core.set_document(source.clone());
+            core.decide_text_change(1, accept).unwrap();
+            for mut document in reopened(&core.document) {
+                assert_eq!(texts(&mut document), want);
+            }
+        }
+        let mut core = DocumentCore::new_empty();
+        core.set_document(source);
+        // 둘째 칸의 링크를 반만 지우는 범위로 바꾼다.
+        let p = &mut cells(&mut core.document)[1].paragraphs[1];
+        let begin = crate::serializer::body_text::control_stream_slots(p)[0]
+            .unwrap()
+            .0;
+        p.tracking = history(markers(tc::DELETE, 1, begin - 1, begin + 10).to_vec());
+        let before = crate::serializer::serialize_document(&core.document).unwrap();
+        assert!(core.decide_text_change(1, true).is_err());
+        let after = crate::serializer::serialize_document(&core.document).unwrap();
+        assert!(before == after);
+    }
+
+    /// 갑의 삽입 안에서 을이 글을 치다 문단을 나눴으면, 나눈 문단 끝도 을의 것이다.
+    #[test]
+    fn a_nested_paragraph_break_follows_its_own_author() {
+        let when = "2026-12-28T01:00:00Z";
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "앞갑을둘셋뒤").unwrap();
+        core.split_paragraph_native(0, 0, 3, None).unwrap();
+        for name in ["갑", "을"] {
+            let info = &mut core.document.doc_info;
+            let author = author_record(info, name).unwrap();
+            record(info, tc::INSERT, author, when);
+        }
+        core.document.doc_info.raw_stream_dirty = true;
+        let paragraphs = &mut core.document.sections[0].paragraphs;
+        let spans = |p: &Paragraph, ranges: [(usize, usize); 2], paraend: bool| {
+            let at = |i: usize| p.char_offsets.get(i).copied().unwrap_or(length(p));
+            let [outer, inner] = [0, 1].map(|i| {
+                let (from, to) = ranges[i];
+                let [begin, mut end] = markers(tc::INSERT, i as u32 + 1, at(from), at(to));
+                if let TrackedItem::End { paraend: ends, .. } = &mut end.item {
+                    *ends = paraend;
+                }
+                (begin, end)
+            });
+            history(vec![outer.0, inner.0, inner.1, outer.1])
+        };
+        paragraphs[0].tracking = spans(&paragraphs[0], [(1, 3), (2, 3)], true);
+        paragraphs[1].tracking = spans(&paragraphs[1], [(0, 2), (0, 1)], false);
+        let texts = |document: &Document| -> Vec<String> {
+            let paragraphs = document.sections[0].paragraphs.iter();
+            paragraphs.map(|p| p.text.clone()).collect()
+        };
+        assert_eq!(texts(&core.document), ["앞갑을", "둘셋뒤"]);
+        for source in reopened(&core.document) {
+            for (id, want) in [(1, vec!["앞을", "둘뒤"]), (2, vec!["앞갑셋뒤"])] {
+                let mut core = DocumentCore::new_empty();
+                core.set_document(source.clone());
+                core.decide_text_change(id, false).unwrap();
+                for document in reopened(&core.document) {
+                    assert_eq!(texts(&document), want);
+                    let mut core = DocumentCore::new_empty();
+                    core.set_document(document);
+                    core.decide_text_change(1, false).unwrap();
+                    assert_eq!(texts(&core.document), ["앞뒤"]);
+                }
             }
         }
     }

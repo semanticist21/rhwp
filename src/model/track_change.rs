@@ -707,11 +707,38 @@ impl ParagraphTracking {
             if !joined {
                 break;
             }
-            self.items.pop();
-            incoming.remove(0);
+            let begin = incoming.remove(0).item;
+            let end = self.items.pop().map(|t| t.item);
+            if let (
+                Some(TrackedItem::End { mark, .. }),
+                TrackedItem::Begin {
+                    kind,
+                    change,
+                    mark: old,
+                },
+            ) = (end, begin)
+            {
+                rename_end(&mut incoming, (kind, change, old), mark);
+            }
         }
         self.items.extend(incoming);
     }
+}
+
+/// 이은 영역의 끝 표지(숨은 조각 안의 것도)를 앞쪽 시작 표지의 번호로 맞춘다.
+fn rename_end(items: &mut [TrackedAt], own: (u8, u32, u32), to: u32) -> bool {
+    items.iter_mut().any(|t| match &mut t.item {
+        TrackedItem::End {
+            kind, change, mark, ..
+        } if (*kind, *change, *mark) == own => {
+            *mark = to;
+            true
+        }
+        TrackedItem::Hidden(hidden) => {
+            (hidden.tracking.as_mut()).is_some_and(|inner| rename_end(&mut inner.items, own, to))
+        }
+        _ => false,
+    })
 }
 
 /// 열린 채 남은 영역 (종류, 기록 번호, 표지 번호).
