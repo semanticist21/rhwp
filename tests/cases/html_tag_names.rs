@@ -192,3 +192,19 @@ fn unquoted_spans_and_missing_cells_become_a_whole_grid() {
     );
     assert_eq!(cells(&wide).len(), 19);
 }
+
+#[test]
+fn copied_table_keeps_a_last_row_that_only_merged_cells_cover() {
+    let core = pasted("<table><tr><td rowspan=2>a</td><td rowspan=2>b</td></tr><tr></tr></table>");
+    let at = core.document().sections[0]
+        .paragraphs
+        .iter()
+        .position(|p| !p.controls.is_empty())
+        .unwrap();
+    let html = core.export_control_html_native(0, at, &[], 0).unwrap();
+    assert_eq!(html.matches("<tr>").count(), 2, "{html}");
+    assert_eq!(
+        cells(&html),
+        [cell(0, 0, 2, 1, &["a"]), cell(0, 1, 2, 1, &["b"])]
+    );
+}
