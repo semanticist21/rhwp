@@ -585,9 +585,10 @@ fn a_deletion_over_only_the_start_of_a_field_leaves_no_loose_end() {
 }
 
 /// 문단 끝에 있는 필드의 글을 모두 지우고 HWPX로 저장해도 숨은 글은 필드 안에 남아야 한다.
+/// 글이 하나도 남지 않은 링크에는 지운 글을 되돌리지 못해 거절한다.
 #[test]
 fn text_deleted_from_a_whole_field_returns_into_the_field() {
-    for field in FIELDS {
+    for field in [FieldType::Bookmark, FieldType::Memo] {
         all_right(
             "가나<(다)>\\라마/",
             field,

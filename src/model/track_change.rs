@@ -810,10 +810,10 @@ pub fn lift_tracking_tags(para: &mut Paragraph) {
         ));
         events.push((
             tag.end.min(text_end),
-            if paraend {
-                3
-            } else if tag.start >= tag.end {
+            if tag.start >= tag.end.min(text_end) {
                 2
+            } else if paraend {
+                3
             } else {
                 0
             },
