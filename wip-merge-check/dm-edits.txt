@@ -1,0 +1,17 @@
+samples/hwp3-sample16-hwp5.hwp|insrow
+samples/issue3587/b-labnote-repeated.hwp|delrow
+samples/issue6900/156521182-covid-press-clarification.hwp|delrow
+samples/issue6900/156521182-covid-press-clarification.hwp|inscol
+samples/issue6900/156521182-covid-press-clarification.hwp|split
+samples/issue6900/156521182-covid-press-clarification.hwp|cell
+samples/issue6900/156521182-covid-press-clarification.hwp|enter
+samples/issue6900/156521182-covid-press-clarification.hwp|type
+samples/issue6900/156521182-covid-press-clarification.hwp|para
+samples/issue7626/sample-document.hwpx|insrow
+samples/rnote/labnote-001-cp-01.hwp|delrow
+samples/task2097/rowbreak_midpage_declared_fits.hwpx|insrow
+samples/hwp3-sample5-hwp5.hwp|para
+samples/hwpx/hancom-hwp/[2027] 온새미로 1 본교재.hwp|type
+samples/hwpx/hancom-hwp/[2027] 온새미로 1 본교재.hwp|para
+samples/issue6023/30269_reform_recommendation.hwp|insrow
+samples/issue6844/30269-anticorruption-recommendation-toc.hwp|insrow
