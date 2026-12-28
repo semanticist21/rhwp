@@ -19,6 +19,8 @@ pub(in crate::renderer::layout) struct FragmentBlockFlow {
     paragraphs: Vec<(f64, bool)>,
     /// 화면에만 있는 안내문 줄이 뒤 문단을 민 거리.
     guide_shift: f64,
+    /// 쪽 경계가 문단 안을 지나지 않았다. 이런 조각은 온전한 칸처럼 제 띠 안에서 정렬한다.
+    pub(in crate::renderer::layout) whole_paragraphs: bool,
 }
 
 impl FragmentBlockFlow {
@@ -98,6 +100,7 @@ impl LayoutEngine {
             lines.drain(..ranges[first].0.min(lines.len()));
         }
         let mut flow = self.fragment_block_flow(paragraphs, &composed, first, styles)?;
+        flow.whole_paragraphs = !continued && !continues;
         if continued {
             // 앞 간격은 문단이 시작한 조각에 있다.
             let lead = flow.flow.paragraph_origins[0];
@@ -174,6 +177,7 @@ impl LayoutEngine {
             flow,
             paragraphs,
             guide_shift: 0.0,
+            whole_paragraphs: true,
         })
     }
 }

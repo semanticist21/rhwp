@@ -679,13 +679,33 @@ fn a_continued_row_span_cell_keeps_the_order_and_place_of_its_paragraphs() {
     let a = row_span_cell_tops(&wide, 2)[0].expect("A0");
     assert!((a - 201.8).abs() < 4.0, "칸 간격 150 A0 {a}");
 
-    // 넷째 문단에 글을 길게 넣어 4쪽이 그 문단의 가운데 줄에서 시작해도 표 B0은 "가능성" 위에 있다.
+    // 넷째 문단에 글을 길게 넣어 다음 쪽이 그 문단의 가운데 줄에서 시작해도 B0은 "가능성" 위에 있다.
     for (case, mut doc) in [("150", wide), ("600", wider)] {
         type_long_text(&mut doc);
-        let [_, _, Some(b), Some(possible)] = row_span_cell_tops(&doc, 3) else {
-            panic!("{case}: 다섯째 문단이 4쪽에 놓인다");
+        let tops = (3..doc.page_count())
+            .map(|page| row_span_cell_tops(&doc, page))
+            .find(|tops| tops[2].is_some());
+        let Some([_, _, Some(b), Some(possible)]) = tops else {
+            panic!("{case}: 표 B와 그 문단의 글이 한 쪽에 놓인다");
         };
         assert!((possible - b - 16.0).abs() < 1.0, "{case}: {b} {possible}");
+    }
+}
+
+/// 병합 칸 옆이나 아래 행을 고쳐도 병합 칸의 조각은 저장하고 다시 연 문서와 같은 자리에 놓인다.
+#[test]
+fn a_continued_row_span_cell_keeps_its_place_while_another_cell_is_edited() {
+    for (cell, repeat) in [(40, 1), (40, 2), (45, 2), (47, 4), (51, 1)] {
+        let live = wide_spacing_typed(cell, repeat);
+        let saved = HwpDocument::new(&live.export_hwp_native().expect("저장")).expect("열기");
+        let [live, saved] = [&live, &saved].map(|doc| row_span_cell_tops(doc, 2));
+        for (live, saved) in live.iter().zip(saved) {
+            let (live, saved) = (live.expect("3쪽"), saved.expect("3쪽"));
+            assert!(
+                (live - saved).abs() < 3.0,
+                "칸 {cell} {repeat}번: {live} {saved}"
+            );
+        }
     }
 }
 

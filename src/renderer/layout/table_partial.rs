@@ -2848,6 +2848,14 @@ impl LayoutEngine {
                 .map_or((total_content_height, centered_content_height), |flow| {
                     (flow.height(), flow.height())
                 });
+            let effective_align = if fragment_flow
+                .as_ref()
+                .is_some_and(|flow| flow.whole_paragraphs)
+            {
+                cell.vertical_align
+            } else {
+                effective_align
+            };
             let first_source_band_owns_position = first_source_lead > 0.0
                 && matches!(effective_align, VerticalAlign::Top)
                 && !matches!(cell.vertical_align, VerticalAlign::Top);
