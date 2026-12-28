@@ -1953,8 +1953,8 @@ impl Table {
     }
 
     /// 칸 간격을 바꾸고 표 크기를 맞춘다. 한컴은 셀 크기를 두고 표 크기만 바꾼다. 간격을 넣어 적은 병합 셀은 간격을
-    /// 줄여도 그 크기를 지키므로 그 줄과 칸이 남는 만큼 커진다.
-    pub(crate) fn set_cell_spacing(&mut self, spacing: i16) {
+    /// 줄여도 그 크기를 지키므로 그 줄과 칸이 남는 만큼 커진다. `content_rows`는 줄마다 글이 필요로 하는 높이다.
+    pub(crate) fn set_cell_spacing(&mut self, spacing: i16, content_rows: &[HwpUnit]) {
         if self.cell_spacing == spacing {
             return;
         }
@@ -1965,11 +1965,11 @@ impl Table {
         let unspaced = i64::from(self.common.width)
             + i64::from(self.grid_cell_spacing_hu(self.col_count))
             == columns;
-        let rows = i64::from(self.edited_row_height_sum(&[]));
+        let rows = i64::from(self.occupied_row_sum(content_rows));
         self.fit_spans_to_spacing(spacing);
         self.cell_spacing = spacing;
         let new_columns = self.stored_column_width_sum();
-        let new_rows = i64::from(self.edited_row_height_sum(&[]));
+        let new_rows = i64::from(self.occupied_row_sum(content_rows));
         // 0은 크기를 정하지 않은 원문 표시다.
         let resized = |size: HwpUnit, change: i64, least: i64| match size {
             0 => 0,

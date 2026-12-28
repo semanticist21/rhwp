@@ -5088,11 +5088,18 @@ impl DocumentCore {
             .map(|(idx, s)| (idx as u8, s.para_shape_id, s.char_shape_id as u32))
             .unwrap_or((0, 0, 0));
 
+        let spacing = json_i16(json, "cellSpacing");
+        let content_rows = if spacing.is_some() {
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+            self.table_row_content_heights(table.clone(), &[], parent_para_idx, control_idx)
+        } else {
+            Vec::new()
+        };
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
 
         let prior_height = table.common.height;
-        if let Some(v) = json_i16(json, "cellSpacing") {
-            table.set_cell_spacing(v);
+        if let Some(v) = spacing {
+            table.set_cell_spacing(v, &content_rows);
         }
         let resized = table.common.height != prior_height;
         let inline_resized = resized && table.common.treat_as_char;
@@ -5589,8 +5596,9 @@ impl DocumentCore {
             );
         }
         self.document.sections[section_idx].raw_stream = None;
-        if resized && path.len() == 1 {
-            self.recompose_cell_host(section_idx, parent_para_idx);
+        // 표를 품은 문단만 다시 짜야 쪽 나누기가 바뀐 높이로 저장 줄을 맞춘다. 번호를 다시 매겼으면 다른 문단도 바뀐다.
+        if resized && !(caption_created || caption_changed || numbering.is_some()) {
+            self.recompose_table_host(section_idx, parent_para_idx);
         } else {
             self.recompose_section(section_idx);
         }
