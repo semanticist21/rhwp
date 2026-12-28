@@ -1546,10 +1546,12 @@ mod tests {
     fn a_deletion_across_fields_in_table_cells_is_decided_whole() {
         fn cells(document: &mut Document) -> &mut Vec<crate::model::table::Cell> {
             let paragraphs = &mut document.sections[0].paragraphs;
-            let Control::Table(table) = &mut paragraphs[13].controls[0] else {
-                panic!("표가 아니다");
-            };
-            &mut table.cells
+            let mut controls = paragraphs.iter_mut().flat_map(|p| &mut p.controls);
+            let table = controls.find_map(|c| match c {
+                Control::Table(table) => Some(&mut table.cells),
+                _ => None,
+            });
+            table.unwrap()
         }
         let mut core = open(RECORDED);
         let fields = core.document.sections[0].paragraphs[1..5].to_vec();
@@ -1592,5 +1594,55 @@ mod tests {
         assert!(core.decide_text_change(1, true).is_err());
         let after = crate::serializer::serialize_document(&core.document).unwrap();
         assert!(before == after);
+    }
+
+    /// 갑의 삽입 안에서 을이 글을 치다 문단을 나눴으면, 나눈 문단 끝도 을의 것이다.
+    #[test]
+    fn a_nested_paragraph_break_follows_its_own_author() {
+        let when = "2026-12-28T01:00:00Z";
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "앞갑을둘셋뒤").unwrap();
+        core.split_paragraph_native(0, 0, 3, None).unwrap();
+        for name in ["갑", "을"] {
+            let info = &mut core.document.doc_info;
+            let author = author_record(info, name).unwrap();
+            record(info, tc::INSERT, author, when);
+        }
+        core.document.doc_info.raw_stream_dirty = true;
+        let paragraphs = &mut core.document.sections[0].paragraphs;
+        let spans = |p: &Paragraph, ranges: [(usize, usize); 2], paraend: bool| {
+            let at = |i: usize| p.char_offsets.get(i).copied().unwrap_or(length(p));
+            let [outer, inner] = [0, 1].map(|i| {
+                let (from, to) = ranges[i];
+                let [begin, mut end] = markers(tc::INSERT, i as u32 + 1, at(from), at(to));
+                if let TrackedItem::End { paraend: ends, .. } = &mut end.item {
+                    *ends = paraend;
+                }
+                (begin, end)
+            });
+            history(vec![outer.0, inner.0, inner.1, outer.1])
+        };
+        paragraphs[0].tracking = spans(&paragraphs[0], [(1, 3), (2, 3)], true);
+        paragraphs[1].tracking = spans(&paragraphs[1], [(0, 2), (0, 1)], false);
+        let texts = |document: &Document| -> Vec<String> {
+            let paragraphs = document.sections[0].paragraphs.iter();
+            paragraphs.map(|p| p.text.clone()).collect()
+        };
+        assert_eq!(texts(&core.document), ["앞갑을", "둘셋뒤"]);
+        for source in reopened(&core.document) {
+            for (id, want) in [(1, vec!["앞을", "둘뒤"]), (2, vec!["앞갑셋뒤"])] {
+                let mut core = DocumentCore::new_empty();
+                core.set_document(source.clone());
+                core.decide_text_change(id, false).unwrap();
+                for document in reopened(&core.document) {
+                    assert_eq!(texts(&document), want);
+                    let mut core = DocumentCore::new_empty();
+                    core.set_document(document);
+                    core.decide_text_change(1, false).unwrap();
+                    assert_eq!(texts(&core.document), ["앞뒤"]);
+                }
+            }
+        }
     }
 }
