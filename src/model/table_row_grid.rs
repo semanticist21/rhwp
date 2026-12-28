@@ -7,7 +7,7 @@ use super::{
     document::Document,
     paragraph::Paragraph,
     shape::ShapeObject,
-    table::{Table, MAX_TABLE_GRID_CELLS},
+    table::{Table, TableZone, MAX_TABLE_GRID_CELLS},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -26,6 +26,27 @@ struct Record {
     fingerprint: [u8; 32],
     /// Projected row boundary -> original logical row boundary.
     boundaries: Vec<u16>,
+    /// 셀이 시작·끝나지 않는 행에 걸쳐 경계 맵만으로 되돌리지 못하는 셀 영역의
+    /// 원래 [시작 행, 끝 행]. 그런 영역이 하나라도 있으면 표의 모든 영역을 순서대로 적는다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    zone_rows: Vec<[u16; 2]>,
+}
+
+/// 원래 행이 들어 있는 투영 행. 표 밖을 가리키는 행은 투영 표에서도 같은 거리만큼 밖에 둔다.
+fn projected_row(boundaries: &[u16], row: u16) -> u16 {
+    let rows = (boundaries.len() - 1) as u16;
+    let end = boundaries[usize::from(rows)];
+    if row >= end {
+        return rows + (row - end);
+    }
+    boundaries.partition_point(|boundary| *boundary <= row) as u16 - 1
+}
+
+/// 경계 맵만으로 되돌린 셀 영역의 [시작 행, 끝 행].
+fn restored_zone_rows(boundaries: &[u16], z: &TableZone) -> Option<[u16; 2]> {
+    let start = *boundaries.get(usize::from(z.start_row))?;
+    let end = *boundaries.get(usize::from(z.end_row) + 1)?;
+    Some([start, end - 1])
 }
 
 #[derive(Serialize, Deserialize)]
@@ -133,19 +154,8 @@ where
     if covered.iter().any(|v| !v) {
         return Err(error());
     }
-    // Zone boundaries carry meaning even when no cell starts there.
-    for z in &t.zones {
-        let end = z.end_row.checked_add(1).ok_or_else(error)?;
-        if z.start_row >= end || end > t.row_count {
-            return Err(error());
-        }
-        for value in [z.start_row, end] {
-            if !boundaries.contains(&value) {
-                storage.tree_entry::<u16, ()>().map_err(budget_error)?;
-                boundaries.insert(value);
-            }
-        }
-    }
+    // 셀 영역의 끝 주소는 칸 주소다(#6619). 셀이 시작하지 않는 행에 걸친 영역은 그 행을
+    // 덮는 셀까지 투영하고 원래 행은 기록에 남기므로, 영역이 행 경계를 새로 만들지 않는다.
     let boundaries: Vec<_> = storage.collect(boundaries).map_err(budget_error)?;
     if boundaries[..boundaries.len() - 1]
         .iter()
@@ -244,25 +254,37 @@ impl Writer {
                 Ok(Cow::Owned(renamed))
             };
         };
+        // 표준 XML의 영역은 투영 행으로 적고, 경계 맵으로 되돌릴 수 없을 때만 원래 행을 남긴다.
+        let mut projected = storage.clone_table(t).map_err(budget_error)?;
+        let mut zone_rows_restorable = true;
+        for z in &mut projected.zones {
+            let original = [z.start_row, z.end_row];
+            z.start_row = projected_row(&boundaries, z.start_row);
+            z.end_row = projected_row(&boundaries, z.end_row);
+            zone_rows_restorable &= restored_zone_rows(&boundaries, z) == Some(original);
+        }
+        let zone_rows = if zone_rows_restorable {
+            Vec::new()
+        } else {
+            storage
+                .collect(t.zones.iter().map(|z| [z.start_row, z.end_row]))
+                .map_err(budget_error)?
+        };
         // Bound the record allocation before serializing JSON (each u16 takes
-        // at most six bytes including its separator; the fixed record fits 512).
+        // at most six bytes including its separator, each zone pair at most 14;
+        // the fixed record fits 512).
         self.encoded_budget = self
             .encoded_budget
-            .checked_add(boundaries.len() * 6 + 512)
+            .checked_add(boundaries.len() * 6 + zone_rows.len() * 14 + 512)
             .filter(|bytes| *bytes <= MAX_BYTES)
             .ok_or("HWPX 표 격자 보존 정보가 크기 한도를 넘습니다")?;
         let index = |row| boundaries.binary_search(&row).expect("proven row boundary") as u16;
-        let mut projected = storage.clone_table(t).map_err(budget_error)?;
         projected.common.instance_id = id;
         projected.row_count = (boundaries.len() - 1) as u16;
         for c in &mut projected.cells {
             let end = index(c.row + c.row_span);
             c.row = index(c.row);
             c.row_span = end - c.row;
-        }
-        for z in &mut projected.zones {
-            z.start_row = index(z.start_row);
-            z.end_row = index(z.end_row + 1) - 1;
         }
         projected
             .rebuild_row_sizes_with_storage(storage)
@@ -277,6 +299,7 @@ impl Writer {
                     id,
                     fingerprint: fingerprint_with_storage(&projected, storage)?,
                     boundaries,
+                    zone_rows,
                 },
             )
             .map_err(budget_error)?;
@@ -443,21 +466,32 @@ pub(crate) fn decode(doc: &mut Document, bytes: &[u8]) {
                 || c.row
                     .checked_add(c.row_span)
                     .is_none_or(|e| e > t.row_count)
-        }) || t
-            .zones
-            .iter()
-            .any(|z| z.start_row > z.end_row || z.end_row >= t.row_count)
-        {
+        }) {
             return;
         }
+        let zone_rows: Option<Vec<_>> = if r.zone_rows.is_empty() {
+            t.zones
+                .iter()
+                .map(|z| restored_zone_rows(&r.boundaries, z))
+                .collect()
+        } else {
+            // 기록한 원래 행은 표준 XML의 영역으로 다시 투영될 때만 믿는다.
+            (r.zone_rows.len() == t.zones.len()
+                && t.zones.iter().zip(&r.zone_rows).all(|(z, rows)| {
+                    rows.map(|row| projected_row(&r.boundaries, row)) == [z.start_row, z.end_row]
+                }))
+            .then(|| r.zone_rows.clone())
+        };
+        let Some(zone_rows) = zone_rows else {
+            return;
+        };
         for c in &mut t.cells {
             let end = r.boundaries[usize::from(c.row + c.row_span)];
             c.row = r.boundaries[usize::from(c.row)];
             c.row_span = end - c.row;
         }
-        for z in &mut t.zones {
-            z.start_row = r.boundaries[usize::from(z.start_row)];
-            z.end_row = r.boundaries[usize::from(z.end_row) + 1] - 1;
+        for (z, rows) in t.zones.iter_mut().zip(zone_rows) {
+            [z.start_row, z.end_row] = rows;
         }
         t.row_count = rows;
         t.rebuild_row_sizes();

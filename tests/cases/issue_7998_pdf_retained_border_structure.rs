@@ -1941,11 +1941,17 @@ fn row_projection_rejects_ambiguous_ids_and_physical_holes() {
         end_col: 1,
         border_fill_id: t.border_fill_id,
     });
-    assert!(c
-        .export_hwpx_native()
-        .unwrap_err()
-        .to_string()
-        .contains("빈 논리 행"));
+    // 셀 없는 행만 덮는 범위도 잃지 않고 저장한다. 표준 행에는 모두 셀이 있다.
+    let zones = |c: &DocumentCore| {
+        (root(c).1.zones.iter())
+            .map(|z| (z.start_row, z.start_col, z.end_row, z.end_col))
+            .collect::<Vec<_>>()
+    };
+    let before = (table_topology(&c), zones(&c));
+    let bytes = c.export_hwpx_native().unwrap();
+    assert_xml_rows(&bytes, 1);
+    let restored = DocumentCore::from_bytes(&bytes).unwrap();
+    assert_eq!((table_topology(&restored), zones(&restored)), before);
 }
 
 fn topology_scope_load() -> (DocumentCore, usize) {
