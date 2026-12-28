@@ -101,7 +101,19 @@ def main():
     print("=== 종류", total.most_common())
     print("=== 한컴에 가까워진 쪽", len(better), "멀어진 쪽", len(worse))
     for w in sorted(worse, key=lambda w: -w[0] * w[1]): print(f"   멀어짐 {w[2]} {w[3]}쪽 {w[4]:.2f}→{w[5]:.2f} ({w[1]}낱말)")
-if sys.argv[1:] == ["--self-test"]:
+def spots(repo, pdf, page, *svgs):
+    """엔진마다 다른 자리에 둔 낱말: 한컴 자리와의 차이(x, y)를 엔진 순서로 적는다."""
+    eng = [chars(read(v)[0]) for v in svgs]; rows = []
+    for w, x, y in words(pdf, page):
+        at = [near(*e, w, x, y) for e in eng]
+        if len(w) < 2 or None in at: continue
+        d = [(p[0] - x, p[1] - y) for p in at]
+        spread = max(abs(p[0] - q[0]) + abs(p[1] - q[1]) for p in at for q in at)
+        if spread > 0.3: rows.append((spread, w, x, y, d))
+    print(f"   움직인 낱말 {len(rows)}")
+    for _, w, x, y, d in sorted(rows, key=lambda r: -r[0])[:9]: print(f"   {w[:14]} 한컴({x:.0f},{y:.0f}) " + " ".join(f"({a:+.1f},{b:+.1f})" for a, b in d))
+if sys.argv[1:2] == ["--spots"]: spots(sys.argv[2], sys.argv[3], int(sys.argv[4]), *sys.argv[5:])
+elif sys.argv[1:] == ["--self-test"]:
     t = lambda y: [(c, 10.0 * i, y, {}) for i, c in enumerate("가나다라")] + [(c, 10.0 * i, 200.0, {}) for i, c in enumerate("마바사아자차카타파하")]
     ref = [("가나", 0, 95)] + [(w, 20.0 * i, 198) for i, w in enumerate(["마바", "사아", "자차", "카타", "파하"])]
     r = judge(t(100.0), t(97.0), ref)
