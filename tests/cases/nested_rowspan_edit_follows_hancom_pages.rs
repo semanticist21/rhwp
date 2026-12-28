@@ -619,9 +619,9 @@ fn child_table_is_drawn_once_when_cell_spacing_grew_and_nothing_was_edited() {
     }
 }
 
-/// 인쇄한 3쪽에서 칸 39 문단마다 첫 글자의 위끝. 하위 표는 첫 칸 글로 읽는다. 화면 배치에는 인쇄하지
+/// 인쇄한 쪽에서 칸 39 문단마다 첫 글자의 위끝. 하위 표는 첫 칸 글로 읽는다. 화면 배치에는 인쇄하지
 /// 않는 누름틀 안내문 줄이 더 있어 한/글 인쇄와 견줄 수 없다.
-fn row_span_cell_tops(doc: &HwpDocument) -> [f64; 4] {
+fn row_span_cell_tops(doc: &HwpDocument, page: u32) -> [Option<f64>; 4] {
     fn walk(node: &LayerNode, tops: &mut [Option<f64>; 4]) {
         let ops = match &node.kind {
             LayerNodeKind::Group { children, .. } => {
@@ -652,9 +652,9 @@ fn row_span_cell_tops(doc: &HwpDocument) -> [f64; 4] {
         }
     }
     let mut tops = [None; 4];
-    let page = doc.build_page_layer_tree_with_profile(2, RenderProfile::Print);
-    walk(&page.expect("3쪽").root, &mut tops);
-    tops.map(|top| top.expect("3쪽에 놓인 문단"))
+    let page = doc.build_page_layer_tree_with_profile(page, RenderProfile::Print);
+    walk(&page.expect("쪽").root, &mut tops);
+    tops
 }
 
 #[test]
@@ -664,8 +664,11 @@ fn a_continued_row_span_cell_keeps_the_order_and_place_of_its_paragraphs() {
     // (칸 간격 150의 A0는 202px). 종전에는 표 B0을 "가능성" 아래에 그리고 조각을 칸 위끝에 붙였다.
     let bytes = std::fs::read("tests/fixtures/nested-rowspan-edit/cell-spacing-150.hwp");
     let wide = HwpDocument::new(&bytes.expect("표본")).expect("열기");
-    for (case, doc) in [("150", &wide), ("600", &open("cell-spacing-600"))] {
-        let [a, same, b, possible] = row_span_cell_tops(doc);
+    let wider = open("cell-spacing-600");
+    for (case, doc) in [("150", &wide), ("600", &wider)] {
+        let [Some(a), Some(same), Some(b), Some(possible)] = row_span_cell_tops(doc, 2) else {
+            panic!("{case}: 네 문단이 3쪽에 놓인다");
+        };
         for (gap, hancom) in [(same - a, 25.6), (b - same, 25.6), (possible - b, 16.0)] {
             assert!(
                 (gap - hancom).abs() < 1.0,
@@ -673,8 +676,17 @@ fn a_continued_row_span_cell_keeps_the_order_and_place_of_its_paragraphs() {
             );
         }
     }
-    let [a, ..] = row_span_cell_tops(&wide);
+    let a = row_span_cell_tops(&wide, 2)[0].expect("A0");
     assert!((a - 201.8).abs() < 4.0, "칸 간격 150 A0 {a}");
+
+    // 넷째 문단에 글을 길게 넣어 4쪽이 그 문단의 가운데 줄에서 시작해도 표 B0은 "가능성" 위에 있다.
+    for (case, mut doc) in [("150", wide), ("600", wider)] {
+        type_long_text(&mut doc);
+        let [_, _, Some(b), Some(possible)] = row_span_cell_tops(&doc, 3) else {
+            panic!("{case}: 다섯째 문단이 4쪽에 놓인다");
+        };
+        assert!((possible - b - 16.0).abs() < 1.0, "{case}: {b} {possible}");
+    }
 }
 
 #[test]

@@ -2833,23 +2833,16 @@ impl LayoutEngine {
             };
             let mut fragment_flow =
                 (cell.row_span > 1 && enclosing_cell_ctx.is_some() && !windowed_composition)
-                    .then(|| cut_units.unwrap_or((0, usize::MAX)))
-                    .and_then(|(start, end)| {
-                        let units = self.cell_units(cell, table, styles);
-                        let (start, end) =
-                            Self::paragraphs_between(&units, cell.paragraphs.len(), start, end)?;
-                        if (start, end) == (0, cell.paragraphs.len())
-                            && crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs)
-                        {
-                            return None;
-                        }
-                        self.fragment_block_flow(
-                            cell.paragraphs.get(start..end)?,
-                            composed_store.eager_slice().get(start..end)?,
-                            start,
+                    .then(|| {
+                        self.fragment_block_flow_in_cut(
+                            cell,
+                            table,
+                            cut_units.unwrap_or((0, usize::MAX)),
+                            composed_store.eager_slice(),
                             styles,
                         )
-                    });
+                    })
+                    .flatten();
             let (total_content_height, centered_content_height) = fragment_flow
                 .as_ref()
                 .map_or((total_content_height, centered_content_height), |flow| {
@@ -3634,7 +3627,7 @@ impl LayoutEngine {
                         .para_styles
                         .get(para.para_shape_id as usize)
                         .map_or(0.0, |style| style.spacing_before);
-                    para_y = line_top - before;
+                    para_y = line_top - if start_line == 0 { before } else { 0.0 };
                 }
 
                 // 그림 아래로 민 글은 그림을 가진 조각에서만 그림 뒤에 온다. 그림이 다음 조각으로 넘어가면 글은

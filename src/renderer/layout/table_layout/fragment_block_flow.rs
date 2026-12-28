@@ -1,11 +1,12 @@
 //! 저장 줄 위치를 쓸 수 없는 병합 칸이나 그 조각에서 자리차지 표와 글줄이 쌓이는 자리.
 //!
-//! 쪽 경계가 문단 사이를 지난 조각과, 저장할 때 쪽에서 나뉘어 줄 위치가 되감긴 채 지금은 한 쪽에
+//! 쪽 경계가 지난 칸의 조각과, 저장할 때 쪽에서 나뉘어 줄 위치가 되감긴 채 지금은 한 쪽에
 //! 놓인 칸이 여기에 든다.
 
 use super::{LayoutEngine, ResolvedStyleSet};
 use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, Paragraph};
+use crate::model::table::{Cell, Table};
 use crate::renderer::composer::{control_is_width_neutral_marker, ComposedParagraph};
 use crate::renderer::float_placement::{table_flow_vertical_offset_hu, ReflowBlockCellFlow};
 use crate::renderer::hwpunit_to_px;
@@ -53,6 +54,67 @@ impl FragmentBlockFlow {
 }
 
 impl LayoutEngine {
+    /// 유닛 컷이 고른 조각. 쪽 경계가 문단 안을 지나면 그 문단은 이 조각이 가진 줄만 센다.
+    pub(in crate::renderer::layout) fn fragment_block_flow_in_cut(
+        &self,
+        cell: &Cell,
+        table: &Table,
+        (start, end): (usize, usize),
+        composed: &[ComposedParagraph],
+        styles: &ResolvedStyleSet,
+    ) -> Option<FragmentBlockFlow> {
+        let units = self.cell_units(cell, table, styles);
+        let end = end.min(units.len());
+        let owned = units.get(start..end)?;
+        let (first, last) = (owned.first()?.para_idx, owned.last()?.para_idx);
+        let continued = start > 0 && units[start - 1].para_idx == first;
+        let continues = units.get(end).is_some_and(|unit| unit.para_idx == last);
+        if !continued
+            && !continues
+            && (first, last + 1) == (0, cell.paragraphs.len())
+            && crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs)
+        {
+            return None;
+        }
+        let paragraphs = cell.paragraphs.get(first..=last)?;
+        // 표를 가진 문단이 나뉘면 표와 글줄 가운데 어느 쪽이 이 조각에 있는지 알 수 없다.
+        let hosts_table = |para: &Paragraph| {
+            para.controls
+                .iter()
+                .any(|control| matches!(control, Control::Table(_)))
+        };
+        if continued && hosts_table(paragraphs.first()?)
+            || continues && hosts_table(paragraphs.last()?)
+        {
+            return None;
+        }
+        let mut composed = composed.get(first..=last)?.to_vec();
+        let ranges = self.cell_line_ranges_from_cut(cell, table, styles, start, end);
+        if continues {
+            composed.last_mut()?.lines.truncate(ranges[last].1);
+        }
+        if continued {
+            let lines = &mut composed.first_mut()?.lines;
+            lines.drain(..ranges[first].0.min(lines.len()));
+        }
+        let mut flow = self.fragment_block_flow(paragraphs, &composed, first, styles)?;
+        if continued {
+            // 앞 간격은 문단이 시작한 조각에 있다.
+            let lead = flow.flow.paragraph_origins[0];
+            flow.flow.bottom -= lead;
+            for (origin, (top, _)) in flow
+                .flow
+                .paragraph_origins
+                .iter_mut()
+                .zip(&mut flow.paragraphs)
+            {
+                *origin -= lead;
+                *top -= lead;
+            }
+        }
+        Some(flow)
+    }
+
     /// 문단 기준 자리차지 표를 가진 조각만 다시 쌓는다. 표는 문단 맨 위에 놓이고, 같은 문단의
     /// 글은 표 아래에서 시작하며, 빈 앵커 줄은 표가 흡수한다.
     pub(in crate::renderer::layout) fn fragment_block_flow(
