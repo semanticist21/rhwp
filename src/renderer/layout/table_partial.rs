@@ -5821,6 +5821,7 @@ cell_y + pad_top + match cell.vertical_align {
                                                 .preserve_source_cut_origin,
                                             terminal: split.terminal,
                                             row_growth: split.row_growth.clone(),
+                                            span_paragraphs: split.span_paragraphs.clone(),
                                             recursive_cut: split.recursive_cut.clone(),
                                         })
                                     } else if let Some(split) = nested_cursor_split.as_ref() {
@@ -5836,6 +5837,7 @@ cell_y + pad_top + match cell.vertical_align {
                                                 .preserve_source_cut_origin,
                                             terminal: split.terminal,
                                             row_growth: split.row_growth.clone(),
+                                            span_paragraphs: split.span_paragraphs.clone(),
                                             recursive_cut: split.recursive_cut.clone(),
                                         })
                                     } else if let Some((row_lo, row_hi)) = nested_cut_rows {
@@ -5898,10 +5900,18 @@ cell_y + pad_top + match cell.vertical_align {
                                                     .max(0.0),
                                             );
                                         }
+                                        let (span_paragraphs, recursive_cut) = self
+                                            .nested_span_drawing(
+                                                nested_table,
+                                                (start_row, end_row),
+                                                nested_spans(end_row),
+                                                styles,
+                                            );
                                         Some(NestedTableSplit {
                                             start_row,
                                             end_row,
                                             row_growth: page_band.row_growth,
+                                            span_paragraphs,
                                             visible_height: vis_h,
                                             flow_height: vis_h,
                                             content_offset: 0.0,
@@ -5911,12 +5921,7 @@ cell_y + pad_top + match cell.vertical_align {
                                             // 부모 셀의 end_unit 센티널과 구분한다.
                                             terminal: end_row == nrow,
                                             offset_within_start: 0.0,
-                                            recursive_cut: self.nested_span_row_cut(
-                                                nested_table,
-                                                (start_row, end_row),
-                                                nested_spans(end_row),
-                                                styles,
-                                            ),
+                                            recursive_cut,
                                         })
                                     } else {
                                         // 자리가 모자란 표는 다음 조각이 처음부터 그리면 여기서 그리지 않는다.

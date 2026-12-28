@@ -2377,6 +2377,8 @@ pub(crate) struct NestedTableSplit {
     pub end_row: usize,
     /// 앞 조각이 쪽 프레임에서 줄인 몫을 이어받는 병합 칸의 마지막 행 `(행, 더할 높이)`.
     pub row_growth: Vec<(usize, f64)>,
+    /// 쪽 경계에 걸친 병합 칸마다 이 조각이 가진 문단 범위 `(칸, 범위)`. 쪽 나눔이 정한다.
+    pub span_paragraphs: Vec<(usize, (usize, usize))>,
     /// 실제 표시할 높이 (마지막 행이 부분적으로 보일 때 전체 행 높이 대신 사용)
     pub visible_height: f64,
     /// 다음 셀 내용의 흐름 위치를 전진시킬 높이. 일반 split 에서는 visible_height 와 같고,
@@ -2477,6 +2479,7 @@ pub(crate) fn calc_nested_split_rows(
             preserve_source_cut_origin: false,
             terminal: false,
             row_growth: Vec::new(),
+            span_paragraphs: Vec::new(),
             recursive_cut: None,
         };
     }
@@ -2549,6 +2552,7 @@ pub(crate) fn calc_nested_split_rows(
         preserve_source_cut_origin: false,
         terminal: false,
         row_growth: Vec::new(),
+        span_paragraphs: Vec::new(),
         recursive_cut: None,
     }
 }
@@ -5383,6 +5387,7 @@ impl LayoutEngine {
             &mut h_span_covered,
             &mut v_span_covered,
             split_row_range,
+            nested_split.map_or(&[][..], |split| split.span_paragraphs.as_slice()),
             &repeated_headers.rows,
             row_y_shift,
             split_y_offset,
@@ -12618,6 +12623,7 @@ content_cell_y + pad_top + match cell.vertical_align {
         h_span_covered: &mut [Vec<bool>],
         v_span_covered: &mut [Vec<bool>],
         row_filter: Option<(usize, usize)>,
+        span_paragraphs: &[(usize, (usize, usize))],
         repeated_header_rows: &[usize],
         row_y_shift: f64,
         split_y_offset: f64,
@@ -12708,7 +12714,14 @@ content_cell_y + pad_top + match cell.vertical_align {
             // 으로 사라지고, 뒤 조각은 [#1073] 로 통째로 비워져 그 줄이 어느 쪽에도
             // 남지 않았다(kps-ai p65 `시장침해` 4자 소실). 이 조각이 소유하는 문단
             // 범위를 저장 조각 그대로 골라 셀을 잘라 넘긴다.
+            let decided_paragraphs = span_paragraphs
+                .iter()
+                .find(|(index, _)| *index == cell_idx)
+                .map(|(_, range)| *range);
             let fragment_para_range = row_filter.and_then(|(sr, er)| {
+                if let Some((start, end)) = decided_paragraphs {
+                    return (start < end).then_some((start, end));
+                }
                 let straddles = cell.row_span > 1 && (r < sr || cell_end_row > er);
                 if !straddles {
                     return None;
@@ -12822,7 +12835,8 @@ content_cell_y + pad_top + match cell.vertical_align {
             // 저장 조각을 골라 넘긴 셀(#4698)은 이 조각이 소유하는 문단만 담고 있으므로
             // 비우지 않는다 — 비우면 그 문단이 어느 쪽에도 남지 않는다.
             if let Some((sr, _)) = row_filter {
-                if sr > 0 && r < sr && fragment_para_range.is_none() {
+                let drawn_elsewhere = decided_paragraphs.is_some() || (sr > 0 && r < sr);
+                if drawn_elsewhere && fragment_para_range.is_none() {
                     composed_paras.clear();
                 }
             }
@@ -31795,6 +31809,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                             preserve_source_cut_origin: false,
                             terminal: true,
                             row_growth: Vec::new(),
+                            span_paragraphs: Vec::new(),
                             recursive_cut: Some(NestedTableCut {
                                 start_row: rows.start_row,
                                 end_row: rows.end_row,
@@ -31882,6 +31897,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             preserve_source_cut_origin: native_short_terminal_child,
             terminal,
             row_growth: Vec::new(),
+            span_paragraphs: Vec::new(),
             recursive_cut,
         })
     }
@@ -32151,6 +32167,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             preserve_source_cut_origin: false,
             terminal,
             row_growth: Vec::new(),
+            span_paragraphs: Vec::new(),
             recursive_cut: Some(cut),
         })
     }

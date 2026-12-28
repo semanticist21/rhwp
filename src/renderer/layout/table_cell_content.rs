@@ -1418,6 +1418,7 @@ impl LayoutEngine {
                 &mut v_span_covered,
                 None,
                 &[],
+                &[],
                 0.0,
                 0.0,
                 false,

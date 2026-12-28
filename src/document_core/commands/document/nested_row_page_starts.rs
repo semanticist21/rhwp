@@ -7,7 +7,7 @@
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::table::{Table, TablePageBreak};
 
 /// 저장 사본에서 쪽 원점으로 되감을 칸 줄: (구역, 본문 문단, 칸까지의 경로, 칸 문단, 줄).
@@ -187,6 +187,11 @@ impl DocumentCore {
                     for (line_idx, line) in paragraph.line_segs.iter_mut().enumerate() {
                         if cell_starts.contains(&(cell_para_idx, line_idx)) {
                             delta = line.vertical_pos;
+                            // 문단이 0에서 시작하는 것만으로는 문단마다 0부터 재는 좌표와 가릴 수
+                            // 없어 쪽의 첫 줄이라는 표시도 남긴다.
+                            if line_idx == 0 {
+                                line.tag |= LineSeg::TAG_FIRST_LINE_OF_PAGE;
+                            }
                         }
                         line.vertical_pos -= delta;
                     }

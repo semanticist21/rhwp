@@ -290,6 +290,16 @@ impl TypesetEngine {
         // 아래에서 별도로 물리 점유에 포함하며 컷 유닛을 더 소비하지 않는다.
         let mut partial_height: f64 =
             consumed + header_overhead + hwpunit_to_px(table.outer_cell_spacing_hu(), self.dpi);
+        // 컷으로 끝난 행 앞까지의 높이. 그 행은 여기서 쪽 끝까지 자리를 쓴다.
+        let height_before_cut_row =
+            (split_end_limit > 0.0 && split_block_start.is_none()).then(|| {
+                partial_height
+                    - if split_end_reserved > 0.0 {
+                        split_end_reserved
+                    } else {
+                        split_end_limit
+                    }
+            });
         if let Some(accepted) = &block_acceptance {
             partial_height += accepted.height_delta;
         }
@@ -1665,7 +1675,6 @@ impl TypesetEngine {
                     },
                     // 끝까지 그리는 조각이라 병합 칸의 끝을 상자로 정하지 않는다.
                     &|_, _| 0.0,
-                    0.0,
                     &nested_row_trims,
                     styles,
                 );
@@ -2898,17 +2907,11 @@ impl TypesetEngine {
                     .unwrap_or(0.0)
             };
             let cell_box = |first: usize, end: usize| (first..end).map(row_box).sum::<f64>();
-            // 컷으로 끝난 행이 이 쪽에서 예약한 몫. 행 전체 높이에 남은 쪽 높이를 더하면 자리를 넘겨 잡는다.
-            let reserved_end_row = (split_end_limit > 0.0)
-                .then(|| drawn_end_row.unwrap_or(split_end_reserved.max(split_end_limit)));
-            let accepted_cell_box = |first: usize, end: usize| {
-                (first..end)
-                    .map(|row| {
-                        reserved_end_row
-                            .filter(|_| row + 1 == end_row)
-                            .unwrap_or_else(|| row_box(row))
-                    })
-                    .sum::<f64>()
+            // 이 쪽에서 칸이 쓸 수 있는 자리. 나뉜 끝 행은 쪽 끝까지다.
+            let page_box = |first: usize, end: usize| match height_before_cut_row {
+                _ if end != end_row => cell_box(first, end),
+                Some(height) => cell_box(first, end - 1) + page_end_room(height),
+                None => cell_box(first, end) + page_end_room(partial_height),
             };
             let cut = crate::renderer::layout::FragmentCut {
                 start_row: cursor_row,
@@ -2929,8 +2932,7 @@ impl TypesetEngine {
                 layout_engine.nested_span_cuts_in_fragment(
                     row_geometry_table,
                     cut,
-                    &accepted_cell_box,
-                    page_end_room(partial_height),
+                    &page_box,
                     &nested_row_trims,
                     styles,
                 ),

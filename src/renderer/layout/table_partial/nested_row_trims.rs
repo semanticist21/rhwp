@@ -51,8 +51,10 @@ impl LayoutEngine {
         table: &'a Table,
         cut: FragmentCut<'_>,
         cell_box: &dyn Fn(usize, usize) -> f64,
+        wanted: fn(&Table) -> bool,
         styles: &ResolvedStyleSet,
     ) -> Vec<NestedChildWindow<'a>> {
+        let wanted_child = |para: &'a Paragraph| child_table(para).filter(|child| wanted(child));
         let FragmentCut {
             start_row,
             end_row,
@@ -73,7 +75,7 @@ impl LayoutEngine {
             if cell
                 .paragraphs
                 .iter()
-                .all(|para| child_table(para).is_none())
+                .all(|para| wanted_child(para).is_none())
             {
                 continue;
             }
@@ -115,7 +117,7 @@ impl LayoutEngine {
                 continue;
             }
             for (para_index, para) in cell.paragraphs.iter().enumerate() {
-                let Some(child) = child_table(para) else {
+                let Some(child) = wanted_child(para) else {
                     continue;
                 };
                 let Some(rows) = self
@@ -179,7 +181,7 @@ impl LayoutEngine {
             return Vec::new();
         }
         let mut trims = Vec::new();
-        for window in self.nested_child_windows(table, cut, cell_box, styles) {
+        for window in self.nested_child_windows(table, cut, cell_box, |_| true, styles) {
             let (child, (row_lo, row_hi)) = (window.child, window.rows);
             if !window.continues || row_hi >= usize::from(child.row_count) {
                 continue;
@@ -216,22 +218,19 @@ impl LayoutEngine {
     ///
     /// 앞 조각이 멈춘 유닛에서 시작하므로 병합 칸의 내용은 한 조각에만 놓인다. 조각마다 행
     /// 높이로 다시 어림하면 앞 조각의 끝과 다음 조각의 시작이 어긋나 내용을 두 번 그리거나
-    /// 빠뜨린다. `room` 은 바깥 조각 아래에 남은 쪽 높이다.
+    /// 빠뜨린다. `page_box` 는 칸이 이번 쪽에서 쓸 수 있는 높이다.
     pub(crate) fn nested_span_cuts_in_fragment(
         &self,
         table: &Table,
         cut: FragmentCut<'_>,
-        cell_box: &dyn Fn(usize, usize) -> f64,
-        room: f64,
+        page_box: &dyn Fn(usize, usize) -> f64,
         incoming: &[NestedRowTrim],
         styles: &ResolvedStyleSet,
     ) -> Vec<NestedRowTrim> {
         let mut cuts = Vec::new();
-        for window in self.nested_child_windows(table, cut, cell_box, styles) {
+        let has_span = |child: &Table| child.cells.iter().any(|cell| cell.row_span > 1);
+        for window in self.nested_child_windows(table, cut, page_box, has_span, styles) {
             let (child, (row_lo, row_hi)) = (window.child, window.rows);
-            if child.cells.iter().all(|cell| cell.row_span <= 1) {
-                continue;
-            }
             let child_cut = self
                 .nested_table_split_from_cut_units(
                     &table.cells[window.cell_index],
@@ -293,7 +292,7 @@ impl LayoutEngine {
             });
             let spacing = hwpunit_to_px(i32::from(child.cell_spacing), self.dpi);
             let page_bottom =
-                single_cell_page_fragment_bottom(child, window.frame_bottom + room, self.dpi)
+                single_cell_page_fragment_bottom(child, window.frame_bottom, self.dpi)
                     - self.resolved_nested_header_height(child, row_lo, styles);
             for span in &mut spans {
                 // 중첩 표의 행 높이는 이 원장을 쓰지 않는다. 유닛 창만 넘긴다.
@@ -346,31 +345,52 @@ impl LayoutEngine {
             .map_or(&[], |cut| cut.spans.as_slice())
     }
 
-    /// 행 경계로만 나눈 중첩 표에서 병합 칸의 내용도 나뉘면 유닛 창대로 그리는 컷.
+    /// 행 경계로만 나눈 중첩 표에서 병합 칸을 정해진 유닛 창대로 그리는 방법.
     ///
-    /// 행 범위 배치(`layout_table`)는 병합 칸의 문단을 조각마다 따로 고른다.
-    pub(crate) fn nested_span_row_cut(
+    /// 창이 문단 사이에서 갈리면 칸마다 그 문단 범위를 넘긴다. 문단 안이나 저장 원점이 아닌
+    /// 문단에서 갈리면 행 범위 배치로는 그릴 수 없어 유닛 컷으로 그린다.
+    pub(crate) fn nested_span_drawing(
         &self,
         child: &Table,
         rows: (usize, usize),
         spans: &[StraddleCellCarry],
         styles: &ResolvedStyleSet,
-    ) -> Option<NestedTableCut> {
-        spans
-            .iter()
-            .any(|span| {
-                let units = self.cell_units(&child.cells[span.cell_index], child, styles);
-                let (start, end) = span.fragment_cut.unwrap_or((0, units.len()));
-                (start < units.len() && (start > 0 || end < units.len()))
-                    || Self::stored_page_origin(&units).is_some()
-            })
-            .then(|| NestedTableCut {
-                start_row: rows.0,
-                end_row: rows.1,
-                start_cut: Vec::new(),
-                end_cut: Vec::new(),
-                is_block_split: false,
-                start_cut_is_block: false,
-            })
+    ) -> (Vec<(usize, (usize, usize))>, Option<NestedTableCut>) {
+        let mut paragraphs = Vec::new();
+        for span in spans {
+            let cell = &child.cells[span.cell_index];
+            let units = self.cell_units(cell, child, styles);
+            let (start, end) = span.fragment_cut.unwrap_or((0, units.len()));
+            let origin = Self::stored_page_origin(&units);
+            if (start, end) == (0, units.len())
+                && usize::from(cell.row) >= rows.0
+                && origin.is_none()
+            {
+                continue;
+            }
+            let between_paragraphs = |unit: usize| {
+                unit == 0 || unit >= units.len() || units[unit].para_idx != units[unit - 1].para_idx
+            };
+            let opens = start == 0 || start >= units.len() || origin == Some(start);
+            if !opens || !between_paragraphs(start) || !between_paragraphs(end) {
+                let cut = NestedTableCut {
+                    start_row: rows.0,
+                    end_row: rows.1,
+                    start_cut: Vec::new(),
+                    end_cut: Vec::new(),
+                    is_block_split: false,
+                    start_cut_is_block: false,
+                };
+                return (Vec::new(), Some(cut));
+            }
+            let paragraph = |unit: usize| match unit {
+                0 => 0,
+                unit => units
+                    .get(unit)
+                    .map_or(cell.paragraphs.len(), |unit| unit.para_idx),
+            };
+            paragraphs.push((span.cell_index, (paragraph(start), paragraph(end))));
+        }
+        (paragraphs, None)
     }
 }

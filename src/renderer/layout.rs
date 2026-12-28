@@ -21572,6 +21572,7 @@ impl LayoutEngine {
                                 preserve_source_cut_origin: false,
                                 terminal: false,
                                 row_growth: Vec::new(),
+                                span_paragraphs: Vec::new(),
                                 recursive_cut: None,
                             });
                         self.layout_table(
