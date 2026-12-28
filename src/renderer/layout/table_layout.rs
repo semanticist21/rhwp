@@ -20085,6 +20085,25 @@ content_cell_y + pad_top + match cell.vertical_align {
                                 );
                             let row_has_plain_source_boundary =
                                 parent_keeps_child_source_frame && row_has_plain_restart_cut;
+                            // 편집이 지은 줄의 되감김은 저장할 때 화면의 쪽 나눔을 적은 것이다
+                            // (`nested_row_page_starts`). 다시 열어도 몇 쪽이든 그 줄에서 나눈다.
+                            let row_keeps_written_page_starts = driver.is_some_and(|index| {
+                                let mut starts = row_units[index]
+                                    .iter()
+                                    .skip(1)
+                                    .filter(|unit| unit.page_frame_reset_before)
+                                    .peekable();
+                                starts.peek().is_some()
+                                    && starts.all(|unit| {
+                                        row_cells[index]
+                                            .paragraphs
+                                            .get(unit.para_idx)
+                                            .and_then(|p| p.line_segs.get(unit.vis_start))
+                                            .is_some_and(|line| {
+                                                line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                                            })
+                                    })
+                            });
                             let row_has_plain_line_cuts = driver.is_some_and(|index| {
                                 self.nested_plain_text_row_has_line_cuts(
                                     &row_cells,
@@ -20092,6 +20111,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     // 저장 개체가 행 경계에서 닫히면 그 행의 소유권은
                                     // 원본 조각에 있다. 측정 높이 차이만으로 이를 다시 자르지 않는다.
                                     reflow_child_frames
+                                        || row_keeps_written_page_starts
                                         || (!row_has_plain_source_boundary
                                             && stored_object_frame_row.is_none()
                                             && rh > row_declared_px + 0.5),
@@ -20118,9 +20138,10 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     .count()
                             };
                             let edited_line_cut = (row_has_plain_line_cuts
-                                && row_cells.iter().any(|cell| {
-                                    cell.paragraphs.iter().any(|p| p.cell_lines_edited)
-                                }))
+                                && (row_keeps_written_page_starts
+                                    || row_cells.iter().any(|cell| {
+                                        cell.paragraphs.iter().any(|p| p.cell_lines_edited)
+                                    })))
                                 || ((row_has_stored_in_paragraph_cut || row_has_plain_line_cuts)
                                     && driver
                                         .is_some_and(|index| restarts(&row_units[index]) == 1)
