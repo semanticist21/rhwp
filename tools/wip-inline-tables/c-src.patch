@@ -1,0 +1,12 @@
+diff --git a/src/renderer/typeset/section/vpos.rs b/src/renderer/typeset/section/vpos.rs
+index 9028d5bb6..e497d43ce 100644
+--- a/src/renderer/typeset/section/vpos.rs
++++ b/src/renderer/typeset/section/vpos.rs
+@@ -458,6 +458,7 @@ impl TypesetEngine {
+         st.record_synthetic_forward_rejected(hc.synthetic_forward_rejected_hu);
+         st.record_stored_column_origin(hc.stored_column_origin);
+         st.record_vpos_column_anchor(hc.col_anchor_y);
++        eprintln!("@@SNAP para={para_idx} {} -> {y} base={:?} lazy={:?} prev={:?} anchor={}", st.current_height, hc.vpos_page_base, hc.vpos_lazy_base, st.vpos_prev_layout_para, hc.col_anchor_y);
+         st.align_flow_to(y);
+         st.record_vpos_snapped_flow_start(para_idx, y);
+         st.record_rejected_stored_forward_origin(
