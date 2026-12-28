@@ -3672,44 +3672,6 @@ impl DocumentCore {
             .unwrap_or_default()
     }
 
-    /// 간격이 있는 표나 간격을 바꾼 표가 여러 쪽에 걸치면 표 높이를 첫 쪽에 놓인 조각으로 적고 쪽을 다시 나눈다.
-    /// 한컴 2024가 적는 값이고, 전체 높이로 두면 나뉜 줄을 칸 높이보다 낮게 그려 다시 연 문서와 달라진다.
-    fn settle_first_page_height(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-    ) {
-        if self.batch_mode {
-            return;
-        }
-        let paragraph = &self.document.sections[section_idx].paragraphs[parent_para_idx];
-        let Some(Control::Table(table)) = paragraph.controls.get(control_idx) else {
-            return;
-        };
-        let (mark, height) = (table.common.mark.get(), table.common.height);
-        let Some(first_page) =
-            self.first_page_height(section_idx, parent_para_idx, control_idx, table)
-        else {
-            return;
-        };
-        // 불러온 조각의 높이는 더는 맞지 않는다.
-        if let Some(mark) = mark {
-            self.split_when_loaded.remove(&mark);
-        }
-        if height == first_page {
-            return;
-        }
-        if let Ok(table) = self.get_table_mut(section_idx, parent_para_idx, control_idx) {
-            table.sync_ctrl_height(first_page);
-        }
-        self.held_table_heights
-            .insert((section_idx, parent_para_idx, control_idx));
-        self.mark_paragraph_dirty(section_idx, parent_para_idx);
-        self.mark_section_dirty(section_idx);
-        self.paginate_if_needed();
-    }
-
     /// 크기를 바꾼 본문 표의 저장 줄을 함께 키운다. 표가 소유한 줄이 아니면 그 문단의 저장 줄을 버린다.
     /// 부르는 쪽은 구역이 아니라 이 문단만 다시 짜야 쪽 나누기가 잰 높이로 줄을 마저 맞춘다.
     fn sync_resized_table_host(
@@ -4141,10 +4103,11 @@ impl DocumentCore {
             self.release_row_floor(section_idx, parent_para_idx);
         }
         self.recompose_cell_host(section_idx, parent_para_idx);
-        self.paginate_if_needed();
         if spaced {
-            self.settle_first_page_height(section_idx, parent_para_idx, control_idx);
+            self.resized_spaced_tables
+                .insert((section_idx, parent_para_idx, control_idx));
         }
+        self.paginate_if_needed();
 
         Ok("{\"ok\":true}".to_string())
     }
@@ -5581,6 +5544,8 @@ impl DocumentCore {
             // 간격으로 바뀐 표 높이도 크기 조절처럼 그 표가 놓인 줄과 뒤 문단이 따른다.
             self.held_table_heights
                 .insert((section_idx, parent_para_idx, control_idx));
+            self.resized_spaced_tables
+                .insert((section_idx, parent_para_idx, control_idx));
             self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior_height)?;
         }
         if path.len() > 1 {
@@ -5630,9 +5595,6 @@ impl DocumentCore {
             self.recompose_section(section_idx);
         }
         self.paginate_if_needed();
-        if resized && path.len() == 1 {
-            self.settle_first_page_height(section_idx, parent_para_idx, control_idx);
-        }
 
         if caption_created {
             let char_offset = {

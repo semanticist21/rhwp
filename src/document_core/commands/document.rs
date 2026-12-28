@@ -648,6 +648,7 @@ impl DocumentCore {
                 .map_err(storage_error)?,
             measured_sections: Vec::new(),
             held_table_heights: Default::default(),
+            resized_spaced_tables: Default::default(),
             structure_heights: Default::default(),
             split_when_loaded: Default::default(),
             paste_before_object: false,
@@ -4780,6 +4781,7 @@ impl DocumentCore {
             print_bmp_full_color: self.print_bmp_full_color,
             hidden_header_footer: self.hidden_header_footer.clone(),
             held_table_heights: self.held_table_heights.clone(),
+            resized_spaced_tables: self.resized_spaced_tables.clone(),
             structure_heights: self.structure_heights.clone(),
             split_when_loaded: self.split_when_loaded.clone(),
             loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
@@ -5048,6 +5050,7 @@ impl DocumentCore {
         self.batch_mode = false;
         self.flush_cell_format_vpos();
         self.paginate();
+        self.settle_first_page_heights();
         self.settle_page_footnotes();
         let result = self.serialize_event_log();
         self.event_log.clear();

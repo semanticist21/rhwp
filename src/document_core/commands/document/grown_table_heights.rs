@@ -250,9 +250,54 @@ impl DocumentCore {
         Some(before + page)
     }
 
+    /// 간격이나 크기를 바꾼 표가 여러 쪽에 걸치면 표 높이를 첫 쪽에 놓인 조각으로 적고 쪽을 다시 나눈다. 한컴 2024가
+    /// 적는 값이고, 전체 높이로 두면 나뉜 줄을 칸 높이보다 낮게 그려 다시 연 문서와 달라진다. 쪽을 나눈 뒤에 부른다.
+    pub(crate) fn settle_first_page_heights(&mut self) {
+        let mut changed = false;
+        for host in std::mem::take(&mut self.resized_spaced_tables) {
+            let (section_idx, para_idx, control_idx) = host;
+            let control = self
+                .document
+                .sections
+                .get(section_idx)
+                .and_then(|section| section.paragraphs.get(para_idx))
+                .and_then(|paragraph| paragraph.controls.get(control_idx));
+            let Some(Control::Table(table)) = control else {
+                continue;
+            };
+            let (mark, height) = (table.common.mark.get(), table.common.height);
+            let Some(first_page) =
+                self.first_page_height(section_idx, para_idx, control_idx, table)
+            else {
+                continue;
+            };
+            // 불러온 조각의 높이는 더는 맞지 않는다.
+            if let Some(mark) = mark {
+                self.split_when_loaded.remove(&mark);
+            }
+            if height == first_page {
+                continue;
+            }
+            if let Some(Control::Table(table)) = self.document.sections[section_idx].paragraphs
+                [para_idx]
+                .controls
+                .get_mut(control_idx)
+            {
+                table.sync_ctrl_height(first_page);
+            }
+            self.held_table_heights.insert(host);
+            self.mark_paragraph_dirty(section_idx, para_idx);
+            self.mark_section_dirty(section_idx);
+            changed = true;
+        }
+        if changed {
+            self.paginate();
+        }
+    }
+
     /// 첫 쪽에 놓인 표 조각의 높이. 한컴은 그 쪽의 줄과 바깥 간격을 더해 적는다. 그린 표 상자에는 괘선 몫이 더 있어
     /// 셀 상자로 잰다.
-    pub(crate) fn first_page_height(
+    fn first_page_height(
         &self,
         section_idx: usize,
         para_idx: usize,

@@ -135,6 +135,8 @@ fn split_table_is_saved_at_the_height_of_its_first_page() {
             let (para, control, _) = table(&core);
             spacing(&mut core, para, control, value);
             let hancom = size(&sample(&format!("{to}.{ext}")));
+            // 저장하기 전에도 같은 높이여야 연 문서와 다시 연 문서가 같은 자리에서 나뉜다.
+            assert_eq!(size(&core), hancom, "{from}.{ext} -> {to}");
             for reopened in saved(&core) {
                 assert_eq!(size(&reopened), hancom, "{from}.{ext} -> {to}");
                 assert_eq!(reopened.page_count(), core.page_count());
