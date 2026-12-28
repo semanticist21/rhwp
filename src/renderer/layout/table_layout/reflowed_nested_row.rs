@@ -59,15 +59,19 @@ pub(super) fn grown_by_edit(cell: &Cell) -> bool {
 ///
 /// 한 행이 쪽을 거듭 넘기면 가운데 조각은 쪽 하나를 채운다. 두 되감김 사이가 `page_floor`보다
 /// 짧으면 어느 것이 쪽 경계인지 알 수 없다(#10379의 뒤 문단 되감김과 그 앞 문단 안의 되감김).
+/// 저장할 때 쪽의 첫 줄로 적은 되감김(`write_nested_row_page_starts`)은 높이로 가리지 않는다.
 pub(super) fn rewinds_fill_pages(cell: &Cell, units: &[CellUnit], page_floor: f64) -> bool {
-    let origin = |unit: &CellUnit| {
+    let line = |unit: &CellUnit| {
         let paragraph = cell.paragraphs.get(unit.para_idx)?;
-        Some(paragraph.line_segs.get(unit.vis_start)?.vertical_pos)
+        paragraph.line_segs.get(unit.vis_start)
     };
+    let origin = |unit: &CellUnit| line(unit).map(|line| line.vertical_pos);
     let mut piece: Option<f64> = None;
     units.iter().enumerate().all(|(index, unit)| {
         let rewinds = index > 0 && origin(unit) < origin(&units[index - 1]);
-        let fills = !rewinds || piece.is_none_or(|height| height >= page_floor);
+        let fills = !rewinds
+            || line(unit).is_some_and(|line| line.is_first_line_of_page())
+            || piece.is_none_or(|height| height >= page_floor);
         if rewinds {
             piece = Some(0.0);
         }

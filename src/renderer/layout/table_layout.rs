@@ -13043,7 +13043,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                     && !crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs));
             let fragment_flow = restacked
                 .then(|| self.fragment_block_flow(&cell.paragraphs, &composed_paras, 0, styles))
-                .flatten();
+                .flatten()
+                .filter(|flow| flow.height() <= inner_height + 0.5);
             let total_content_height: f64 = if let Some(flow) = &fragment_flow {
                 flow.height()
             } else {

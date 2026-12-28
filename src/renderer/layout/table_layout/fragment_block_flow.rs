@@ -24,6 +24,8 @@ pub(in crate::renderer::layout) struct FragmentBlockFlow {
 }
 
 impl FragmentBlockFlow {
+    /// 칸 상자에 다 들어갈 때만 다시 쌓는다. 쪽나눔이 상자보다 많은 글을 준 조각을 펴 쌓으면
+    /// 상자 밖으로 잘리는 글이 는다.
     pub(in crate::renderer::layout) fn height(&self) -> f64 {
         self.flow.bottom
     }

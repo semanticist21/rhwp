@@ -7,7 +7,7 @@
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::table::{Table, TablePageBreak};
 
 /// 저장 사본에서 쪽 원점으로 되감을 칸 줄: (구역, 본문 문단, 칸까지의 경로, 칸 문단, 줄).
@@ -187,6 +187,9 @@ impl DocumentCore {
                     for (line_idx, line) in paragraph.line_segs.iter_mut().enumerate() {
                         if cell_starts.contains(&(cell_para_idx, line_idx)) {
                             delta = line.vertical_pos;
+                            // 쪽 아래쪽에서 시작한 행은 첫 조각이 짧아 되감김만으로는 쪽 경계인지
+                            // 알 수 없다. 다시 열 때 같은 자리에서 나누도록 쪽의 첫 줄로 적는다.
+                            line.tag |= LineSeg::TAG_FIRST_LINE_OF_PAGE;
                         }
                         line.vertical_pos -= delta;
                     }

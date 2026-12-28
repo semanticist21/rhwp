@@ -2842,19 +2842,27 @@ impl LayoutEngine {
                             styles,
                         )
                     })
-                    .flatten();
+                    .flatten()
+                    .filter(|flow| flow.height() <= align_inner_height + 0.5);
             let (total_content_height, centered_content_height) = fragment_flow
                 .as_ref()
                 .map_or((total_content_height, centered_content_height), |flow| {
                     (flow.height(), flow.height())
                 });
-            let effective_align = if fragment_flow
+            let (effective_align, align_inner_height) = if fragment_flow
                 .as_ref()
                 .is_some_and(|flow| flow.whole_paragraphs)
             {
-                cell.vertical_align
+                // 칸 상자가 쪽 아래로 넘치면 쪽 안에 남는 띠에서 정렬한다. 넘친 상자의 가운데나
+                // 아래에 맞추면 쪽에 들어갈 글까지 쪽 밖으로 나간다.
+                let (_, body_y, _, body_h) = self.current_body_area.get();
+                let visible = body_y + body_h - cell_y - pad_top - pad_bottom;
+                (
+                    cell.vertical_align,
+                    align_inner_height.min(visible.max(0.0)),
+                )
             } else {
-                effective_align
+                (effective_align, align_inner_height)
             };
             let first_source_band_owns_position = first_source_lead > 0.0
                 && matches!(effective_align, VerticalAlign::Top)
