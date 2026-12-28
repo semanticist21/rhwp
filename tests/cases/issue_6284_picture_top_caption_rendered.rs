@@ -154,9 +154,9 @@ fn bold_dash_is_narrow_only_in_the_hancom_2024_print() {
         }
     }
     // 첫 en dash 뒤의 본문은 2024 인쇄에서 반각 안에서, 그 이전 인쇄에서 한 글자 칸 뒤에서 시작한다.
-    // 이 문서의 2020 인쇄는 둘이 어긋난다: 2026-08 인쇄(pr_planet6897)는 15pt 글자에서 15.4pt이고,
-    // 2026-12 인쇄(issue10814)만 2024와 같이 좁다. loading-fail-01 6쪽(15.6pt)과 관제사 훈련 보고서
-    // 47쪽의 2020·2022 인쇄도 한 글자 칸이라 넓은 쪽을 따른다.
+    // 이전 인쇄는 서로 어긋난다. 넓다: 이 문서의 2026-08 인쇄(pr_planet6897, 파일 이름은 2020이나 PDF
+    // 정보는 Hwp 2022, 15pt 글자에서 15.4pt), loading-fail-01 6쪽(Hwp 2022), 관제사 훈련 보고서
+    // 47쪽(Hwp 2020·2022). 좁다: 이 문서의 2026-12 인쇄(issue10814, Hwp 2020) 하나. 넓은 쪽을 따른다.
     assert_eq!(advances.len(), 2);
     assert!((advances[0] - 1.024).abs() < 0.01, "{advances:?}");
     assert!(advances[1] < 0.5, "{advances:?}");
