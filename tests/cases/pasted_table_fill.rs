@@ -27,12 +27,18 @@ fn with_coloured_fills() -> DocumentCore {
         r#"<table border="1"><tr><td style="background-color:#0000ff">가</td><td style="background-color:#00ff00">나</td></tr></table>"#,
     )
     .expect("coloured table");
-    let table = core.document().sections[0]
+    let (para, control) = core.document().sections[0]
         .paragraphs
         .iter()
-        .position(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
-        .expect("coloured table paragraph");
-    core.delete_table_control_native(0, table, 0)
+        .enumerate()
+        .find_map(|(para, paragraph)| {
+            let mut controls = paragraph.controls.iter();
+            controls
+                .position(|control| matches!(control, Control::Table(_)))
+                .map(|control| (para, control))
+        })
+        .expect("coloured table position");
+    core.delete_table_control_native(0, para, control)
         .expect("delete coloured table");
     core
 }
