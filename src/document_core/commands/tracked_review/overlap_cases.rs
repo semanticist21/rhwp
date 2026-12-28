@@ -212,6 +212,8 @@ impl Case {
                     if from >= to {
                         continue;
                     }
+                    // 한 문단 안에서는 범위가 같아도 전체가 짧은 변경이 안쪽이다.
+                    let width = change.to - change.from;
                     let mark = |item| TrackedAt { pos: 0, item };
                     let id = index as u32 + 1;
                     let kind = change.kind;
@@ -222,7 +224,7 @@ impl Case {
                             mark: id,
                             paraend: at == cells.len(),
                         };
-                        events.push(((0, usize::MAX - from, usize::MAX - index), mark(end)));
+                        events.push(((0, width, usize::MAX - index), mark(end)));
                     }
                     if from == base + at {
                         let begin = TrackedItem::Begin {
@@ -230,7 +232,7 @@ impl Case {
                             change: id,
                             mark: id,
                         };
-                        events.push(((1, usize::MAX - to, index), mark(begin)));
+                        events.push(((1, usize::MAX - width, index), mark(begin)));
                     }
                 }
                 events.sort_by_key(|(order, _)| *order);
@@ -289,7 +291,30 @@ fn decided(case: &Case, state: &State, id: usize, accept: bool) -> State {
     left
 }
 
-/// 문서의 보이는 글과 글자 크기, 필드가 답과 다르면 그 까닭.
+/// 숨은 글과 숨은 문단 끝까지 저장 순서로 편 글.
+fn unfolded(paragraphs: &[Paragraph]) -> String {
+    let mut text = String::new();
+    for p in paragraphs {
+        let mut items = p.tracking.iter().flat_map(|t| &t.items).peekable();
+        let mut letters = p.text.chars().zip(&p.char_offsets);
+        loop {
+            let letter = letters.next();
+            while let Some(entry) = items.next_if(|e| letter.is_none_or(|(_, &at)| e.pos <= at)) {
+                match &entry.item {
+                    TrackedItem::Hidden(fragment) => text += &fragment.text,
+                    TrackedItem::Break(_) => text.push('¶'),
+                    _ => {}
+                }
+            }
+            let Some((letter, _)) = letter else { break };
+            text.push(letter);
+        }
+        text.push('¶');
+    }
+    text
+}
+
+/// 문서의 보이는 글과 글자 크기, 숨은 글, 필드가 답과 다르면 그 까닭.
 fn differs(case: &Case, state: &State, document: &Document) -> Option<String> {
     let shown = |cell: &&Left| cell.deletes.is_empty();
     let mut want: Vec<(String, i32)> = vec![("¶".into(), 0)];
@@ -342,6 +367,17 @@ fn differs(case: &Case, state: &State, document: &Document) -> Option<String> {
     if let Some((a, b)) = got.iter().zip(&want).find(|(a, b)| a != b) {
         return Some(format!("모양 {a:?} 답 {b:?} 글 {}", line(&got)));
     }
+    let stored: String = (state.iter())
+        .filter_map(|cell| match cell.cell {
+            Cell::Letter(c) => Some(c),
+            Cell::Paragraph => Some('¶'),
+            _ => None,
+        })
+        .collect();
+    let all = unfolded(&paragraphs[1..paragraphs.len() - 1]);
+    if all != stored {
+        return Some(format!("숨은 글 {all} 답 {stored}"));
+    }
     let mut wanted: BTreeMap<String, usize> = BTreeMap::new();
     let mut halves = 0;
     for (index, kind) in case.fields.iter().enumerate() {
@@ -362,11 +398,17 @@ fn differs(case: &Case, state: &State, document: &Document) -> Option<String> {
             .collect();
         *wanted.entry(format!("{kind:?}{text}")).or_default() += 1;
     }
-    let loose: usize = paragraphs.iter().map(|p| p.orphan_field_ends.len()).sum();
+    let unclosed = |p: &Paragraph| {
+        let fields = p.controls.iter().filter(|c| matches!(c, Control::Field(_)));
+        fields.count() - p.field_ranges.len()
+    };
+    let loose: usize = (paragraphs.iter())
+        .map(|p| p.orphan_field_ends.len() + unclosed(p))
+        .sum();
     if fields != wanted {
         return Some(format!("필드 {fields:?} 답 {wanted:?}"));
     }
-    (loose > halves).then(|| format!("짝 없는 필드 끝 {loose}"))
+    (loose > halves).then(|| format!("짝 없는 필드 표지 {loose}"))
 }
 
 fn opened(bytes: &[u8]) -> Document {
