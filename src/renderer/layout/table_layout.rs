@@ -12114,7 +12114,14 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     },
                                 y: nested_y,
                                 width: (inner_area.width - tac_text_offset).max(0.0),
-                                height: (inner_area.height - (nested_y - inner_area.y)).max(0.0),
+                                // 쪽나눔이 이 조각에 준 표는 남은 높이로 행을 다시 고르지 않는다.
+                                height: (inner_area.height - (nested_y - inner_area.y)).max(
+                                    if fragment_flow.is_some() {
+                                        self.calc_nested_table_height(nested_table, styles)
+                                    } else {
+                                        0.0
+                                    },
+                                ),
                             };
                             // 이 셀 조각의 unit cut이 만든 중첩 표 slice를 다음 깊이에도
                             // 그대로 넘긴다. 픽셀 높이만으로 다시 행을 추정하면 첫 조각과
