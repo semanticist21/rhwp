@@ -6820,7 +6820,12 @@ let body_height=match nested_body_heights
             })
             .map(|r| (row_heights[r] - declared_row_height_px(table, r, self.dpi)).max(0.0))
             .sum();
+        // 저장한 표 높이가 칸 높이와 간격의 합을 담고 있었으면, 고친 칸이 자란 만큼 다른 행을 줄이지 않는다.
+        // 한컴 2024는 고친 행만 키우고 표 높이를 그만큼 늘린다.
+        let grown_by_edit = self.render_normalization.table_text_reflowed(table)
+            && table.edited_row_height_sum(&[]) <= table.common.height.saturating_add(10);
         let table_height = if stored_rows.is_some()
+            || grown_by_edit
             || stale_recomposed_rows.iter().any(|changed| *changed)
         {
             // The source table's declared height predates a verified new line.

@@ -1966,6 +1966,7 @@ impl Table {
             + i64::from(self.grid_cell_spacing_hu(self.col_count))
             == columns;
         let rows = i64::from(self.edited_row_height_sum(&[]));
+        self.fit_spans_to_spacing(spacing);
         self.cell_spacing = spacing;
         let new_columns = self.stored_column_width_sum();
         let new_rows = i64::from(self.edited_row_height_sum(&[]));
@@ -1985,6 +1986,35 @@ impl Table {
             resized(self.common.height, new_rows - rows, new_rows)
         };
         self.sync_ctrl_dimensions(width, height);
+    }
+
+    /// 병합 셀로만 크기를 아는 줄·칸은 셀 크기에서 사이 간격을 빼 구한다. 간격이 바뀌어도 그 줄·칸의 크기가 그대로이게
+    /// 병합 셀에 바뀐 간격을 더한다.
+    fn fit_spans_to_spacing(&mut self, spacing: i16) {
+        let mut columns = vec![false; usize::from(self.col_count)];
+        for cell in self.cells.iter().filter(|cell| cell.col_span == 1) {
+            if let Some(known) = columns.get_mut(usize::from(cell.col)) {
+                *known |= cell.width > 0;
+            }
+        }
+        let rows: Vec<bool> = (self.get_raw_row_heights().iter())
+            .map(|&height| height > 0)
+            .collect();
+        let change = i64::from(spacing.max(0)) - i64::from(self.spacing_hu());
+        let fit = |size: &mut HwpUnit, known: &[bool], start: u16, span: u16| {
+            let known = known
+                .iter()
+                .skip(usize::from(start))
+                .take(usize::from(span));
+            if span > 1 && *size > 0 && *size < 0x8000_0000 && known.into_iter().any(|known| !known)
+            {
+                *size = (i64::from(*size) + change * i64::from(span - 1)).max(1) as HwpUnit;
+            }
+        };
+        for cell in &mut self.cells {
+            fit(&mut cell.width, &columns, cell.col, cell.col_span);
+            fit(&mut cell.height, &rows, cell.row, cell.row_span);
+        }
     }
 
     /// 여러 행의 저장 외곽 높이가 행 점유 합보다 크면 그 여유분을 편집 후에도 보존한다.

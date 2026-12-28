@@ -5670,14 +5670,23 @@ impl DocumentCore {
         control_idx: usize,
         page: u32,
     ) -> Result<Option<crate::renderer::render_tree::BoundingBox>, HwpError> {
-        use crate::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
+        self.with_top_level_table(section_idx, parent_para_idx, control_idx, page, |node| {
+            node.bbox
+        })
+    }
 
-        fn find_table_bbox(
-            node: &RenderNode,
-            sec: usize,
-            ppi: usize,
-            ci: usize,
-        ) -> Option<BoundingBox> {
+    /// `page`에 그린 본문 표의 노드를 `read`에 넘긴다. 그 쪽에 표가 없으면 None이다.
+    pub(crate) fn with_top_level_table<R>(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        page: u32,
+        read: impl FnOnce(&crate::renderer::render_tree::RenderNode) -> R,
+    ) -> Result<Option<R>, HwpError> {
+        use crate::renderer::render_tree::{RenderNode, RenderNodeType};
+
+        fn find_table(node: &RenderNode, sec: usize, ppi: usize, ci: usize) -> Option<&RenderNode> {
             if node.node_type.is_page_area() {
                 return None;
             }
@@ -5687,21 +5696,16 @@ impl DocumentCore {
                     && tn.control_index == Some(ci)
                     && tn.cell_context.is_none()
                 {
-                    return Some(node.bbox);
+                    return Some(node);
                 }
             }
             node.children
                 .iter()
-                .find_map(|child| find_table_bbox(child, sec, ppi, ci))
+                .find_map(|child| find_table(child, sec, ppi, ci))
         }
 
         self.with_page_tree_cached(page, |tree| {
-            Ok(find_table_bbox(
-                &tree.root,
-                section_idx,
-                parent_para_idx,
-                control_idx,
-            ))
+            Ok(find_table(&tree.root, section_idx, parent_para_idx, control_idx).map(read))
         })
     }
 

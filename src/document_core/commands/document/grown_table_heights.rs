@@ -13,7 +13,8 @@ use crate::model::table::{Table, TablePageBreak};
 use crate::renderer::float_placement::{is_new_table_laid_out_by_rows, is_para_topbottom_float};
 use crate::renderer::height_measurer::{HeightMeasurer, MeasuredTable};
 use crate::renderer::pagination::PageItem;
-use crate::renderer::px_to_hwpunit;
+use crate::renderer::render_tree::RenderNodeType;
+use crate::renderer::{px_to_hwpunit, HWPUNIT_PER_INCH};
 
 /// px 왕복 반올림 오차는 넘침으로 보지 않는다.
 const ROUNDING_HU: u32 = 10;
@@ -187,7 +188,7 @@ impl DocumentCore {
             return Ok(None);
         }
         Ok(self
-            .first_page_height(section_idx, para_idx, control_idx)
+            .first_page_height(section_idx, para_idx, control_idx, table)
             .or(height))
     }
 
@@ -248,18 +249,26 @@ impl DocumentCore {
         Some(before + page)
     }
 
-    /// 첫 쪽에 그린 표 조각의 높이.
+    /// 첫 쪽에 놓인 표 조각의 높이. 한컴은 그 쪽의 줄과 바깥 간격을 더해 적는다. 그린 표 상자에는 괘선 몫이 더 있어
+    /// 셀 상자로 잰다.
     fn first_page_height(
         &self,
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
+        table: &Table,
     ) -> Option<u32> {
         let page = self.first_split_page(section_idx, para_idx, control_idx)?;
-        let bounds = self
-            .find_top_level_table_bounds(section_idx, para_idx, control_idx, page as u32)
-            .ok()??;
-        u32::try_from(px_to_hwpunit(bounds.height, self.dpi)).ok()
+        let cells = self
+            .with_top_level_table(section_idx, para_idx, control_idx, page as u32, |node| {
+                (node.children.iter())
+                    .filter(|child| matches!(child.node_type, RenderNodeType::TableCell(_)))
+                    .map(|cell| (cell.bbox.y, cell.bbox.y + cell.bbox.height))
+                    .reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)))
+            })
+            .ok()???;
+        let rows = ((cells.1 - cells.0) * HWPUNIT_PER_INCH / self.dpi).round() as i64;
+        u32::try_from(rows + i64::from(table.outer_cell_spacing_hu())).ok()
     }
 
     /// 저장할 때 적을 표 하나의 넘친 높이(`grown_table_heights`와 같은 규칙). 세션은 표 높이(sz)를
