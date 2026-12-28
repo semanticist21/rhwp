@@ -49,6 +49,27 @@ fn restored_zone_rows(boundaries: &[u16], z: &TableZone) -> Option<[u16; 2]> {
     Some([start, end - 1])
 }
 
+/// 셀 영역이 그려지는 [시작 행, 시작 열, 끝 행, 끝 열)(끝은 다음 행·열). 끝 주소의 칸이 병합돼
+/// 있으면 그 칸 끝까지다(렌더러와 같은 환산, #6619). 표 밖에서 시작하면 그리지 않는다.
+fn zone_area(t: &Table, z: &TableZone) -> Option<[usize; 4]> {
+    if z.start_row >= t.row_count {
+        return None;
+    }
+    let last = t
+        .cells
+        .iter()
+        .find(|c| c.row == z.end_row && c.col == z.end_col);
+    let end = |address: u16, span: Option<u16>, count: u16| {
+        (usize::from(address) + usize::from(span.unwrap_or(1).max(1))).min(usize::from(count))
+    };
+    Some([
+        usize::from(z.start_row),
+        usize::from(z.start_col),
+        end(z.end_row, last.map(|c| c.row_span), t.row_count),
+        end(z.end_col, last.map(|c| c.col_span), t.col_count),
+    ])
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
@@ -172,6 +193,8 @@ pub(crate) struct Writer {
     records: Vec<Record>,
     encoded_budget: usize,
     failure: Option<String>,
+    /// 표준 XML의 셀 영역이 원래보다 넓게 그려지는 표가 있다.
+    zones_widened: bool,
 }
 
 impl Writer {
@@ -292,6 +315,13 @@ impl Writer {
         projected
             .rebuild_grid_with_storage(storage)
             .map_err(budget_error)?;
+        self.zones_widened |= t.zones.iter().zip(&projected.zones).any(|(original, z)| {
+            let standard = zone_area(&projected, z).map(|[top, left, bottom, right]| {
+                let row = |index: usize| usize::from(boundaries[index]);
+                [row(top), left, row(bottom), right]
+            });
+            standard != zone_area(t, original)
+        });
         storage
             .push(
                 &mut self.records,
@@ -304,6 +334,25 @@ impl Writer {
             )
             .map_err(budget_error)?;
         Ok(Cow::Owned(projected))
+    }
+
+    /// 우리 앱은 기록으로 되살리지만 다른 프로그램은 합친 칸까지 넓혀 그리는 셀 영역의 알림.
+    pub(crate) fn zone_display_loss_with_storage<S: crate::storage::Storage>(
+        &self,
+        storage: &S,
+    ) -> Result<Option<crate::serializer::content_loss::ContentLoss>, S::Error> {
+        use crate::serializer::content_loss::*;
+        if !self.zones_widened {
+            return Ok(None);
+        }
+        Ok(Some(ContentLoss {
+            code: ContentLossCode::MetadataReduced,
+            subject: ContentLossSubject::Control,
+            path: storage
+                .string("합친 칸의 셀 영역: rhwp 왕복 보존, 한컴에는 합친 칸까지 넓혀 투영")?,
+            reason: ContentLossReason::UnsupportedByOutputFormat,
+            resource_id: None,
+        }))
     }
 
     pub(crate) fn encode(&self) -> Result<Option<Vec<u8>>, String> {

@@ -329,6 +329,15 @@ where
         // 한컴은 실제 칸 경계로 같은 표를 그린다 — 내부 왕복 기록이라 손실로 남기지 않는다.
         z.write_deflated(crate::model::table_row_grid::HWPX_ENTRY, &bytes)?;
     }
+    if let Some(loss) = ctx
+        .table_row_grids
+        .zone_display_loss_with_storage(storage)
+        .map_err(context::context_error)?
+    {
+        ctx.content_loss
+            .record_with_storage(loss, storage)
+            .map_err(context::context_error)?;
+    }
     if let Some(bytes) = crate::model::border_paint::encode_with_storage(doc, storage)
         .map_err(SerializeError::UnsupportedInput)?
     {

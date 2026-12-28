@@ -371,3 +371,30 @@ fn a_zone_left_past_the_last_row_does_not_block_the_save() {
         shape(&core)
     );
 }
+
+/// 다른 프로그램이 합친 칸까지 넓혀 그릴 범위만 알린다. 원래 자리와 같으면 알리지 않는다.
+#[test]
+fn only_a_zone_that_grows_over_a_merged_cell_is_reported() {
+    let cases: [(&str, Area, &[Area], bool); 4] = [
+        ("넓어짐", (1, 0, 1, 1), &[(1, 0, 2, 1)], true),
+        ("합친 칸 전체", (1, 0, 2, 1), &[(1, 0, 2, 1)], false),
+        (
+            "끝 칸이 합친 칸",
+            (1, 0, 1, 1),
+            &[(1, 0, 2, 0), (1, 1, 2, 1)],
+            false,
+        ),
+        ("범위 밖에서 합침", (0, 0, 0, 1), &[(1, 0, 2, 1)], false),
+    ];
+    for (label, area, merges, reported) in cases {
+        let (mut core, para, path) = new_table(3, 2);
+        zone(&mut core, para, &path, area, RED);
+        for merged in merges {
+            merge(&mut core, para, &path, *merged);
+        }
+        let saved = core.export_hwpx_native_with_report().unwrap();
+        let found = (saved.content_loss().losses().iter())
+            .any(|loss| loss.path.starts_with("합친 칸의 셀 영역: rhwp 왕복 보존"));
+        assert_eq!(found, reported, "{label}");
+    }
+}
