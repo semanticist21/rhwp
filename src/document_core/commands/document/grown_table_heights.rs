@@ -69,13 +69,15 @@ fn has_reflowed_cell_text(table: &Table) -> bool {
         .iter()
         .flat_map(|cell| &cell.paragraphs)
         .any(|paragraph| {
+            // 빈 문단은 공백 규칙을 남기지 않으므로 칸 편집 표시도 본다(빈 칸에서 누른 Enter).
             // 재조판은 저장 태그를 보존하면서 새 줄·공백 규칙을 함께 발행할 수도 있다.
             // 그 발행 출처를 소비해야 중첩 셀의 정상 저장 태그를 미편집으로 오인하지 않는다.
-            paragraph
-                .layout_space_metrics
-                .iter()
-                .zip(&paragraph.line_segs)
-                .any(|((start, _), line)| *start == line.text_start)
+            paragraph.cell_lines_edited
+                || paragraph
+                    .layout_space_metrics
+                    .iter()
+                    .zip(&paragraph.line_segs)
+                    .any(|((start, _), line)| *start == line.text_start)
         })
 }
 

@@ -576,9 +576,6 @@ impl DocumentCore {
                 if let Some((next, above)) = (saving && page_idx > 0)
                     .then(|| self.saved_below_unlined_top(section_idx, paragraphs, &column.items))
                     .flatten()
-                    .filter(|&(next, _)| {
-                        shifted(next) && continues_previous(paragraphs, (next, 0)).is_some()
-                    })
                 {
                     starts.push((section_idx, (next, 0), Some(above)));
                 }
@@ -622,10 +619,9 @@ impl DocumentCore {
     fn reflowed_unlined(&self, section_idx: usize, para: &Paragraph) -> Paragraph {
         let mut para = para.clone();
         para.line_segs.clear();
-        let styles = self.resolve_render_styles();
         let paragraph_box =
-            body_paragraph_box_for_para_shape(self, section_idx, para.para_shape_id, &styles);
-        reflow_line_segs(&mut para, paragraph_box, &styles, self.dpi);
+            body_paragraph_box_for_para_shape(self, section_idx, para.para_shape_id, &self.styles);
+        reflow_line_segs(&mut para, paragraph_box, &self.styles, self.dpi);
         para
     }
 
@@ -661,7 +657,7 @@ impl DocumentCore {
             .map_or(0, |style| px_to_hwpunit(side(style), self.dpi).max(0))
     }
 
-    /// 저장 줄 없는 문단으로 시작한 쪽에서 저장 줄이 있는 첫 문단과, 쪽 맨 앞에서 그 문단 위까지 놓인 높이.
+    /// 저장 줄 없는 문단으로 시작한 쪽에서 편집으로 옮긴 첫 저장 문단과, 쪽 맨 앞에서 그 문단 위까지 놓인 높이.
     fn saved_below_unlined_top(
         &self,
         section_idx: usize,
@@ -673,7 +669,10 @@ impl DocumentCore {
         let next = (items.iter().map(PageItem::para_index)).find(|&index| {
             (paragraphs.get(index)).is_some_and(|para| !para_has_no_stored_line_segs(para))
         })?;
-        if next <= top {
+        if next <= top
+            || !paragraphs[next].stored_flow_shifted
+            || continues_previous(paragraphs, (next, 0)).is_none()
+        {
             return None;
         }
         let para = self.reflowed_unlined(section_idx, &paragraphs[top]);
