@@ -552,6 +552,226 @@ fn transposing_does_not_leave_rows_without_cells() {
     assert!(table.cells.iter().all(|cell| cell.row_span == 1));
 }
 
+/// 여러 곳을 합친 셀 블록을 끼워 넣어도 원래 셀은 그대로이고, 결과의 행 수는 실제로 들어간 줄이다.
+#[test]
+fn pasting_a_block_with_several_merges_keeps_the_other_cells() {
+    // (붙일 표의 행·열, 붙일 자리, 방식, 블록이 들어가는 행)
+    for (cols, target_rows, row, mode, start) in [
+        (2u16, 4u16, 0u16, "down", 1u16),
+        (2, 4, 3, "up", 3),
+        (1, 3, 2, "down", 3),
+    ] {
+        let label = format!("{cols}열 {mode}");
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.create_table_native(0, 0, 0, 7, 3).unwrap();
+        core.create_table_native(0, 0, 0, target_rows, cols)
+            .unwrap();
+        let place = |core: &DocumentCore, rows: u16| {
+            let paragraphs = core.document().sections[0].paragraphs.iter().enumerate();
+            paragraphs
+                .flat_map(|(at, p)| p.controls.iter().enumerate().map(move |(c, x)| (at, c, x)))
+                .find_map(|(at, c, control)| match control {
+                    Control::Table(table) if table.row_count == rows => Some((at, c)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (source, target) = (place(&core, 7), place(&core, target_rows));
+        let (from, to) = (vec![(source.1, 0, 0)], vec![(target.1, 0, 0)]);
+        for index in 0..usize::from(target_rows * cols) {
+            core.insert_text_in_cell_native(
+                0,
+                target.0,
+                target.1,
+                index,
+                0,
+                0,
+                &format!("T{index}"),
+            )
+            .unwrap();
+        }
+        // 셋째 열의 셀이 남아 원본의 행은 지워지지 않는다.
+        for top in [0, 2, 4] {
+            for col in 0..cols {
+                merge(&mut core, source.0, &from, (top, col, top + 1, col));
+            }
+        }
+        core.copy_table_cells_by_path(0, source.0, &from, (0, 0, 5, cols - 1))
+            .unwrap();
+        let undo = core.save_snapshot_native();
+        let pasted: serde_json::Value = serde_json::from_str(
+            &core
+                .paste_table_cells_by_path(0, target.0, &to, row, 0, mode)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ["rowCount", "startRow", "rows"].map(|key| pasted[key].as_u64().unwrap()),
+            [u64::from(target_rows) + 3, u64::from(start), 3],
+            "{label}: {pasted}"
+        );
+        let Control::Table(table) =
+            &core.document().sections[0].paragraphs[target.0].controls[target.1]
+        else {
+            panic!("표가 아니다");
+        };
+        assert_eq!(table.row_count, target_rows + 3, "{label}");
+        let mut kept: Vec<_> = (table.cells.iter())
+            .filter(|c| !(start..start + 3).contains(&c.row))
+            .map(|c| (c.row, c.col, c.row_span, c.paragraphs[0].text.clone()))
+            .collect();
+        kept.sort();
+        let want: Vec<_> = (0..target_rows * cols)
+            .map(|i| {
+                let row = i / cols;
+                (
+                    row + if row < start { 0 } else { 3 },
+                    i % cols,
+                    1,
+                    format!("T{i}"),
+                )
+            })
+            .collect();
+        assert_eq!(kept, want, "{label}");
+        core.restore_snapshot_native(undo).unwrap();
+        assert_eq!(place(&core, target_rows), target, "{label}: 되돌리기");
+    }
+}
+
+/// 세 줄을 합친 칸 하나를 복사해 표 밖에 붙이면 셀이 없는 두 줄은 처음부터 들어가지 않는다.
+#[test]
+fn a_copied_merged_cell_becomes_a_one_row_table() {
+    let (mut core, para, path) = new_table(3, 2);
+    merge(&mut core, para, &path, (0, 0, 2, 0));
+    let height = grid(&core).1[0].5;
+    core.copy_table_cells_by_path(0, para, &path, (0, 0, 2, 0))
+        .unwrap();
+    let last = core.document().sections[0].paragraphs.len() - 1;
+    let undo = core.save_snapshot_native();
+    let before = shape(&core);
+    core.paste_internal_native(0, last, 0).unwrap();
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    let pasted = found.last().unwrap();
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        (pasted.row_count, pasted.col_count, pasted.cells.len()),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        (pasted.cells[0].row_span, pasted.cells[0].height),
+        (1, height)
+    );
+    assert_saves(&core, "붙인 표");
+    core.restore_snapshot_native(undo).unwrap();
+    assert_eq!(shape(&core), before, "되돌리기");
+}
+
+/// 행·열을 바꿔 붙인 결과의 행 수는 셀이 없는 행을 지우고 남은 줄이다.
+#[test]
+fn a_transposed_paste_reports_the_rows_it_left() {
+    let (mut core, para, path) = new_table(4, 3);
+    for row in 0..2 {
+        merge(&mut core, para, &path, (row, 0, row, 1));
+    }
+    core.copy_table_cells_transposed_by_path(0, para, &path, (0, 0, 1, 2))
+        .unwrap();
+    let whole = core.save_snapshot_native();
+    let new = core
+        .paste_table_cells_transposed_as_new_table_native(0, 0, 0)
+        .unwrap();
+    let new: serde_json::Value = serde_json::from_str(&new).unwrap();
+    assert_eq!(
+        (&new["targetRows"], &new["targetCols"]),
+        (&2.into(), &2.into()),
+        "{new}"
+    );
+    core.restore_snapshot_native(whole).unwrap();
+    core.edit_table_lines_by_path(0, para, &path, false, true, 2, false)
+        .unwrap();
+    assert_eq!(grid(&core).0, (4, 2));
+    let pasted = core
+        .paste_table_cells_transposed_by_path(0, para, &path, 0, 0)
+        .unwrap();
+    let pasted: serde_json::Value = serde_json::from_str(&pasted).unwrap();
+    assert_eq!(
+        (&pasted["targetRows"], grid(&core).0),
+        (&2.into(), (3, 2)),
+        "{pasted}"
+    );
+}
+
+/// 셀이 없는 행이 있던 문서를 저장하고 다시 열어도 계산식은 같은 셀을 읽는다.
+#[test]
+fn formulas_read_the_same_cells_after_empty_rows_are_dropped() {
+    let (mut core, para, path) = new_table(7, 3);
+    let control = path[0].0;
+    for (index, text) in [
+        (0, "1"),
+        (1, "2"),
+        (2, "3"),
+        (9, "10"),
+        (10, "20"),
+        (11, "30"),
+    ] {
+        core.insert_text_in_cell_native(0, para, control, index, 0, 0, text)
+            .unwrap();
+    }
+    let formulas = [
+        (16, "=A4+B4", "=A3+B3"),
+        (17, "=SUM(A4:C4)", "=SUM(A3:C3)"),
+        (18, "=SUM(A1:C5)", "=SUM(A1:C4)"),
+        (19, "=A3+B4", "=0+B3"),
+    ];
+    for (index, formula, _) in &formulas {
+        core.set_table_cell_formula(0, para, control, *index, formula, "%g,")
+            .unwrap();
+    }
+    // 앞 버전이 남긴 모양: 둘째 줄을 셋째 줄까지 합쳐 셋째 줄에는 셀이 없다.
+    match &mut core.document_mut().sections[0].paragraphs[para].controls[control] {
+        Control::Table(table) => {
+            table.merge_cells(1, 0, 2, 2).unwrap();
+        }
+        _ => unreachable!(),
+    }
+    let values = |core: &DocumentCore| -> Vec<String> {
+        let mut found = Vec::new();
+        tables(&core.document().sections[0].paragraphs, &mut found);
+        let cells = found[0].cells.iter().rev().take(5).rev();
+        cells.map(|cell| cell.paragraphs[0].text.clone()).collect()
+    };
+    core.recalculate_table_formulas(0, para, control, None, true)
+        .unwrap();
+    let before = values(&core);
+    assert_eq!(before, ["30", "60", "66", "20", ""]);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let mut saved = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(grid(&saved).0, (6, 3));
+        let mut found = Vec::new();
+        tables(&saved.document().sections[0].paragraphs, &mut found);
+        let commands: Vec<String> = (found[0].cells.iter())
+            .flat_map(|cell| &cell.paragraphs)
+            .flat_map(|p| &p.controls)
+            .filter_map(|control| match control {
+                Control::Field(field) => Some(field.command.clone()),
+                _ => None,
+            })
+            .collect();
+        for (command, (_, _, want)) in commands.iter().zip(&formulas) {
+            assert!(command.starts_with(&format!("{want}?")), "{command}");
+        }
+        assert_eq!(commands.len(), 4);
+        saved
+            .recalculate_table_formulas(0, para, control, None, true)
+            .unwrap();
+        assert_eq!(values(&saved), before);
+    }
+}
+
 /// 아무렇게나 겹친 범위와 합치기에서도 셀이 없는 행이 없고, 합친 칸을 품지 못한 범위만 사라지며,
 /// 되돌리기·다시 실행과 두 형식의 저장이 같은 표를 준다. 칸마다 다른 글이 칸의 원래 자리를 알려 준다.
 #[test]
