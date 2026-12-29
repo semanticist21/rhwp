@@ -578,6 +578,42 @@ fn the_last_line_of_a_split_row_span_cell_stays_visible() {
 }
 
 #[test]
+fn a_merged_cell_cut_between_its_lines_draws_the_rest_on_the_next_page() {
+    // 중첩 표의 병합 칸(산림병해/충 방제)이 블록 컷으로 두 줄 사이에서 나뉘고 다음 쪽이 행 경계에서
+    // 시작하면, 남은 줄이 어느 쪽에도 나오지 않았다.
+    let mut doc = HwpDocument::new(&std::fs::read("samples/docs1094/82846.hwpx").expect("표본"))
+        .expect("열기");
+    let lines = |doc: &HwpDocument| -> usize {
+        (0..doc.page_count())
+            .map(|page| {
+                let tree = doc.build_page_render_tree(page).expect("렌더 트리");
+                count_text(&tree.root, "충 방제")
+            })
+            .sum()
+    };
+    let before = lines(&doc);
+    assert!(before > 0, "표본에 병합 칸의 둘째 줄이 있다");
+    doc.insert_text_in_cell_by_path(0, 15, &[(0, 2, 53), (0, 7, 0)], 0, &SENTENCE.repeat(9))
+        .expect("입력");
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    let hwpx = HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+    for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+        assert_eq!(lines(doc), before, "{case}");
+    }
+}
+
+/// `text`로 그린 글 조각의 수.
+fn count_text(node: &RenderNode, text: &str) -> usize {
+    let own = matches!(&node.node_type, RenderNodeType::TextRun(run) if run.text.trim() == text);
+    usize::from(own)
+        + node
+            .children
+            .iter()
+            .map(|child| count_text(child, text))
+            .sum::<usize>()
+}
+
+#[test]
 fn a_guide_text_does_not_push_the_last_line_out_of_a_grown_row_span_cell() {
     // 누름틀 안내문은 화면에서만 한 줄을 더 차지한다. 병합 칸의 작은 표가 자라 행에 남는 자리가 없을 때
     // 그 줄만큼 뒤 문단을 밀면 마지막 줄(가능성)이 칸 아래로 잘린다.
