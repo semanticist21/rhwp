@@ -114,3 +114,48 @@ fn inserting_a_wider_block_lays_the_pages_out_no_more_often() {
         assert_eq!(paste(3, mode), once, "{mode}");
     }
 }
+
+/// 끼워 붙인 병합 셀은 복사한 셀의 아래쪽·오른쪽 선을 그대로 지닌다. 그 자리에 먼저 끼운 빈칸의 선이 남지 않는다.
+#[test]
+fn a_pasted_merged_cell_keeps_its_own_borders() {
+    for (mode, row, col) in [("right", 0, 3), ("down", 3, 0)] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let created: Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, 3, 3).unwrap()).unwrap();
+        let para = created["paraIdx"].as_u64().unwrap() as usize;
+        let ctrl = created["controlIdx"].as_u64().unwrap() as usize;
+        core.merge_table_cells_native(0, para, ctrl, 0, 0, 1, 1)
+            .unwrap();
+        let line = r##"{"type":8,"width":6,"color":"#000000"}"##;
+        let props = format!(r#"{{"borderRight":{line},"borderBottom":{line}}}"#);
+        core.set_cell_properties_native(0, para, ctrl, 0, &props)
+            .unwrap();
+        let border = |core: &DocumentCore, row: u16, col: u16| {
+            let Control::Table(table) =
+                &core.document().sections[0].paragraphs[para].controls[ctrl]
+            else {
+                panic!("표가 아닙니다");
+            };
+            let id = table.cell_at(row, col).unwrap().border_fill_id;
+            core.document().doc_info.border_fills[usize::from(id) - 1].borders
+        };
+        let own = border(&core, 0, 0);
+        assert_ne!(own, border(&core, 2, 2));
+        core.copy_table_cell_range_native(0, para, &[(ctrl, 0, 0)], [0, 0, 1, 1])
+            .unwrap();
+        core.paste_table_cells_native(0, para, ctrl, 2, 2, mode)
+            .unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let saved = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(
+                [border(&core, row, col), border(&saved, row, col)],
+                [own; 2],
+                "{mode}"
+            );
+        }
+    }
+}

@@ -63,9 +63,7 @@ impl DocumentCore {
                 return Ok(None);
             };
             if dest.cell_protect() {
-                return Err(HwpError::RenderError(
-                    "보호된 칸이 포함되어 있습니다".to_string(),
-                ));
+                return Err(HwpError::refusal("보호된 칸이 포함되어 있습니다"));
             }
             if dest.row_span != 1
                 || dest.col_span != 1

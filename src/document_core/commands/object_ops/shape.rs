@@ -3203,9 +3203,8 @@ impl DocumentCore {
                 // 글맵시처럼 원문으로만 보관한 자식은 단독 개체로 옮길 수 없다. 풀면 사라지므로
                 // 문서를 고치기 전에 거절한다.
                 ShapeObject::Group(g) if g.has_preserved_children() => {
-                    return Err(HwpError::RenderError(
-                        "글맵시처럼 아직 편집할 수 없는 개체가 든 묶음은 풀 수 없습니다"
-                            .to_string(),
+                    return Err(HwpError::refusal(
+                        "글맵시처럼 아직 편집할 수 없는 개체가 든 묶음은 풀 수 없습니다",
                     ))
                 }
                 ShapeObject::Group(_) => {}

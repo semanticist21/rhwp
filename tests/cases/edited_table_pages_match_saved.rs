@@ -108,10 +108,11 @@ fn runs(core: &DocumentCore, page: u32) -> Vec<serde_json::Value> {
 }
 
 /// 표에 그린 글자 수와 문서에 든 글자 수. 칸 안의 표, 빈칸, 종이 아래로 나간 글은 세지 않고, 되풀이한 머리
-/// 행은 한 번 센다.
+/// 행만 한 번 센다. 다른 칸의 글을 두 번 그리면 그린 수가 더 많다.
 fn drawn_and_written(core: &DocumentCore, at: At) -> (usize, usize) {
     let count = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
-    let mut drawn = std::collections::HashMap::new();
+    let mut drawn = 0;
+    let mut headers = std::collections::HashSet::new();
     for page in 0..core.page_count() {
         let info: serde_json::Value =
             serde_json::from_str(&core.get_page_info_native(page).unwrap()).unwrap();
@@ -121,12 +122,14 @@ fn drawn_and_written(core: &DocumentCore, at: At) -> (usize, usize) {
                 && run["cellPath"].as_array().unwrap().len() == 1
                 && run["y"].as_f64() < info["height"].as_f64()
             {
+                let cell = run["cellPath"][0]["cellIndex"].as_u64().unwrap() as usize;
                 let place = (run["cellPath"].to_string(), run["charStart"].to_string());
-                drawn.insert(place, count(run["text"].as_str().unwrap()));
+                if !table(core, at).cells[cell].is_header || headers.insert(place) {
+                    drawn += count(run["text"].as_str().unwrap());
+                }
             }
         }
     }
-    let drawn = drawn.values().sum();
     let written = (table(core, at).cells.iter())
         .flat_map(|cell| &cell.paragraphs)
         .map(|para| count(&para.text))
@@ -190,6 +193,20 @@ fn a_paragraph_that_does_not_fit_after_a_pushed_page_moves_on() {
         })
     };
     assert_eq!(everywhere(&core, page), [Some(7); 3]);
+}
+
+#[test]
+fn a_small_edit_does_not_push_the_last_line_of_a_page_out() {
+    // 쪽 나눔이 덜 센 줄간격을 되돌리면 문단의 마지막 줄만 새 쪽으로 밀려났다. 저장본은 14쪽 그대로다.
+    let path = "samples/issue10224/industrial_safety_education_guide.hwp";
+    let mut core = open(path);
+    core.insert_text_native(0, 1, 0, "가나").unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [14; 3], "글");
+    let mut core = open(path);
+    let at = first_table(&core);
+    core.insert_table_column_native(at.0, at.1, at.2, 0, true)
+        .unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [14; 3], "칸");
 }
 
 #[test]

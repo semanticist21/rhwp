@@ -3233,7 +3233,16 @@ impl HeightCursor {
         let spent = self
             .prev_item_flow_line_bottom_y
             .is_some_and(|bottom| (y_offset - bottom - spacing).abs() < 0.1);
-        let trimmed = if spent {
+        // 그 간격만 빼면 문단이 쪽에 다 들어갈 때도 되돌리지 않는다. 마지막 줄만 새 쪽으로 밀려난다.
+        let body_bottom = self.col_area_y + self.col_area_height;
+        let only_gap_overflows = (paragraphs.get(item_para))
+            .and_then(|para| para.line_segs.first().zip(para.line_segs.last()))
+            .is_some_and(|(first, last)| {
+                let height = last.vertical_pos + last.line_height - first.vertical_pos;
+                let height = hwpunit_to_px(height, self.dpi);
+                result + height > body_bottom && y_offset + height <= body_bottom
+            });
+        let trimmed = if spent || only_gap_overflows {
             0.0
         } else {
             spacing + self.dpi / 7200.0

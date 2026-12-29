@@ -1780,6 +1780,11 @@ impl DocumentCore {
                             placed.push((index, table.cells[index].paragraphs.len()));
                         }
                         if r1 > r0 || c1 > c0 {
+                            // 합치면 아래·오른쪽 선은 마지막 칸의 것을 쓴다. 방금 끼운 빈칸의 선이 붙인 셀의 선을 덮지
+                            // 않게 한다.
+                            if let Some(last) = table.cell_at_mut(r1, c1) {
+                                last.border_fill_id = source.border_fill_id;
+                            }
                             merges.push((r0, c0, r1, c1));
                         }
                     }
