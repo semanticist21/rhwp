@@ -1054,6 +1054,9 @@ struct FlowPages {
     /// 저장 줄이 이미 넘긴 쪽 수. 바닥을 조금 넘겨 끝난 마지막 문단은 그 쪽에 남으므로 빼고 센다.
     settled: usize,
     joined: bool,
+    /// 마지막에 놓은 문단이 저장할 때부터 바닥을 넘겨 끝난 빈 줄인가. 빈 줄은 쪽 끝에서 넘쳐도 되므로, 이은 쪽이
+    /// 그렇게 끝나면 다음 경계는 그대로 맞다.
+    blank_tail: bool,
     /// 이은 쪽의 첫 줄을 놓을 차례다.
     opens_page: bool,
 }
@@ -1067,6 +1070,7 @@ impl FlowPages {
             moved: Sheets::default(),
             settled: 0,
             joined: false,
+            blank_tail: false,
             opens_page: false,
         };
         let first = |index: usize| {
@@ -1101,13 +1105,12 @@ impl FlowPages {
 
     fn place(&mut self, para: &Paragraph, lines: std::ops::Range<usize>, shift: i32) {
         self.settled = self.stored.turns;
-        let blank = para.text.is_empty() && para.controls.is_empty();
+        // 글 편집(`recalculate_section_vpos_with_start`)의 `trailing_blank`와 같은 자리다.
+        self.blank_tail = para.text.is_empty()
+            && para.controls.is_empty()
+            && paragraph_flow_end(para).is_some_and(|end| end > self.bottom);
         for line in &para.line_segs[lines] {
             let (top, end) = line_span(para, line);
-            // 저장할 때부터 바닥을 넘긴 빈 줄은 편집이 넘긴 줄이 아니다.
-            if self.joined && blank && end > self.bottom {
-                continue;
-            }
             self.stored.place((top, end), self.bottom);
             let moved = (top.saturating_add(shift), end.saturating_add(shift));
             self.moved.place(moved, self.bottom);
@@ -1119,7 +1122,11 @@ impl FlowPages {
     }
 
     fn overflowed(&self) -> bool {
-        self.moved.turns > if self.joined { 0 } else { self.settled }
+        if self.joined {
+            self.moved.turns > 0 && !self.blank_tail
+        } else {
+            self.moved.turns > self.settled
+        }
     }
 
     /// 다음 저장 쪽을 지금 흐름에 잇는다.
@@ -1144,7 +1151,7 @@ fn line_span(para: &Paragraph, line: &LineSeg) -> (i32, i32) {
 /// 아니다. 본문이 자라 앞쪽 줄이 다음 쪽으로 넘어가면 그 경계는 옛 자리이므로 나눔을 풀고 흐름에
 /// 잇는다. 두면 넘친 앞 문단 하나만 든 쪽이 생긴다. 한컴은 합성 나눔 없이 다시 흘리고
 /// 저장도 합성 나눔을 내보내지 않으므로, 풀지 않으면 화면만 저장본보다 한 쪽 많다.
-/// 이은 쪽에는 넘어온 줄이 더 놓인다. 그 쪽도 넘치면 다음 나눔도 잇고, 다 들어가면 거기서 멈춘다. 하나만 이으면
+/// 이은 쪽에는 넘어온 줄이 더 놓인다. 그 쪽도 넘치면 다음 나눔도 잇고, 다 들어가면 거기서 멈춘다([`FlowPages`]). 하나만 이으면
 /// 몇 번에 나눠 자랐는지에 따라, 끝까지 이으면 고치지 않은 뒤쪽까지 쪽 수가 달라진다.
 fn shift_following(
     paragraphs: &mut [Paragraph],
