@@ -97,6 +97,35 @@ impl LayoutEngine {
         units.push(tail);
     }
 
+    /// 위에서 줄과 빈 몫의 두 유닛으로 나눈 행의 앞 몫이 쪽의 남은 자리에 들어가는가. 두 유닛의 합은 행 전체
+    /// 높이이므로, 합으로 재면 한/글이 첫 조각의 높이만 적은 표의 이 행을 통째로 다음 쪽에 넘긴다.
+    pub(crate) fn stored_blank_opening_row_fits(
+        &self,
+        table: &Table,
+        row: usize,
+        rest: f64,
+        styles: &ResolvedStyleSet,
+    ) -> bool {
+        let mut cells = (table.cells.iter())
+            .filter(|cell| usize::from(cell.row) == row)
+            .peekable();
+        cells.peek().is_some()
+            && cells.all(|cell| {
+                let units = self.cell_units(cell, table, styles);
+                let [opening, tail] = units.as_slice() else {
+                    return false;
+                };
+                let (_, _, top, bottom) =
+                    self.resolve_stored_nested_cell_padding(cell, table, styles);
+                tail.empty_spacer
+                    && tail.page_frame_reset_before
+                    && tail.vis_start == tail.vis_end
+                    && tail.vis_end == opening.vis_end
+                    && opening.height + top + bottom
+                        <= rest + super::ROW_CUT_CAPACITY_FP_EPSILON_PX
+            })
+    }
+
     fn stored_blank_opening_frame_heights(
         &self,
         cell: &Cell,

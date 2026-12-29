@@ -164,10 +164,15 @@ impl TypesetEngine {
                 && !table_storage_declares_splits
                 && table::scan::row::declared_line_row_tail(table, r, closing_rest, self.dpi)
                     .is_some_and(|tail| !layout_engine.complete_row_blank_tail_is_absorbed(tail))
-                && layout_engine.row_content_fits_page_rest(
+                && (layout_engine.row_content_fits_page_rest(
                     layout_engine.row_complete_cut_content_height(table, r, styles),
                     closing_rest,
-                )));
+                ) || layout_engine.stored_blank_opening_row_fits(
+                    table,
+                    r,
+                    closing_rest,
+                    styles,
+                ))));
         // 재조판한 단일 칸에서 자식 행을 나누면 외부 표가 여는
         // 비끝 조각의 하단 안에서 자식의 마지막 글줄까지 수용해야 한다.
         let nested_frame = crate::renderer::float_placement::native_single_cell_rowbreak_page_fragment(

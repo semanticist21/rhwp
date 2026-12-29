@@ -181,6 +181,21 @@ fn after_page_top(vpos: i32, last_big_row: u16) -> Vec<(u16, f64)> {
     ]
 }
 
+/// 한/글이 줄을 넣고 저장한 파일은 표 높이에 첫 조각(68317HU)만 적는다. 다시 열어도 1행은 첫 쪽에서 시작한다.
+#[test]
+fn a_table_hancom_saved_with_its_first_piece_height_opens_split_at_the_same_row() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/samples/task2097/rowbreak_midpage_declared_fits-hancom2024-row-above.hwpx"
+    ))
+    .unwrap();
+    assert_like_hancom(
+        "한/글이 위에 줄을 넣고 저장한 파일",
+        &DocumentCore::from_bytes(&bytes).unwrap(),
+        &[&[(0, 999.8), (1, CLOSED)], &after_page_top(66847, 1)],
+    );
+}
+
 #[test]
 fn a_row_that_fits_a_fresh_page_still_splits_when_its_text_fits_the_rest() {
     // 합성 원본과, 한/글이 고치지 않고 다시 저장한 파일(표 뒤 문단이 뒤 쪽 표 아래 자리를 적는다).
