@@ -307,7 +307,11 @@ impl DocumentCore {
         control_idx: usize,
         table: &Table,
     ) -> Option<u32> {
-        if !splits_height(table) || !is_para_topbottom_float(&table.common) {
+        // 간격 있는 표에 높이를 적지 않은 칸이 있으면 다시 열 때 조각에 어느 줄까지 놓였는지 알 수 없다.
+        if !splits_height(table)
+            || !is_para_topbottom_float(&table.common)
+            || (table.cell_spacing > 0 && table.cells.iter().any(|cell| cell.height == 0))
+        {
             return None;
         }
         let page = self.first_split_page(section_idx, para_idx, control_idx)?;
