@@ -225,12 +225,12 @@ fn enlarging_a_picture_in_an_inline_table_cell_grows_only_its_row() {
 /// 그림이 든 글자처럼 취급 표 아래에, 저장할 때부터 표 높이가 내용보다 낮아 행이 눌린 표가 있는 문서.
 /// 두 표의 (문단, 컨트롤)을 차례로 돌려준다.
 fn pressed_table_below() -> (DocumentCore, [(usize, usize); 2]) {
-    // 세로로 합친 칸은 글 네 줄로 차 있고 나머지 두 행의 빈 자리는 모자란 높이보다 작다. 행을 눌러도 표 높이보다
-    // 크게 남는다.
-    let (mut doc, para, control) = inline_table(&[3000, 3000, 2000, 2000], 2);
-    doc.merge_table_cells_native(0, para, control, 0, 0, 1, 0)
+    // 한 줄로 꽉 찬 열여섯 행이라 모든 행이 같은 비율로 눌린다. 세로로 합친 칸은 글 세 줄이 네 행을 거의 채워
+    // 눌린 뒤에 그 글 높이로 되살아나므로, 표가 표 높이보다 크게 남는다.
+    let (mut doc, para, control) = inline_table(&[1282; 16], 2);
+    doc.merge_table_cells_native(0, para, control, 0, 0, 3, 0)
         .expect("칸 합치기");
-    for _ in 0..3 {
+    for _ in 0..2 {
         doc.split_paragraph_in_cell_native(0, para, control, 0, 0, 0, None)
             .expect("칸 문단 나누기");
     }
