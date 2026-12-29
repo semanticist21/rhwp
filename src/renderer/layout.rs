@@ -4767,6 +4767,7 @@ pub(crate) use table_layout::border_style_has_diagonal;
 pub(crate) use table_layout::CellSquareStackTextFloor;
 pub(crate) use table_layout::SavedZeroOriginWitness;
 pub(crate) use table_partial::cell_crosses_fragment_end;
+pub(crate) use table_partial::FragmentCut;
 pub(crate) use utils::extract_picture_transform;
 // [#4149] 셀 커서 fast path 프로브 (document_core::queries::cursor_rect 전용)
 pub(crate) use table_partial::{PartialTableCellProbe, ProbeCutPlan};
@@ -16000,7 +16001,8 @@ impl LayoutEngine {
         let inline_placement = ctx
             .inline_placements
             .get(&(para_index, control_index))
-            .filter(|_| is_tac);
+            .filter(|_| is_tac)
+            .map(|placement| placement.following_flow(para_y_for_table - col_area.y));
         let flow_placement = inline_placement.filter(|placement| placement.owns_vertical_frame());
         let mut tac_seg_applied = false;
         let mut para_float_lane_info: Option<(f64, f64, f64, f64, f64, Option<f64>)> = None;
@@ -21919,6 +21921,7 @@ impl LayoutEngine {
                                 preserve_source_cut_origin: false,
                                 terminal: false,
                                 row_growth: Vec::new(),
+                                span_paragraphs: Vec::new(),
                                 recursive_cut: None,
                             });
                         self.layout_table(

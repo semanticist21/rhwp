@@ -18,6 +18,7 @@ use rhwp::paint::layer_tree::{GroupKind, LayerNode, LayerNodeKind};
 use rhwp::paint::profile::RenderProfile;
 use rhwp::paint::LayerBuilder;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType, TableCellNode};
+use rhwp::wasm_api::HwpDocument;
 use serde_json::{json, Value};
 
 fn source_cell(doc: &DocumentCore) -> &Cell {
@@ -168,6 +169,42 @@ fn stored_rowspan_fragments_preserve_source_paragraph_ranges_and_contents() {
         before,
         "읽기 전용 조판과 layer 변환은 원본 Paragraph의 서식·컨트롤·저장 줄 정보를 변경하지 않는다"
     );
+}
+
+#[test]
+fn a_click_on_the_second_slice_reaches_the_source_paragraph() {
+    // 조각 칸의 글이 조각 안 번호로 주소를 적으면 다음 쪽의 셋째 문단을 눌러도 첫 문단에 들어간다.
+    fn run_box<'a>(node: &'a RenderNode, text: &str) -> Option<&'a RenderNode> {
+        if matches!(&node.node_type, RenderNodeType::TextRun(run) if run.text == text) {
+            return Some(node);
+        }
+        node.children.iter().find_map(|child| run_box(child, text))
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("rhwp-studio/public/samples/kps-ai.hwp");
+    let bytes = fs::read(path).unwrap();
+    let doc = DocumentCore::from_bytes(&bytes).unwrap();
+    let text = source_cell(&doc).paragraphs[3].text.clone();
+    let page = doc.build_page_render_tree(65).unwrap();
+    let mut cells = Vec::new();
+    render_cells(&page.root, &mut cells);
+    let run = &run_box(cells[0], &text).expect("둘째 조각의 글").bbox;
+    let hit = doc
+        .hit_test_native(65, run.x + run.width / 2.0, run.y + run.height / 2.0)
+        .unwrap();
+    let hit: Value = serde_json::from_str(&hit).unwrap();
+    let last = hit["cellPath"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&last["cellIndex"], &last["cellParaIndex"]),
+        (&json!(39), &json!(3)),
+        "{hit}"
+    );
+
+    let caret = HwpDocument::new(&bytes)
+        .unwrap()
+        .get_cursor_rect_by_path(0, 674, &hit["cellPath"].to_string(), 1)
+        .unwrap();
+    let caret: Value = serde_json::from_str(&caret).unwrap();
+    assert_eq!(caret["pageIndex"], json!(65), "{caret}");
 }
 
 fn table_containing_label(node: &RenderNode) -> Option<&RenderNode> {

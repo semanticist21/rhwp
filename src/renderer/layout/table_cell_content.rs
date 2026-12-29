@@ -120,6 +120,7 @@ impl LayoutEngine {
         section_index: usize,
         table_meta: Option<(usize, usize)>,
         cell_idx: usize,
+        first_para: usize,
         enclosing_cell_ctx: Option<&CellContext>,
         styles: &ResolvedStyleSet,
         bin_data_content: &[BinDataContent],
@@ -129,7 +130,7 @@ impl LayoutEngine {
                 enclosing_cell_ctx,
                 table_meta,
                 cell_idx,
-                cp_idx,
+                first_para + cp_idx,
                 cell.text_direction,
             ) else {
                 return;
@@ -158,6 +159,7 @@ impl LayoutEngine {
     /// - 정렬 매핑: Top→오른쪽(첫 열), Center→중앙, Bottom→왼쪽
     ///
     /// 문단마다 떠 있는 그림의 자리를 돌려준다. `column`은 닻이 든 열의 오른쪽 끝 x다.
+    /// `first_para`는 칸 조각이 담은 첫 문단의 원본 번호다. 글의 문서 주소는 원본 번호로 적는다.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn layout_vertical_cell_text(
         &self,
@@ -172,6 +174,7 @@ impl LayoutEngine {
         section_index: usize,
         table_meta: Option<(usize, usize)>,
         cell_idx: usize,
+        first_para: usize,
         table_cell_count: usize,
         enclosing_cell_ctx: Option<CellContext>,
         bin_data_content: &[BinDataContent],
@@ -827,7 +830,7 @@ impl LayoutEngine {
                 enclosing_cell_ctx.as_ref(),
                 table_meta,
                 cell_idx,
-                cell_para_index,
+                first_para + cell_para_index,
                 text_direction,
             )
         };
@@ -1463,6 +1466,7 @@ impl LayoutEngine {
                 &mut h_span_covered,
                 &mut v_span_covered,
                 None,
+                &[],
                 &[],
                 0.0,
                 0.0,

@@ -1,6 +1,7 @@
 //! 페이지 분할 표 레이아웃 (layout_partial_table)
 
 mod nested_row_trims;
+pub(crate) use nested_row_trims::FragmentCut;
 mod row_band;
 mod tail_alignment;
 
@@ -240,7 +241,7 @@ fn expand_terminal_cell_clip_to_nested_table_descendants(
 /// `recursive_cut` 경로는 현재 쪽의 source start/end를 이미 제한하므로, 해당 호출이
 /// 새로 추가한 table root bbox는 안전하게 현재 조각 소유로 볼 수 있다. child 내부를
 /// 다시 순회하지 않는 이유는 그 안의 별도 clipped scalar tail을 섞지 않기 위해서다.
-fn expand_cell_clip_to_new_source_bounded_children(
+pub(super) fn expand_cell_clip_to_new_source_bounded_children(
     cell_node: &mut RenderNode,
     first_new_child: usize,
 ) {
@@ -2866,6 +2867,39 @@ impl LayoutEngine {
             } else {
                 centered_content_height
             };
+            let mut fragment_flow =
+                (cell.row_span > 1 && enclosing_cell_ctx.is_some() && !windowed_composition)
+                    .then(|| {
+                        self.fragment_block_flow_in_cut(
+                            cell,
+                            table,
+                            cut_units.unwrap_or((0, usize::MAX)),
+                            composed_store.eager_slice(),
+                            styles,
+                        )
+                    })
+                    .flatten()
+                    .filter(|flow| flow.height() <= align_inner_height + 0.5);
+            let (total_content_height, centered_content_height) = fragment_flow
+                .as_ref()
+                .map_or((total_content_height, centered_content_height), |flow| {
+                    (flow.height(), flow.height())
+                });
+            let (effective_align, align_inner_height) = if fragment_flow
+                .as_ref()
+                .is_some_and(|flow| flow.whole_paragraphs)
+            {
+                // 칸 상자가 쪽 아래로 넘치면 쪽 안에 남는 띠에서 정렬한다. 넘친 상자의 가운데나
+                // 아래에 맞추면 쪽에 들어갈 글까지 쪽 밖으로 나간다.
+                let (_, body_y, _, body_h) = self.current_body_area.get();
+                let visible = body_y + body_h - cell_y - pad_top - pad_bottom;
+                (
+                    cell.vertical_align,
+                    align_inner_height.min(visible.max(0.0)),
+                )
+            } else {
+                (effective_align, align_inner_height)
+            };
             let first_source_band_owns_position = first_source_lead > 0.0
                 && matches!(effective_align, VerticalAlign::Top)
                 && !matches!(cell.vertical_align, VerticalAlign::Top);
@@ -2981,6 +3015,7 @@ impl LayoutEngine {
                     section_index,
                     Some((para_index, control_index)),
                     cell_idx,
+                    0,
                     table.cells.len(),
                     enclosing_cell_ctx.cloned(),
                     bin_data_content,
@@ -2996,6 +3031,7 @@ impl LayoutEngine {
                     section_index,
                     Some((para_index, control_index)),
                     cell_idx,
+                    0,
                     enclosing_cell_ctx,
                     styles,
                     bin_data_content,
@@ -3632,6 +3668,18 @@ impl LayoutEngine {
                             para_y += target_top - current_top;
                         }
                     }
+                }
+
+                if let Some(line_top) = fragment_flow.as_mut().and_then(|flow| {
+                    let bottom = cell_y + pad_top + align_inner_height;
+                    flow.line_top(cp_idx, unsnapped_flow_y, (text_y_start, bottom))
+                }) {
+                    // 글줄 배치가 앞 간격을 다시 더한다.
+                    let before = styles
+                        .para_styles
+                        .get(para.para_shape_id as usize)
+                        .map_or(0.0, |style| style.spacing_before);
+                    para_y = line_top - if start_line == 0 { before } else { 0.0 };
                 }
 
                 // 그림 아래로 민 글은 그림을 가진 조각에서만 그림 뒤에 온다. 그림이 다음 조각으로 넘어가면 글은
@@ -5707,7 +5755,12 @@ cell_y + pad_top + match cell.vertical_align {
                                             para, ctrl_idx, nested_table, para_y_before_lines, nested_h, self.dpi,
                                         ))
                                         .flatten();
-                                    let nested_origin = if stored_nested_block_frame
+                                    let nested_origin = if let Some(top) =
+                                        fragment_flow.as_ref().and_then(|flow| {
+                                            flow.table_paragraph_top(cp_idx, text_y_start)
+                                        }) {
+                                        NestedTableOrigin::Paragraph(top)
+                                    } else if stored_nested_block_frame
                                         .is_some_and(|(host, _)| host == cp_idx)
                                     {
                                         // 현재 행 조각이 자식 원점과 종료 줄을 함께 소유한다.
@@ -6024,6 +6077,17 @@ cell_y + pad_top + match cell.vertical_align {
                                             available_h,
                                         )
                                     });
+                                    // 쪽 나눔이 정한 병합 칸의 유닛 창.
+                                    let nested_spans = |end_row: usize| {
+                                        measured_table.map_or(&[][..], |measured| {
+                                            Self::nested_span_cuts(
+                                                &measured.nested_row_trims,
+                                                cell_idx,
+                                                cp_idx,
+                                                end_row,
+                                            )
+                                        })
+                                    };
                                     // 중첩 표가 가용 공간을 초과하면 NestedTableSplit 적용
                                     let split_info = if whole_child.is_some() {
                                         None
@@ -6040,6 +6104,7 @@ cell_y + pad_top + match cell.vertical_align {
                                                 .preserve_source_cut_origin,
                                             terminal: split.terminal,
                                             row_growth: split.row_growth.clone(),
+                                            span_paragraphs: split.span_paragraphs.clone(),
                                             recursive_cut: split.recursive_cut.clone(),
                                         })
                                     } else if let Some(split) = nested_cursor_split.as_ref() {
@@ -6055,6 +6120,7 @@ cell_y + pad_top + match cell.vertical_align {
                                                 .preserve_source_cut_origin,
                                             terminal: split.terminal,
                                             row_growth: split.row_growth.clone(),
+                                            span_paragraphs: split.span_paragraphs.clone(),
                                             recursive_cut: split.recursive_cut.clone(),
                                         })
                                     } else if let Some((row_lo, row_hi)) = nested_cut_rows {
@@ -6117,10 +6183,18 @@ cell_y + pad_top + match cell.vertical_align {
                                                     .max(0.0),
                                             );
                                         }
+                                        let (span_paragraphs, recursive_cut) = self
+                                            .nested_span_drawing(
+                                                nested_table,
+                                                (start_row, end_row),
+                                                nested_spans(end_row),
+                                                styles,
+                                            );
                                         Some(NestedTableSplit {
                                             start_row,
                                             end_row,
                                             row_growth: page_band.row_growth,
+                                            span_paragraphs,
                                             visible_height: vis_h,
                                             flow_height: vis_h,
                                             content_offset: 0.0,
@@ -6130,7 +6204,7 @@ cell_y + pad_top + match cell.vertical_align {
                                             // 부모 셀의 end_unit 센티널과 구분한다.
                                             terminal: end_row == nrow,
                                             offset_within_start: 0.0,
-                                            recursive_cut: None,
+                                            recursive_cut,
                                         })
                                     } else {
                                         // 자리가 모자란 표는 다음 조각이 처음부터 그리면 여기서 그리지 않는다.
@@ -6634,7 +6708,7 @@ cell_y + pad_top + match cell.vertical_align {
                                                     ))
                                                 }),
                                             &[],
-                                            &[],
+                                            nested_spans(recursive_cut.end_row),
                                             para_margin_left,
                                             para_margin_right,
                                             None,

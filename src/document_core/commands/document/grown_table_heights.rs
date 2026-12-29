@@ -13,7 +13,8 @@ use crate::model::table::{Table, TablePageBreak};
 use crate::renderer::float_placement::{is_new_table_laid_out_by_rows, is_para_topbottom_float};
 use crate::renderer::height_measurer::{HeightMeasurer, MeasuredTable};
 use crate::renderer::pagination::PageItem;
-use crate::renderer::px_to_hwpunit;
+use crate::renderer::render_tree::RenderNodeType;
+use crate::renderer::{px_to_hwpunit, HWPUNIT_PER_INCH};
 
 /// px 왕복 반올림 오차는 넘침으로 보지 않는다.
 const ROUNDING_HU: u32 = 10;
@@ -28,11 +29,7 @@ fn content_height(measured: &MeasuredTable, dpi: f64) -> u32 {
 /// 두므로(여러 쪽에 걸친 표는 행 합보다 작은 sz를 적는다) 행 합으로 덮지 않는다.
 fn grown(table: &Table, content: u32) -> Option<u32> {
     let declared = table.common.height;
-    // 측정한 행 누계에는 행 사이의 간격도 들어간다. 간격만으로 높이를 키우지 않는다.
-    let spacing = table.inner_cell_spacing_hu(usize::from(table.row_count));
-    let rows = table
-        .edited_row_height_sum(&[])
-        .saturating_add(spacing.max(0) as u32);
+    let rows = table.edited_row_height_sum(&[]);
     (declared > 0
         && !table.holds_first_page_height()
         && content > declared.saturating_add(ROUNDING_HU)
@@ -47,14 +44,14 @@ fn grown(table: &Table, content: u32) -> Option<u32> {
 /// 쪽 밖으로 나간다. 파일에서 읽은 표의 높이는 한컴 조판값이므로 줄이지 않는다.
 fn saved_height(table: &Table, content: u32) -> Option<u32> {
     let declared = table.common.height;
+    // 누적 행 높이는 행 사이의 간격까지만 담는다. 표 높이에는 첫 행 위와 마지막 행 아래의 간격도
+    // 들어간다(측정의 declared_table_body_height).
+    let height = content.saturating_add_signed(table.outer_cell_spacing_hu());
     if is_new_table_laid_out_by_rows(table) {
-        // 누적 행 높이는 행 사이의 간격까지만 담는다. 표 외곽에는 첫 행 위와
-        // 마지막 행 아래의 간격도 포함한다(측정의 declared_table_body_height).
-        let height = content.saturating_add_signed(table.outer_cell_spacing_hu());
         // 화소에서 HWPUNIT으로 되돌리며 1이 모자란 경우는 그대로 둔다.
         return (height > declared || height.saturating_add(1) < declared).then_some(height);
     }
-    grown(table, content)
+    grown(table, height)
 }
 
 /// 여러 쪽에 걸치면 첫 쪽 조각의 높이를 적는 표인가. 한컴 12.30은 쪽 경계에서 나누지 않는 표를 다음 쪽에 통째로
@@ -153,13 +150,14 @@ impl DocumentCore {
             let known = mark.and_then(|mark| self.structure_heights.get(&mark));
             known.is_some_and(|known| known.moved(table.common.height))
         } else {
-            height.is_some()
+            // 간격이 있는 표는 이번에 정한 전체 높이도 조각 높이로 적는다.
+            height.is_some() || (table.cell_spacing > 0 && !table.holds_first_page_height())
         };
         if !changed || !is_para_topbottom_float(&table.common) {
             return Ok(None);
         }
         Ok(self
-            .first_page_height(section_idx, para_idx, control_idx)
+            .first_page_height(section_idx, para_idx, control_idx, table)
             .or(height))
     }
 
@@ -220,18 +218,86 @@ impl DocumentCore {
         Some(before + page)
     }
 
-    /// 첫 쪽에 그린 표 조각의 높이.
+    /// 간격이나 크기를 바꾼 표가 여러 쪽에 걸치면 표 높이를 첫 쪽에 놓인 조각으로 적고 쪽을 다시 나눈다. 한컴 2024가
+    /// 적는 값이고, 전체 높이로 두면 나뉜 줄을 칸 높이보다 낮게 그려 다시 연 문서와 달라진다. 쪽을 나눈 뒤에 부른다.
+    pub(crate) fn settle_first_page_heights(&mut self) {
+        let hosts = std::mem::take(&mut self.resized_spaced_tables);
+        // 높이를 고쳐 다시 나누면 첫 쪽에 놓이는 줄이 한 번 더 달라질 수 있다.
+        for _ in 0..3 {
+            let mut changed = false;
+            for &host in &hosts {
+                changed |= self.settle_first_page_height(host);
+            }
+            if !changed {
+                return;
+            }
+            self.paginate();
+        }
+    }
+
+    /// 표 높이를 고쳤으면 true다.
+    fn settle_first_page_height(&mut self, host: (usize, usize, usize)) -> bool {
+        let (section_idx, para_idx, control_idx) = host;
+        let control = (self.document.sections.get(section_idx))
+            .and_then(|section| section.paragraphs.get(para_idx))
+            .and_then(|paragraph| paragraph.controls.get(control_idx));
+        let Some(Control::Table(table)) = control else {
+            return false;
+        };
+        let mark = table.common.mark.get();
+        let Some(first_page) = self.first_page_height(section_idx, para_idx, control_idx, table)
+        else {
+            return false;
+        };
+        // 불러온 조각의 높이는 더는 맞지 않는다.
+        if let Some(mark) = mark {
+            self.split_when_loaded.remove(&mark);
+        }
+        let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
+        match paragraph.controls.get_mut(control_idx) {
+            Some(Control::Table(table)) if table.common.height != first_page => {
+                table.sync_ctrl_height(first_page);
+            }
+            _ => return false,
+        }
+        self.held_table_heights.insert(host);
+        self.mark_paragraph_dirty(section_idx, para_idx);
+        self.mark_section_dirty(section_idx);
+        true
+    }
+
+    /// 첫 쪽에 놓인 표 조각의 높이. 한컴은 그 쪽의 줄과 바깥 간격을 더해 적는다. 그린 표 상자에는 괘선 몫이 더 있어
+    /// 셀 상자로 잰다.
     fn first_page_height(
         &self,
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
+        table: &Table,
     ) -> Option<u32> {
+        // 간격 있는 표에 높이를 적지 않은 칸이 있으면 다시 열 때 조각에 어느 줄까지 놓였는지 알 수 없다.
+        if !splits_height(table)
+            || !is_para_topbottom_float(&table.common)
+            || (table.cell_spacing > 0 && table.cells.iter().any(|cell| cell.height == 0))
+        {
+            return None;
+        }
         let page = self.first_split_page(section_idx, para_idx, control_idx)?;
-        let bounds = self
-            .find_top_level_table_bounds(section_idx, para_idx, control_idx, page as u32)
-            .ok()??;
-        u32::try_from(px_to_hwpunit(bounds.height, self.dpi)).ok()
+        let cells = self
+            .with_top_level_table(section_idx, para_idx, control_idx, page as u32, |node| {
+                (node.children.iter())
+                    .filter(|child| matches!(child.node_type, RenderNodeType::TableCell(_)))
+                    .map(|cell| (cell.bbox.y, cell.bbox.y + cell.bbox.height))
+                    .reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)))
+            })
+            .ok()???;
+        // 간격 있는 표에서 쪽 본문보다 긴 조각은 나누지 못해 넘친 상자다. 한 쪽에 들어가는 높이가 아니므로 적지 않는다.
+        let mut pages = self.pagination.iter().flat_map(|result| &result.pages);
+        if table.cell_spacing > 0 && cells.1 - cells.0 > pages.nth(page)?.layout.body_area.height {
+            return None;
+        }
+        let rows = ((cells.1 - cells.0) * HWPUNIT_PER_INCH / self.dpi).round() as i64;
+        u32::try_from(rows + i64::from(table.outer_cell_spacing_hu())).ok()
     }
 
     /// 저장할 때 적을 표 하나의 넘친 높이(`grown_table_heights`와 같은 규칙). 세션은 표 높이(sz)를

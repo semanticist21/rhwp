@@ -257,8 +257,22 @@ pub(super) fn stored_row_horizontal_pen(
     dpi: f64,
 ) -> Option<f64> {
     let line = para.line_segs.get(owner)?;
-    let left = hwpunit_to_px(line.column_start, dpi);
-    let available = hwpunit_to_px(line.segment_width, dpi);
+    let lane = (
+        hwpunit_to_px(line.column_start, dpi),
+        hwpunit_to_px(line.segment_width, dpi),
+    );
+    row_horizontal_pen(para, owner, lane, (row_width, leading), styles, dpi)
+}
+
+/// `lane`(왼쪽 끝, 폭)에 놓인 줄에서 앞 개체 폭 `leading` 뒤의 개체 pen.
+pub(super) fn row_horizontal_pen(
+    para: &Paragraph,
+    owner: usize,
+    (left, available): (f64, f64),
+    (row_width, leading): (f64, f64),
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Option<f64> {
     let para_style = styles.para_styles.get(para.para_shape_id as usize)?;
     // 저장 개체 줄도 본문과 같은 줄별 들여쓰기 계약을 소비한다.
     // 첫 줄의 공백 펜을 뒤 줄에 재사용하지 않고 그 줄의 내어쓰기를 복원한다.

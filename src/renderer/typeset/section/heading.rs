@@ -1,4 +1,5 @@
 //! 구역 문단 처리의 keep_heading_with_following_block 단계. 조건·예약·발행 순서를 유지한다.
+use crate::model::control::Control;
 use crate::renderer::typeset::{
     paragraph::{fit, metrics, stored_lines},
     ColumnBreakType, ComposedParagraph, PageItem, Paragraph, ResolvedStyleSet, TypesetEngine,
@@ -29,15 +30,30 @@ fn stored_row_position(paragraph: &Paragraph, row: usize) -> Option<i32> {
     }
 }
 
-fn page_first_row(items: &[PageItem]) -> Option<(usize, usize)> {
+/// 쪽을 연 문단과 그 문단에서 이 쪽에 처음 놓인 줄. 앞 쪽에서 이어진 문단은 첫 줄이 앞 쪽에 있다.
+fn page_first_row(items: &[PageItem], paragraphs: &[Paragraph]) -> Option<(usize, usize)> {
     items.iter().find_map(|item| match item {
         PageItem::PartialParagraph {
             para_index,
             start_line,
             ..
         } => Some((*para_index, *start_line)),
+        PageItem::Table {
+            para_index,
+            control_index,
+        } => {
+            let row = paragraphs
+                .get(*para_index)
+                .filter(|para| {
+                    matches!(para.controls.get(*control_index),
+                        Some(Control::Table(table)) if table.common.treat_as_char)
+                })
+                .and_then(|para| {
+                    crate::renderer::layout::control_line_seg_index(para, *control_index)
+                });
+            Some((*para_index, row.unwrap_or(0)))
+        }
         PageItem::FullParagraph { para_index }
-        | PageItem::Table { para_index, .. }
         | PageItem::PartialTable {
             para_index,
             is_continuation: false,
@@ -96,7 +112,6 @@ impl TypesetEngine {
         styles: &ResolvedStyleSet,
         storage: &S,
     ) -> Result<(), S::Error> {
-        use crate::model::control::Control;
         if st.current_items.is_empty() || st.current_height <= 0.5 {
             return Ok(());
         }
@@ -297,7 +312,7 @@ impl TypesetEngine {
         let Some(y) = stored_row_position(para, last) else {
             return true;
         };
-        let Some((first, first_row)) = page_first_row(items) else {
+        let Some((first, row)) = page_first_row(items, paragraphs) else {
             return false;
         };
         // Reflow replaces the saved provenance even when the row is unchanged.
@@ -307,7 +322,7 @@ impl TypesetEngine {
         }
         let Some(top) = paragraphs
             .get(first)
-            .and_then(|p| stored_row_position(p, first_row))
+            .and_then(|p| stored_row_position(p, row))
         else {
             return true;
         };
@@ -362,12 +377,8 @@ impl TypesetEngine {
         // page_top_vpos 는 current_items 의 첫 item para_index 를 통해 즉시 계산
         // (TypesetState 필드 추적은 typeset_paragraph 내부 페이지 flush 와 동기 안 됨).
         let _: () = if !st.current_items.is_empty() && st.wrap_around_cs < 0 && st.col_count == 1 {
-            // 이어받은 문단은 현재 쪽에 배출한 첫 줄부터 저장 원점을 잰다 (#9382).
-            let page_top_vpos_opt = page_first_row(&st.current_items).and_then(|(pi, row)| {
-                paragraphs
-                    .get(pi)
-                    .and_then(|paragraph| stored_row_position(paragraph, row))
-            });
+            let page_top_vpos_opt = page_first_row(&st.current_items, paragraphs)
+                .and_then(|(first, row)| stored_row_position(paragraphs.get(first)?, row));
             if let Some(page_top_vpos) = page_top_vpos_opt {
                 let Some(last_index) = para.line_segs.len().checked_sub(1) else {
                     return Ok(());

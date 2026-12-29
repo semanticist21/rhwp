@@ -312,15 +312,37 @@ fn deleting_an_inserted_row_takes_back_the_page_it_added() {
     assert_eq!(everywhere(&core, DocumentCore::page_count), [pages; 3]);
 }
 
+/// 그 쪽에 그린 첫 문단의 표들.
+fn tables_on(core: &DocumentCore, page: u32) -> Vec<u64> {
+    let layout = core.get_page_control_layout_native(page).unwrap();
+    let layout: serde_json::Value = serde_json::from_str(&layout).unwrap();
+    (layout["controls"].as_array().unwrap().iter())
+        .filter(|control| control["type"] == "table" && control["paraIdx"] == 0)
+        .map(|control| control["controlIdx"].as_u64().unwrap())
+        .collect()
+}
+
 #[test]
 fn tables_sharing_a_line_stay_on_one_page_when_saved() {
     // 한 줄에 글자처럼 놓은 표가 여럿인 문단에 쪽 맨 앞을 적으면 다시 열 때 표마다 새 쪽에서 시작했다.
     // 표 셋이 첫 줄에, 하나가 둘째 줄에 놓인 문서.
-    let mut core = open("samples/issue6565/four-inline-tables.hwpx");
+    // 줄마다 그 줄에서 가장 큰 표의 높이를 한 번만 차지한다.
+    let path = "samples/issue6565/four-inline-tables.hwpx";
+    let mut core = open(path);
     core.insert_table_row_native(0, 0, 2, 0, true).unwrap();
-    assert_eq!(everywhere(&core, DocumentCore::page_count), [2; 3]);
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [1; 3]);
 
-    // 표가 두 줄에 둘씩 놓인 문서.
+    // 둘째 줄의 표가 한 쪽보다 커지면 그 표만 다음 쪽으로 간다. 한컴 12.30도 2쪽이다.
+    let mut core = open(path);
+    core.insert_table_row_native(0, 0, 5, 0, true).unwrap();
+    let pages = everywhere(&core, |core| {
+        (0..core.page_count())
+            .map(|page| tables_on(core, page))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(pages, [(); 3].map(|_| vec![vec![2, 3, 4], vec![5]]));
+
+    // 표가 두 줄에 둘씩 놓이고 둘째 줄은 첫 쪽에 들어가지 않는 문서.
     let mut made = DocumentCore::new_empty();
     made.create_blank_document_native().unwrap();
     made.insert_text_native(0, 0, 0, "뒤 문단").unwrap();
@@ -329,15 +351,15 @@ fn tables_sharing_a_line_stay_on_one_page_when_saved() {
         made.create_table_ex_native(0, 0, 0, 12, 2, true, Some(&[9000, 9000]), None)
             .unwrap();
     }
-    for _ in 0..12 {
+    for _ in 0..24 {
         made.split_paragraph_native(0, 0, 0, None).unwrap();
     }
     let mut core = DocumentCore::from_bytes(&made.export_hwpx_native().unwrap()).unwrap();
-    let controls = &core.document().sections[0].paragraphs[12].controls;
+    let controls = &core.document().sections[0].paragraphs[24].controls;
     let first = (controls.iter())
         .position(|control| matches!(control, Control::Table(_)))
         .unwrap();
-    core.insert_table_row_native(0, 12, first, 0, true).unwrap();
+    core.insert_table_row_native(0, 24, first, 0, true).unwrap();
     assert_eq!(everywhere(&core, DocumentCore::page_count), [2; 3]);
 }
 

@@ -729,7 +729,20 @@ impl DocumentCore {
         }
         if depth > 0 && moved.is_none() {
             let host = &path[..depth];
+            let before = self
+                .path_host_paragraphs(section_idx, parent_para_idx, path, depth)
+                .and_then(|(paragraphs, host_idx)| paragraphs.get(host_idx).cloned());
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, host, host_idx);
+            // 표 높이만 바뀌고 호스트 줄이 그대로면 그 줄은 여전히 저장 줄이다. 편집한 줄로 표시하면
+            // 바깥 표 전체의 저장 자리가 풀려 표가 한 줄 아래에 그려지고 끝 줄이 칸 밖으로 잘린다.
+            if let Some((paragraph, before)) = self
+                .path_host_paragraphs(section_idx, parent_para_idx, path, depth)
+                .and_then(|(paragraphs, host_idx)| paragraphs.get_mut(host_idx))
+                .zip(before)
+                .filter(|(paragraph, before)| paragraph.line_segs == before.line_segs)
+            {
+                *paragraph = before;
+            }
             self.recalculate_cell_paragraph_vpos_by_path(
                 section_idx,
                 parent_para_idx,

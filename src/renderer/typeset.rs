@@ -2998,6 +2998,10 @@ pub(in crate::renderer::typeset) fn stored_vpos_overflow_defers_paragraph(
     body_bottom_px: f64,
     dpi: f64,
 ) -> bool {
+    // 앞 표가 자라 엔진이 옮긴 자리는 한컴이 적은 쪽 경계가 아니다.
+    if para.stored_flow_shifted {
+        return false;
+    }
     let first_stored = |p: &Paragraph| {
         p.line_segs
             .iter()
@@ -4904,6 +4908,7 @@ impl TypesetEngine {
         // [#3837] 값이 있는 가장 가까운 앞 문단의 마지막 저장 vpos.
         prev_stored_line: Option<(usize, &LineSeg)>,
         paragraphs: &[Paragraph],
+        shared_rows: Option<&controls::stored_tac::shared_row::SharedRows>,
     ) {
         let prev_stored_vpos = prev_stored_line.map(|(_, seg)| seg.vertical_pos);
         // [Task #1152] 호스트 문단의 intra-paragraph vpos-reset 가드.
@@ -4933,7 +4938,9 @@ impl TypesetEngine {
         let stored_tac_line = stored_control_only_reset_host(para, st.profile)
             .then(|| crate::renderer::layout::control_line_seg_index(para, ctrl_idx))
             .flatten();
-        let tac_seg_idx = if let Some(line) = stored_tac_line {
+        // 한 줄을 함께 쓰는 표가 있으면 표 차례가 아니라 표가 놓인 줄로 높이를 찾는다.
+        let shared_line = shared_rows.and_then(|rows| rows.line(ctrl_idx));
+        let tac_seg_idx = if let Some(line) = stored_tac_line.or(shared_line) {
             line
         } else if numbered_stack.is_some() {
             prior_tac
@@ -5007,7 +5014,10 @@ impl TypesetEngine {
                 .filter(|s| !is_synthetic_line_seg(s))
                 .map(|s| s.vertical_pos)
                 == Some(0);
-        let intra_para_reset = ctrl_reset || seg_reset;
+        let intra_para_reset = match shared_rows {
+            Some(rows) => seg_reset && rows.opens_line(ctrl_idx),
+            None => ctrl_reset || seg_reset,
+        };
         if intra_para_reset && !st.current_items.is_empty() {
             // #10179: the source may place the visible text at the end of the
             // old page and its terminal object on the next page. Consume the
@@ -5055,6 +5065,57 @@ impl TypesetEngine {
             .flatten();
         if let Some(prefix) = marker_prefix {
             st.advance_flow_by(prefix.advance);
+        }
+        if let Some(rows) = shared_rows {
+            let opens = rows.opens_line(ctrl_idx);
+            let mut prefix_advance = marker_prefix.map_or(0.0, |prefix| prefix.advance);
+            let line_height = rows.line_height(para, tac_seg_idx, self.dpi);
+            // 이 단에 먼저 놓은 표가 없으면 문단이 여기서 시작한다.
+            let origin = |st: &TypesetState| {
+                (st.inline_placements.iter())
+                    .find(|((owner, _), _)| *owner == para_idx)
+                    .and_then(|(_, placement)| placement.flow_origin)
+            };
+            let before = |st: &TypesetState| {
+                if is_first_placed && st.current_height >= 1.0 {
+                    fmt.spacing_before
+                } else {
+                    0.0
+                }
+            };
+            // 줄을 여는 표만 쪽을 정하고 줄 높이를 쓴다. 뒤 표는 그 줄에 나란히 놓인다.
+            if opens
+                && st.current_height + before(st) + line_height > st.available_height()
+                && !st.current_items.is_empty()
+            {
+                st.advance_column_or_new_page();
+                prefix_advance = 0.0;
+            }
+            let start = origin(st).unwrap_or(st.current_height - prefix_advance);
+            let area = st.inline_flow_column();
+            let column = controls::stored_tac::shared_row::RowColumn {
+                width: area.width,
+                spacing_after: fmt.spacing_after,
+                side_wraps: (st.side_wrap_exclusions.values())
+                    .map(|wrap| {
+                        let y = |hu| hwpunit_to_px(hu, self.dpi) - area.y;
+                        y(wrap.vertical.start)..y(wrap.vertical.end)
+                    })
+                    .collect(),
+            };
+            let place =
+                |top: f64| rows.placement(para, ctrl_idx, (start, top), &column, styles, self.dpi);
+            let top = if opens {
+                Some(st.current_height + before(st))
+            } else {
+                place(0.0).map(|row| st.current_height - row.end)
+            };
+            if let Some(placement) = top.and_then(place) {
+                let end = placement.end;
+                st.commit_stored_tac_control(para_idx, placement);
+                st.record_inline_flow_bottom(end);
+                return;
+            }
         }
         // 저장 사다리에서 앞 줄과 표 줄의 점유가 정확히 이어지면 2024 인쇄에서도
         // 앞 줄을 소비한다(tac-img-02.hwpx 45·53쪽). HWP5의 공백 줄도 배치가 별도
@@ -5501,6 +5562,7 @@ impl TypesetEngine {
                         y: column.y + origin,
                         clearance: 0.0,
                         resolved_x: false,
+                        flow_origin: None,
                         stored_column_frame: None,
                         stored_horizontal_pen: None,
                         advance_end: None,
@@ -5733,6 +5795,7 @@ impl TypesetEngine {
                     resolved_x: true,
                     advance_end: None,
                     stored_horizontal_pen: None,
+                    flow_origin: None,
                     stored_column_frame: None,
                 }));
             }
@@ -5811,6 +5874,7 @@ impl TypesetEngine {
                     clearance: 0.0,
                     advance_end: owns_vertical_frame.then_some(st.current_height + table_height),
                     stored_horizontal_pen: Some(row.horizontal_pen),
+                    flow_origin: None,
                     stored_column_frame: reclaimed_frame,
                 },
             );
@@ -5826,6 +5890,7 @@ impl TypesetEngine {
                     resolved_x: false,
                     advance_end: Some(st.current_height + table_height),
                     stored_horizontal_pen: None,
+                    flow_origin: None,
                     stored_column_frame: reclaimed_frame,
                 },
             );
@@ -6217,6 +6282,7 @@ impl TypesetEngine {
                     resolved_x: false,
                     advance_end: Some(end),
                     stored_horizontal_pen: None,
+                    flow_origin: None,
                     stored_column_frame: None,
                 },
             );
@@ -7583,6 +7649,7 @@ impl TypesetEngine {
                             resolved_x: false,
                             advance_end: None,
                             stored_horizontal_pen: None,
+                            flow_origin: None,
                             stored_column_frame: None,
                         });
                     placement.advance_end = Some(st.current_height);
@@ -7650,6 +7717,7 @@ impl TypesetEngine {
                     resolved_x: false,
                     advance_end: Some(st.current_height),
                     stored_horizontal_pen: None,
+                    flow_origin: None,
                     stored_column_frame: None,
                 },
             );

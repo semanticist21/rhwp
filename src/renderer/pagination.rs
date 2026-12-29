@@ -1581,8 +1581,10 @@ pub struct NestedRowTrim {
     pub child_row: usize,
     /// 줄인 높이(px).
     pub trim: f64,
+    /// 쪽 경계에 걸친 병합 칸마다 이 조각이 가진 유닛 창. 다음 조각은 그 끝에서 이어 그린다.
+    pub spans: Vec<StraddleCellCarry>,
 }
-crate::storage::clone_fields!(NestedRowTrim, {cell_index, para_index, child_row, trim});
+crate::storage::clone_fields!(NestedRowTrim, {cell_index, para_index, child_row, trim, spans});
 
 /// 한 조각이 이어받는 [`NestedRowTrim`] 목록. 대부분의 조각에는 없어 `PageItem` 밖에 둔다.
 #[derive(Debug, Clone, PartialEq)]

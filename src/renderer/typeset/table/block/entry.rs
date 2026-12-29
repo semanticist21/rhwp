@@ -1348,6 +1348,7 @@ impl TypesetEngine {
             && table.row_count == 1
             && table.col_count == 1
             && table.cells.len() == 1
+            && !table.spaced_first_page_height()
             && matches!(
                 table.layout_page_break(),
                 crate::model::table::TablePageBreak::RowBreak

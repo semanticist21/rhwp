@@ -6557,6 +6557,7 @@ impl DocumentCore {
     pub(crate) fn paginate_if_needed(&mut self) {
         if !self.batch_mode {
             self.paginate();
+            self.settle_first_page_heights();
             self.settle_page_footnotes();
         }
     }

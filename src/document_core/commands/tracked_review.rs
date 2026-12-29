@@ -541,7 +541,7 @@ impl DocumentCore {
         if let Some((index, id)) = owned {
             let items = &p.tracking.as_ref().unwrap().items;
             if at == items[index].pos && until == items[index + 1].pos && new_text.is_empty() {
-                return self.decide_text_change(id, false);
+                return self.withdraw_own_piece(section, para, path, index, id, author, date);
             }
             let finish = items[index + 1].pos - (until - at) + length;
             let mut later = p.tracking.as_mut().unwrap().items.split_off(index + 2);
@@ -789,6 +789,56 @@ impl DocumentCore {
         p.tracking = Some(history);
         info.raw_stream_dirty = true;
         self.finish_recorded_text(section, para, path, p)
+    }
+
+    /// 자기 삽입의 `index`번째 표지가 여는 조각을 거둔다. 나눈 문단에 남은 조각도 같은 기록을 쓰므로, 다른 조각이 있으면
+    /// 이 조각만 새 기록으로 옮겨 그 기록을 거절한다.
+    #[allow(clippy::too_many_arguments)]
+    fn withdraw_own_piece(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        index: usize,
+        id: u32,
+        author: &str,
+        date: &str,
+    ) -> Result<(), HwpError> {
+        let apart = tc::change_records(&self.document.doc_info).count() as u32 + 1;
+        self.move_piece(section, para, path, index, apart)?;
+        if !document_references(&mut self.document).contains(&id) {
+            self.move_piece(section, para, path, index, id)?;
+            return self.decide_text_change(id, false);
+        }
+        let before = self.document.doc_info.clone();
+        let author_id = author_record(&mut self.document.doc_info, author)?;
+        record(&mut self.document.doc_info, tc::INSERT, author_id, date);
+        let withdrawn = self.decide_text_change(apart, false);
+        if withdrawn.is_err() {
+            self.document.doc_info = before;
+            self.move_piece(section, para, path, index, id)?;
+        }
+        withdrawn
+    }
+
+    fn move_piece(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        index: usize,
+        to: u32,
+    ) -> Result<(), HwpError> {
+        let p = self.code_paragraph_mut(section, para, path)?;
+        let items = p.tracking.iter_mut().flat_map(|t| &mut t.items);
+        for entry in items.skip(index).take(2) {
+            if let TrackedItem::Begin { change, .. } | TrackedItem::End { change, .. } =
+                &mut entry.item
+            {
+                *change = to;
+            }
+        }
+        Ok(())
     }
 
     fn finish_recorded_text(
