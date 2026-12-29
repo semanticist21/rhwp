@@ -90,6 +90,11 @@ impl DocumentCore {
                     let Control::Table(table) = control else {
                         continue;
                     };
+                    // 글이나 줄 수를 고쳐도 첫 쪽에 놓이는 조각이 달라진다.
+                    if table.cell_spacing > 0 && !table.common.treat_as_char {
+                        self.resized_spaced_tables
+                            .insert((section_idx, para_idx, control_idx));
+                    }
                     let previous = (measured.tables.iter_mut())
                         .find(|t| (t.para_index, t.control_index) == (para_idx, control_idx));
                     if let Some(previous) = previous {

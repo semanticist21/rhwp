@@ -250,7 +250,7 @@ impl DocumentCore {
         Some(before + page)
     }
 
-    /// 간격이나 크기를 바꾼 표가 여러 쪽에 걸치면 표 높이를 첫 쪽에 놓인 조각으로 적고 쪽을 다시 나눈다. 한컴 2024가
+    /// 고친 간격 있는 표가 여러 쪽에 걸치면 표 높이를 첫 쪽에 놓인 조각으로 적고 쪽을 다시 나눈다. 한컴 2024가
     /// 적는 값이고, 전체 높이로 두면 나뉜 줄을 칸 높이보다 낮게 그려 다시 연 문서와 달라진다. 쪽을 나눈 뒤에 부른다.
     pub(crate) fn settle_first_page_heights(&mut self) {
         let hosts = std::mem::take(&mut self.resized_spaced_tables);

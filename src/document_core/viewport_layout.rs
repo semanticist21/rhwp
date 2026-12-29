@@ -116,12 +116,15 @@ impl DocumentCore {
                     NativeOpenTimings::measure(
                         |t| &mut t.pagination,
                         || {
-                            let Ok(()) = self.paginate_viewport_pass_with_storage(
+                            let Ok(again) = self.paginate_viewport_pass_with_storage(
                                 &empty_breaks,
                                 Some((&mut layout, budget)),
                                 0,
                                 &crate::storage::Unbounded,
                             );
+                            if again {
+                                self.paginate_pass(&empty_breaks);
+                            }
                             if layout.section == sec_count {
                                 layout.complete = true;
                                 self.settle_viewport_fields(&empty_breaks);

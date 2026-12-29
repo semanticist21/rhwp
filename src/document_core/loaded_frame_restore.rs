@@ -251,6 +251,8 @@ impl DocumentCore {
             )
             .into();
         self.split_when_loaded = self.split_body_tables();
+        // 불러오며 다시 나눈 것은 편집이 아니다.
+        self.resized_spaced_tables.clear();
         Ok(())
     }
 

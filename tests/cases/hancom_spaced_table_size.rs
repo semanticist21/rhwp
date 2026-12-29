@@ -206,3 +206,71 @@ fn row_without_stated_height_keeps_its_pages() {
         assert_eq!(reopened.page_count(), pages);
     }
 }
+
+/// 쪽마다 놓인 칸의 (쪽, 위, 아래).
+fn drawn_pieces(core: &DocumentCore, para: usize, control: usize) -> Vec<(u64, f64, f64)> {
+    let path = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+    let boxes: serde_json::Value = serde_json::from_str(
+        &core
+            .get_table_cell_bboxes_by_path_native(0, para, &path)
+            .unwrap(),
+    )
+    .unwrap();
+    let mut pieces: Vec<(u64, f64, f64)> = Vec::new();
+    for cell in boxes.as_array().unwrap() {
+        let page = cell["pageIndex"].as_u64().unwrap();
+        let top = cell["y"].as_f64().unwrap();
+        let bottom = top + cell["h"].as_f64().unwrap();
+        match pieces.iter_mut().find(|piece| piece.0 == page) {
+            Some(piece) => *piece = (page, piece.1.min(top), piece.2.max(bottom)),
+            None => pieces.push((page, top, bottom)),
+        }
+    }
+    pieces
+}
+
+#[test]
+fn typing_in_a_split_table_updates_its_first_page_height() {
+    let typed = |deferred: bool, ext: &str| {
+        let mut core = sample(&format!("6-long-tac0-s850.{ext}"));
+        let (para, control, _) = table(&core);
+        for _ in 0..12 {
+            let text = "가나다라마바사 ";
+            if deferred {
+                core.insert_text_in_cell_native_deferred_pagination(
+                    0, para, control, 0, 0, 0, text,
+                )
+                .unwrap();
+                core.flush_deferred_pagination();
+            } else {
+                core.insert_text_in_cell_native(0, para, control, 0, 0, 0, text)
+                    .unwrap();
+            }
+        }
+        core
+    };
+    for ext in ["hwp", "hwpx"] {
+        let before = size(&sample(&format!("6-long-tac0-s850.{ext}")));
+        for deferred in [false, true] {
+            let core = typed(deferred, ext);
+            let (para, control, _) = table(&core);
+            let pieces = drawn_pieces(&core, para, control);
+            assert_ne!(size(&core), before, "{ext} {deferred}");
+            // 첫 쪽에 놓인 줄에 위아래 바깥 간격을 더한 높이다.
+            let first = (pieces[0].2 - pieces[0].1) * 75.0 + 2.0 * 850.0;
+            assert!(
+                (f64::from(size(&core).1) - first).abs() < 20.0,
+                "{ext} {deferred}: {:?} {first}",
+                size(&core)
+            );
+            for reopened in saved(&core) {
+                assert_eq!(size(&reopened), size(&core), "{ext} {deferred}");
+                assert_eq!(
+                    drawn_pieces(&reopened, para, control),
+                    pieces,
+                    "{ext} {deferred}"
+                );
+            }
+        }
+    }
+}

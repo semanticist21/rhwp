@@ -6299,6 +6299,7 @@ impl DocumentCore {
         if self.sync_tac_host_rows(&tac_host_rows) || self.defer_split_cell_bands() {
             self.paginate();
         }
+        self.settle_first_page_heights();
         let completed_page_count = self.pagination[section_index].pages.len() as u32;
         DeferredPaginationStepResult {
             state: DeferredPaginationJobState::Complete,
@@ -6319,6 +6320,7 @@ impl DocumentCore {
             let begin = self.begin_deferred_pagination(usize::MAX);
             if begin.state != DeferredPaginationJobState::Pending {
                 self.paginate();
+                self.settle_first_page_heights();
                 return DeferredPaginationStepResult {
                     state: DeferredPaginationJobState::Fallback,
                     revision: self.deferred_pagination_revision,
@@ -6332,6 +6334,7 @@ impl DocumentCore {
             step
         } else {
             self.paginate();
+            self.settle_first_page_heights();
             DeferredPaginationStepResult {
                 state: DeferredPaginationJobState::Fallback,
                 revision: self.deferred_pagination_revision,
@@ -6413,6 +6416,7 @@ impl DocumentCore {
             return;
         }
         let Ok(()) = self.paginate_with_clean_prefix(&crate::storage::Unbounded, section);
+        self.settle_first_page_heights();
     }
 
     fn paginate_with_clean_prefix<S: crate::storage::Storage>(
@@ -6446,7 +6450,9 @@ impl DocumentCore {
                     && matches!(self.dirty_paragraphs.get(index), Some(Some(_)))
             })
             .collect();
-        self.paginate_viewport_pass_with_storage(&empty_breaks, None, clean_prefix, storage)?;
+        if self.paginate_viewport_pass_with_storage(&empty_breaks, None, clean_prefix, storage)? {
+            self.paginate_pass_with_storage(&empty_breaks, storage)?;
+        }
         // 다시 접은 문단이 뒤 문단을 또 다른 단으로 옮길 수 있어 자리가 잡힐 때까지 되풀이한다.
         // ponytail: 두 단을 오가는 문단에 갇히지 않게 여덟 번에서 멈춘다. 남은 문단은 다음 편집이 접는다.
         for _ in 0..8 {
@@ -6463,7 +6469,7 @@ impl DocumentCore {
         Ok(())
     }
 
-    pub(super) fn paginate_pass(&mut self, force_breaks: &[std::collections::HashSet<usize>]) {
+    pub(crate) fn paginate_pass(&mut self, force_breaks: &[std::collections::HashSet<usize>]) {
         match self.paginate_pass_with_storage(force_breaks, &crate::storage::Unbounded) {
             Ok(v) => v,
             Err(never) => match never {},
@@ -6475,7 +6481,8 @@ impl DocumentCore {
         force_breaks: &[std::collections::HashSet<usize>],
         storage: &S,
     ) -> Result<(), S::Error> {
-        self.paginate_viewport_pass_with_storage(force_breaks, None, 0, storage)
+        while self.paginate_viewport_pass_with_storage(force_breaks, None, 0, storage)? {}
+        Ok(())
     }
 
     pub(crate) fn settle_viewport_fields(
@@ -6485,6 +6492,8 @@ impl DocumentCore {
         self.settle_body_page_fields(force_breaks);
     }
 
+    /// 쪽을 한 번 나눈다. 저장 줄을 맞춰 다시 나눠야 하면 true다. 쪽마다 한 번씩 되풀이할 수 있으므로 되풀이는
+    /// 부르는 쪽이 한다. 여기서 자기를 다시 부르면 스택이 넘친다.
     pub(crate) fn paginate_viewport_pass_with_storage<S: crate::storage::Storage>(
         &mut self,
         force_breaks: &[std::collections::HashSet<usize>],
@@ -6494,7 +6503,7 @@ impl DocumentCore {
         )>,
         clean_prefix: usize,
         storage: &S,
-    ) -> Result<(), S::Error> {
+    ) -> Result<bool, S::Error> {
         // 앞 쪽 나눔이 남긴 칸 앵커 기록은 그 쪽 나눔의 칸 주소다. 이번 쪽 나눔 것만 읽는다.
         // 화면 단위로 이어 짜는 쪽 나눔은 처음 시작할 때만 비운다.
         if viewport.as_ref().is_none_or(|(state, _)| !state.started) {
@@ -6654,7 +6663,7 @@ impl DocumentCore {
                 crate::storage::try_clone(&measured.tables, storage)?,
             )?;
             storage.push(&mut self.measured_sections, measured)?;
-            return Ok(());
+            return Ok(false);
         }
 
         // 벡터 크기 동기화
@@ -7062,7 +7071,7 @@ impl DocumentCore {
                         self.measured_sections[idx] = measured;
                         self.measured_sections[idx]
                             .own_tables(&self.document.sections[idx].paragraphs);
-                        return Ok(());
+                        return Ok(false);
                     }
                     if section_done {
                         engine.finish_section_layout(cursor, &input, endnote_deferral, storage)?
@@ -7278,15 +7287,15 @@ impl DocumentCore {
                 self.dirty_sections[state.section..].fill(true);
                 self.measured_sections.truncate(state.section);
             } else {
-                return self.paginate_pass_with_storage(force_breaks, storage);
+                return Ok(true);
             }
         }
         // 그림 띠와 함께 다음 쪽으로 넘어간 칸 앵커를 한컴 저장 꼴로 바꿨으면 그 줄로 다시 나눈다.
         if self.defer_split_cell_bands() {
-            return self.paginate_pass_with_storage(force_breaks, storage);
+            return Ok(true);
         }
         self.publish_planned_rows();
-        Ok(())
+        Ok(false)
     }
 
     /// 쪽을 짜면서 정한 줄을 문단에 남긴다. 캐럿의 줄 이동과 저장이 화면의 줄을 따른다.
