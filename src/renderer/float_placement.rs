@@ -12033,6 +12033,40 @@ fn leading_table_in_text(para: &Paragraph) -> Option<&Table> {
     .then_some(table)
 }
 
+/// 글 문단에 놓인 자리차지 표가 바로 위에 자리 잡는 글줄. 한컴은 표를 개체가 놓인 줄 위에 두고
+/// 그 앞 줄은 표 위에, 그 줄부터는 표 아래에 둔다.
+///
+/// 첫 줄은 저장 위치가 아직 표 높이를 담지 않았을 때만 돌려준다. 한컴은 표 높이만큼 민 자리를 첫
+/// 줄에 적으므로, 그런 줄을 다시 밀면 표 높이를 두 번 센다.
+pub(crate) fn block_table_anchor_line(
+    paragraphs: &[Paragraph],
+    index: usize,
+    line_count: usize,
+) -> Option<usize> {
+    let para = paragraphs.get(index)?;
+    let [Control::Table(table)] = para.controls.as_slice() else {
+        return None;
+    };
+    let common = &table.common;
+    if !is_para_topbottom_float(common)
+        || !common.flow_with_text
+        || common.allow_overlap
+        || common.vert_align != VertAlign::Top
+        || common.vertical_offset != 0
+        || table.caption.is_some()
+    {
+        return None;
+    }
+    crate::renderer::composer::control_slot_line_index(para, 0).filter(|&line| {
+        line < line_count
+            && (line > 0
+                || crate::renderer::para_has_no_stored_line_segs(para)
+                || (table_pushing_area_text(paragraphs, index).is_some()
+                    && stored_cell_table_pushed_line_origin_hu(paragraphs, index, common)
+                        .is_none()))
+    })
+}
+
 /// 새 표 앞에서 연속된 글줄과 한컴에서 표 높이만큼 이미 밀어 저장한 글줄은
 /// 모두 문단 맨 위에 표가 있다. 재조판할 때 이 높이를 한 번만 반영한다.
 pub(crate) fn table_pushing_area_text(paragraphs: &[Paragraph], index: usize) -> Option<&Table> {

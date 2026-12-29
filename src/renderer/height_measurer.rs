@@ -693,6 +693,29 @@ pub(crate) fn table_contains_notes(table: &Table) -> bool {
     })
 }
 
+/// 글 문단의 앵커 줄 위에 놓인 나눔 표가 쪽에서 나뉠 수 있는 조각 수. 행이 하나면 그 칸의 글줄에서 나뉜다.
+fn text_host_table_split_count(paragraphs: &[Paragraph], index: usize) -> Option<usize> {
+    let para = &paragraphs[index];
+    crate::renderer::float_placement::block_table_anchor_line(
+        paragraphs,
+        index,
+        para.line_segs.len(),
+    )?;
+    let [Control::Table(table)] = para.controls.as_slice() else {
+        return None;
+    };
+    if para.text.trim().is_empty() || table.layout_page_break() != TablePageBreak::RowBreak {
+        return None;
+    }
+    let lines = |cell: &crate::model::table::Cell| -> usize {
+        cell.paragraphs
+            .iter()
+            .map(|p| p.line_segs.len().max(1))
+            .sum()
+    };
+    Some(usize::from(table.row_count).max(table.cells.iter().map(lines).max().unwrap_or(0)))
+}
+
 /// 글 앞·글 뒤로 놓인 비-TAC 표는 보이지만 글줄 흐름을 점유하지 않는 장식이다.
 ///
 /// 캡션·주석이 있는 표는 일반 표 경로가 그것을 예약해야 하므로 제외한다.
@@ -7345,10 +7368,13 @@ let body_height=match nested_body_heights
 
                     // [Task #1073] cell_units 의 per-중첩행 분해 조건과 동일:
                     // 텍스트 없는 문단(line_segs 합성 줄 0) + 단일 중첩 표 + 2행 이상.
+                    // 글 문단이라도 앵커 줄 위에 놓인 나눔 표는 행마다 나뉜다.
                     let nested_split_row_count = cell
                         .paragraphs
                         .iter()
-                        .filter_map(|p| {
+                        .enumerate()
+                        .filter_map(|(pi, p)| {
+if let Some(rows) = text_host_table_split_count(&cell.paragraphs, pi) { return Some(rows); }
 let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(t.as_ref()),_=>None});
  let first=tables.next();
  if p.text.trim().is_empty() && tables.next().is_none(){first.filter(|table|table.row_count>=2).map(|table|table.row_count as usize)}else{None}

@@ -388,6 +388,118 @@ fn long_table_pasted_into_a_cell_continues_on_the_next_page() {
     }
 }
 
+/// 바깥 2×2 표의 첫 칸에 `text`를 넣고 `at` 자리에 붙인다
+fn pasted_in_cell(text: &str, at: usize, html: &str) -> (DocumentCore, usize, usize) {
+    let mut core = blank();
+    let made = core.create_table_native(0, 0, 0, 2, 2).expect("table");
+    let (para, control) = (field(&made, "paraIdx"), field(&made, "controlIdx"));
+    let path = [(control, 0, 0)];
+    if !text.is_empty() {
+        core.insert_text_in_cell_by_path(0, para, &path, 0, text)
+            .expect("text");
+    }
+    core.insert_text_in_cell_by_path(0, para, &[(control, 2, 0)], 0, "아래칸")
+        .expect("text");
+    core.paste_html_in_cell_by_path_native(0, para, &path, at, html)
+        .expect("paste");
+    (core, para, control)
+}
+
+/// 한컴 12.30(`c9q-h-fn`): 여러 줄 문단의 셋째 줄에 붙인 표는 그 줄 위에 놓이고 앞 두 줄은 표 위에 남는다.
+#[test]
+fn table_pasted_into_a_wrapped_cell_line_sits_above_that_line() {
+    let words = |count: usize| "가나다라 ".repeat(count);
+    let text = format!("첫{}닻{}끝", words(10), words(10));
+    let at = text.chars().position(|c| c == '닻').expect("anchor");
+    let one_row = |rows: usize| {
+        let lines: String = (0..rows).map(|row| format!("<p>r{row}.</p>")).collect();
+        format!(r#"<table border="1"><tr><td>{lines}</td></tr></table>"#)
+    };
+    let spans = |rows: usize| {
+        let rows: String = (0..rows)
+            .map(|row| {
+                let span = if row % 3 == 0 {
+                    r#"<td rowspan="3">b</td>"#
+                } else {
+                    ""
+                };
+                format!("<tr><td>r{row}.</td>{span}</tr>")
+            })
+            .collect();
+        format!(r#"<table border="1">{rows}</table>"#)
+    };
+    for rows in [3, 12, 90, 120] {
+        for (shape, html) in [
+            ("행마다", long(rows)),
+            ("한 행", one_row(rows)),
+            ("걸친 칸", spans(rows)),
+        ] {
+            let case = format!("{shape} {rows}줄");
+            let (core, ..) = pasted_in_cell(&text, at, &html);
+            assert_rows(&core, rows, 1, &case);
+            let live = pages(&core);
+            let (first, last) = (find(&live, "r0."), find(&live, &format!("r{}.", rows - 1)));
+            let [head, anchor, tail, below] =
+                ["첫", "닻", "끝", "아래칸"].map(|text| find(&live, text));
+            assert!(
+                head < first && last < anchor && anchor < tail && tail < below,
+                "{case}: {head:?} {first:?} {last:?} {anchor:?} {tail:?} {below:?}"
+            );
+        }
+    }
+    for (shape, html) in [("한 행", one_row(90)), ("걸친 칸", spans(90))] {
+        let (core, ..) = pasted_in_cell("가나다라", 4, &html);
+        assert_rows(&core, 90, 1, &format!("한 줄 글 {shape}"));
+    }
+}
+
+/// 한컴 12.30 `b5-in`: 표 6900 + 바깥 여백 282 아래의 줄은 7182. 한컴 2024 `n-after-paste`: 글 없는 문단의
+/// 줄은 그대로이고 다음 문단이 표 2300 + 282 = 2582에서 시작한다.
+#[test]
+fn lines_below_a_pasted_table_are_saved_where_hancom_saves_them() {
+    let positions = |core: &DocumentCore, para: usize, control: usize| -> (Vec<Vec<i32>>, i32) {
+        let Control::Table(table) = &core.document().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("table")
+        };
+        let cell = &table.cells[0].paragraphs;
+        let lines = |para: &Paragraph| para.line_segs.iter().map(|l| l.vertical_pos).collect();
+        (
+            cell.iter().map(lines).collect(),
+            tables(cell)[0].common.height as i32 + 282,
+        )
+    };
+    let words = "가나다라 ".repeat(20);
+    for (text, at, html, case) in [
+        ("가나다라", 0, TWO.to_string(), "한 줄 앞"),
+        ("가나다라", 4, TWO.to_string(), "한 줄 끝"),
+        (words.as_str(), 50, TWO.to_string(), "여러 줄"),
+        ("", 0, format!("{TWO}{TWO}"), "표 둘"),
+    ] {
+        let (core, para, control) = pasted_in_cell(text, at, &html);
+        assert_reopens_the_same(&core, case);
+        for (format, saved) in reopened(&core) {
+            let (lines, block) = positions(&saved, para, control);
+            match case {
+                "표 둘" => {
+                    assert_eq!((lines[0][0], lines[1][0]), (0, block), "{case} / {format}")
+                }
+                "여러 줄" => {
+                    let step = lines[0][1] - lines[0][0];
+                    let jumps: Vec<i32> = lines[0].windows(2).map(|w| w[1] - w[0]).collect();
+                    assert_eq!(lines[0][0], 0, "{case} / {format}");
+                    assert_eq!(
+                        jumps.iter().filter(|&&jump| jump == step + block).count(),
+                        1,
+                        "{case} / {format}: {jumps:?}"
+                    );
+                }
+                _ => assert_eq!(lines, [[block]], "{case} / {format}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn wide_pasted_table_stays_in_the_column() {
     let mut core = with_text("가나");

@@ -9499,31 +9499,48 @@ impl LayoutEngine {
                         } else {
                             para_y
                         };
-                    let host_text_end = self.layout_composed_paragraph_in_frame(
-                        None,
-                        tree,
-                        cell_node,
-                        composed_for_layout,
-                        styles,
-                        &inner_area,
-                        host_allocation_y,
-                        start_line,
-                        end_line,
-                        section_index,
-                        cp_idx,
-                        cell_context.clone(),
-                        !use_top_vpos_anchor,
-                        is_last_para,
-                        0.0,
-                        Some(para),
-                        Some(bin_data_content),
-                        stored_square_picture_wrap_anchor.as_ref(),
-                        false,
-                        false,
-                        None,
-                        stored_text_origin,
-                        cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
-                    );
+                    // 표가 문단 중간 줄에 놓이면 앞 줄은 표 위에, 그 줄부터는 표 아래에 그린다.
+                    let below_table = sequential_nested_layout
+                        .as_ref()
+                        .filter(|_| fragment_cut_units.is_none())
+                        .and_then(|layout| layout.reflowed.as_ref())
+                        .and_then(|flow| flow.lines_below_table[cp_idx])
+                        .filter(|&(line, _)| start_line < line && line < end_line);
+                    let host_lines = match below_table {
+                        Some((line, top)) => [
+                            Some((host_allocation_y, start_line, line)),
+                            Some((text_y_start + top, line, end_line)),
+                        ],
+                        None => [Some((host_allocation_y, start_line, end_line)), None],
+                    };
+                    let mut host_text_end = para_y;
+                    for (y, start_line, end_line) in host_lines.into_iter().flatten() {
+                        host_text_end = self.layout_composed_paragraph_in_frame(
+                            None,
+                            tree,
+                            cell_node,
+                            composed_for_layout,
+                            styles,
+                            &inner_area,
+                            y,
+                            start_line,
+                            end_line,
+                            section_index,
+                            cp_idx,
+                            cell_context.clone(),
+                            !use_top_vpos_anchor,
+                            is_last_para,
+                            0.0,
+                            Some(para),
+                            Some(bin_data_content),
+                            stored_square_picture_wrap_anchor.as_ref(),
+                            false,
+                            false,
+                            None,
+                            stored_text_origin,
+                            cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
+                        );
+                    }
                     if stored_before_visible_host.is_some() {
                         para_y = host_text_end;
                     }
@@ -15389,33 +15406,13 @@ content_cell_y + pad_top + match cell.vertical_align {
 
     /// A paragraph-relative TopAndBottom table starting at its anchor line
     /// owns the space before that line. Earlier host lines keep their order.
-    /// A stored first line already carries that space in its own position, so
-    /// line 0 needs this order only when the host has no stored lines.
     fn edited_host_orders_nested_lines(cell: &crate::model::table::Cell, first: usize) -> bool {
-        let host = &cell.paragraphs[first];
-        Self::nested_table_precedes_host_anchor_line(host, host.line_segs.len()).is_some()
-    }
-
-    fn nested_table_precedes_host_anchor_line(
-        paragraph: &crate::model::paragraph::Paragraph,
-        line_count: usize,
-    ) -> Option<usize> {
-        let [Control::Table(table)] = paragraph.controls.as_slice() else {
-            return None;
-        };
-        let common = &table.common;
-        if !crate::renderer::float_placement::is_para_topbottom_float(common)
-            || !common.flow_with_text
-            || common.allow_overlap
-            || common.vert_align != crate::model::shape::VertAlign::Top
-            || common.vertical_offset != 0
-            || table.caption.is_some()
-        {
-            return None;
-        }
-        let first = usize::from(!crate::renderer::para_has_no_stored_line_segs(paragraph));
-        crate::renderer::composer::control_slot_line_index(paragraph, 0)
-            .filter(|&line| line >= first && line < line_count)
+        crate::renderer::float_placement::block_table_anchor_line(
+            &cell.paragraphs,
+            first,
+            cell.paragraphs[first].line_segs.len(),
+        )
+        .is_some()
     }
 
     pub(super) fn host_lines_following_projected_nested_table(
@@ -15426,8 +15423,11 @@ content_cell_y + pad_top + match cell.vertical_align {
         para_idx: usize,
         line_count: usize,
     ) -> Option<usize> {
-        let paragraph = &cell.paragraphs[para_idx];
-        Self::nested_table_precedes_host_anchor_line(paragraph, line_count)?;
+        crate::renderer::float_placement::block_table_anchor_line(
+            &cell.paragraphs,
+            para_idx,
+            line_count,
+        )?;
         let units = self.cell_units(cell, table, styles);
         let last_table = units
             .iter()
@@ -15451,6 +15451,7 @@ content_cell_y + pad_top + match cell.vertical_align {
         nt: &crate::model::table::Table,
         styles: &ResolvedStyleSet,
         reflow_host: bool,
+        before_anchor_line: bool,
         unstored_host: bool,
     ) -> Option<Vec<NestedRowFragment>> {
         let profile = self.profile.get();
@@ -15463,9 +15464,10 @@ content_cell_y + pad_top + match cell.vertical_align {
                 .flat_map(|cell| &cell.paragraphs)
                 .all(crate::renderer::para_has_no_stored_line_segs);
         if nt.common.treat_as_char
-            || (nt.row_count < 2 && !unstored)
+            // 앵커 줄 위에 놓이는 표는 행이 하나여도 그 행의 글줄에서, 걸친 칸이 있어도 행마다 나눈다.
+            || (nt.row_count < 2 && !before_anchor_line)
             || !matches!(nt.layout_page_break(), TablePageBreak::RowBreak)
-            || (nt.cells.iter().any(|cell| cell.row_span != 1) && !unstored)
+            || (nt.cells.iter().any(|cell| cell.row_span != 1) && !before_anchor_line)
             || !(unstored
                 || profile.hwp5_stored_pagination_layout()
                 || profile.hwpx_stored_layout())
@@ -21137,10 +21139,13 @@ content_cell_y + pad_top + match cell.vertical_align {
                         ),
                         _ => None,
                     };
-                    // 저장 줄 없는 첫 글줄 앞의 자리차지 표. 표 바깥 상자가 먼저 자리를
-                    // 차지하고 글줄이 바로 뒤를 잇는다(한/글: 셀 글 앞·중간·끝에 붙인 표).
-                    let anchor_line = Self::nested_table_precedes_host_anchor_line(p, line_count);
-                    let table_before_text = anchor_line == Some(0);
+                    // 표 바깥 상자가 앵커 줄보다 먼저 자리를 차지하고 그 줄이 바로 뒤를
+                    // 잇는다(한/글: 셀 글 앞·중간·끝에 붙인 표).
+                    let anchor_line = crate::renderer::float_placement::block_table_anchor_line(
+                        &cell.paragraphs,
+                        pi,
+                        line_count,
+                    );
                     let target_h = if stored_before_visible_host.is_some()
                         || (!text_reflowed
                             && !self.profile.get().session_edited()
@@ -21170,7 +21175,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                             nested_h
                         };
                         body + (offset + spacing_before - (unit_cum - before_host_units)).max(0.0)
-                    } else if table_before_text {
+                    } else if anchor_line.is_some() {
                         nested_h
                     } else if has_internal_line_reset {
                         (nested_h + 4.0 - line_core_height).max(0.0)
@@ -21221,7 +21226,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                             })
                             .flatten()
                             .collect();
-                        let row_fragments = if fragment_heights.is_empty() || table_before_text {
+                        let row_fragments = if fragment_heights.is_empty() || anchor_line.is_some()
+                        {
                             match source_controls
                                 .iter()
                                 .filter_map(|ctrl| match ctrl {
@@ -21235,6 +21241,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     nt,
                                     styles,
                                     visible_host_table_lead(p, self.dpi).is_some(),
+                                    anchor_line.is_some(),
                                     crate::renderer::para_has_no_stored_line_segs(p),
                                 ),
                                 _ => None,
@@ -22351,7 +22358,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                         let mut edge = frame.start
                             + hwpunit_to_px(i32::from(child.outer_margin_top), self.dpi);
                         let pieces: Vec<Piece> = if let Some(fragments) =
-                            self.text_host_nested_row_fragments(child, styles, false, false)
+                            self.text_host_nested_row_fragments(child, styles, false, false, false)
                         {
                             // 행 안에 실제 컷이 있을 때만 재귀 컷을 넘긴다. 온전한 행은
                             // 행 범위 자체가 소유하며 부모 칸의 남은 띠를 더하지 않는다.
