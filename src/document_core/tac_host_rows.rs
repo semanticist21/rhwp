@@ -6,13 +6,14 @@
 //! 옮긴다. 표 앞 줄(구역·단 정의만 든 줄 등)과 문단 사이 간격은 저장값 그대로 둔다.
 //! 저장 줄이 옛 높이로 남으면 그 줄을 쓰는 배치가 표를 거절하고, 다시 열면 뒤 문단이
 //! 옛 줄 끝으로 올라붙는다. 높이는 쪽 나누기가 잰 값을 쓰고, 줄을 고치면 쪽을 다시 나눈다.
+use crate::document_core::commands::formatting::body_paragraph_box_for_para_shape;
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::model::table::{Table, TablePageBreak};
-use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
+use crate::renderer::composer::{line_flow_end, paragraph_flow_end, reflow_line_segs};
 use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{
     declared_and_object_row_heights, CommandedRows, HeightMeasurer, MeasuredTable,
@@ -21,7 +22,7 @@ use crate::renderer::layout::{control_line_seg_index, stored_page_square_origin}
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
 use crate::renderer::style_resolver::{ResolvedParaStyle, ResolvedStyleSet};
-use crate::renderer::{hwpunit_to_px, px_to_hwpunit};
+use crate::renderer::{hwpunit_to_px, para_has_no_stored_line_segs, px_to_hwpunit};
 
 /// 저장할 때 쪽 자리를 다시 적을 줄: (구역, (문단, 줄), 쪽 맨 앞인가).
 pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
@@ -571,9 +572,15 @@ impl DocumentCore {
                     // 미주는 본문 문단 번호 밖의 자리를 쓴다.
                     let follows = index > 0
                         && next.checked_sub(1) == Some(column.items[index - 1].para_index());
-                    if follows
-                        && shifted(next - 1)
-                        && restarts_flow(paragraphs, (next, 0)).is_some()
+                    // 사이에 저장 줄이 없는 문단이 있으면 그 위에서 저장 줄이 있는 문단과 견준다.
+                    let above = last_saved_above(paragraphs, next).filter(|&above| {
+                        shifted(above)
+                            && column.items[..index]
+                                .iter()
+                                .rev()
+                                .any(|item| item.para_index() == above)
+                    });
+                    if follows && above.is_some() && restarts_flow(paragraphs, (next, 0)).is_some()
                     {
                         starts.push((section_idx, (next, 0), false));
                     }
@@ -590,13 +597,92 @@ impl DocumentCore {
         starts
     }
 
+    /// 저장 줄 없는 문단이 차지하는 높이. 문단 간격은 뺀다.
+    fn unlined_height(&self, section_idx: usize, para: &Paragraph) -> i32 {
+        let para = self.reflowed_unlined(section_idx, para);
+        let top = para.line_segs.first().map_or(0, |line| line.vertical_pos);
+        paragraph_flow_end(&para).map_or(0, |end| end - top)
+    }
+
+    fn reflowed_unlined(&self, section_idx: usize, para: &Paragraph) -> Paragraph {
+        let mut para = para.clone();
+        para.line_segs.clear();
+        let styles = self.resolve_render_styles();
+        let paragraph_box =
+            body_paragraph_box_for_para_shape(self, section_idx, para.para_shape_id, &styles);
+        reflow_line_segs(&mut para, paragraph_box, &styles, self.dpi);
+        para
+    }
+
+    /// 그 문단 바로 위 흐름의 저장 좌표 끝. 저장 줄이 없는 문단은 좌표가 없으므로 지금 높이를 더한다.
+    fn flow_end_above(&self, section_idx: usize, paragraphs: &[Paragraph], index: usize) -> i32 {
+        // 불러올 때 엔진이 만든 줄은 표가 자라도 옛 높이라 저장 줄로 보지 않는다.
+        let saved = (paragraphs[..index].iter()).rposition(|p| !para_has_no_stored_line_segs(p));
+        let end = saved.and_then(|saved| paragraph_flow_end(&paragraphs[saved]));
+        let spacing = |index: usize, side: fn(&ResolvedParaStyle) -> f64| {
+            (self.styles.para_styles)
+                .get(paragraphs[index].para_shape_id as usize)
+                .map_or(0, |style| px_to_hwpunit(side(style), self.dpi).max(0))
+        };
+        (saved.map_or(0, |saved| saved + 1)..index).fold(end.unwrap_or(0), |end, unlined| {
+            let above = unlined
+                .checked_sub(1)
+                .map_or(0, |above| spacing(above, |style| style.spacing_after));
+            end.saturating_add(above + spacing(unlined, |style| style.spacing_before))
+                .saturating_add(self.unlined_height(section_idx, &paragraphs[unlined]))
+        })
+    }
+
+    /// 저장 줄 없는 문단에서 표 바깥 높이가 `old`에서 `new`로 바뀐 만큼 아래 저장 줄을 옮긴다. 줄이 옛 자리에
+    /// 남으면 조판이 그 자리를 믿고 쪽을 넘는 표를 앞 쪽에 둔다.
+    fn shift_below_unlined_host(
+        &mut self,
+        section_idx: usize,
+        (para_idx, control_idx): (usize, usize),
+        (old, new): (i64, i64),
+    ) -> bool {
+        let paragraphs = &self.document.sections[section_idx].paragraphs;
+        let Some(next) = (para_idx + 1..paragraphs.len())
+            .take_while(|&index| paragraphs[index].column_type == ColumnBreakType::None)
+            .find(|&index| !para_has_no_stored_line_segs(&paragraphs[index]))
+        else {
+            return false;
+        };
+        // 줄 높이는 함께 놓인 표 가운데 가장 큰 표가 정한다. 다시 짠 줄은 표를 행으로 재므로 옛 높이를 돌려주지 않는다.
+        let host = self.reflowed_unlined(section_idx, &paragraphs[para_idx]);
+        let neighbor = control_line_seg_index(&host, control_idx)
+            .and_then(|row| tallest_neighbor(&host, control_idx, row))
+            .unwrap_or(0);
+        let delta = (new.max(neighbor) - old.max(neighbor)) as i32;
+        if delta.unsigned_abs() <= ROUNDING_HU as u32 {
+            return false;
+        }
+        // 위 문단들의 높이는 다시 잰 값이라 저장 자리와 조금 어긋날 수 있다. 쪽 맨 앞에서 되감긴 자리만 가린다.
+        let limit = (self.flow_end_above(section_idx, paragraphs, next) - delta) / 2;
+        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+        let moved = shift_following(paragraphs, (next, 0), Some(limit), delta, Flow::Body);
+        if !moved.is_empty() {
+            // 사이에 있는 엔진이 만든 줄도 같은 좌표를 쓴다. 0은 아직 놓지 않은 줄이다.
+            for line in (paragraphs[para_idx + 1..next].iter_mut()).flat_map(|p| &mut p.line_segs) {
+                if line.vertical_pos > 0 {
+                    line.vertical_pos = line.vertical_pos.saturating_add(delta);
+                }
+            }
+        }
+        for &index in &moved {
+            self.mark_paragraph_dirty(section_idx, index);
+        }
+        !moved.is_empty()
+    }
+
     /// 저장 사본에서 그 문단부터 지금 쪽 나누기에 맞는 좌표로 적는다. 옛 쪽 경계가 남으면 다시 열 때
     /// 저장 사다리를 따르는 조판이 그 문단을 다른 쪽에 둔다. 새 쪽 원점은 편집 중인 저장 줄에는 적지
     /// 않는다. 적으면 표가 더 자랄 때 그 자리가 강제 쪽 나눔으로 남는다.
     pub(crate) fn write_page_starts(&self, document: &mut Document, starts: &[ShiftedPageEdge]) {
         for &edge in starts {
             if let Some(section) = document.sections.get_mut(edge.0) {
-                write_page_edge(&mut section.paragraphs, edge, &self.styles, self.dpi);
+                let above = self.flow_end_above(edge.0, &section.paragraphs, edge.1 .0);
+                write_page_edge(&mut section.paragraphs, edge, above, &self.styles, self.dpi);
             }
         }
     }
@@ -606,13 +692,16 @@ impl DocumentCore {
     fn join_moved_page_starts(&mut self) -> bool {
         let mut joined = false;
         for edge in self.moved_page_edges(false) {
-            let (section_idx, _, page_start) = edge;
+            let (section_idx, at, page_start) = edge;
             if page_start {
                 continue;
             }
+            let paragraphs = &self.document.sections[section_idx].paragraphs;
+            let above = self.flow_end_above(section_idx, paragraphs, at.0);
             let moved = write_page_edge(
                 &mut self.document.sections[section_idx].paragraphs,
                 edge,
+                above,
                 &self.styles,
                 self.dpi,
             );
@@ -762,17 +851,34 @@ impl DocumentCore {
                     seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
                         && (line_table - content).abs() <= ROUNDING_HU
                 });
-        if line_fits || crate::renderer::para_has_no_stored_line_segs(para) {
-            let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
-            let (Ok(content @ 1..), Some(Control::Table(table))) =
-                (u32::try_from(content), para.controls.get_mut(control_idx))
-            else {
+        if line_fits || para_has_no_stored_line_segs(para) {
+            let Ok(content @ 1..) = u32::try_from(content) else {
                 return false;
             };
-            if table.common.height == content {
+            let declared = table.common.height;
+            // 줄·칸 명령은 표 높이를 먼저 고치므로 직전에 잰 높이가 옛 높이다.
+            let old = if declared == content {
+                u32::try_from(px_to_rounded_hu(previous_px, self.dpi) - caption_hu).unwrap_or(0)
+            } else {
+                declared
+            };
+            if let Some(Control::Table(table)) = self.document.sections[section_idx].paragraphs
+                [para_idx]
+                .controls
+                .get_mut(control_idx)
+            {
+                table.sync_ctrl_height(content);
+            }
+            let outer = |height: u32| i64::from(height) + margins + caption_hu;
+            let moved = !line_fits
+                && self.shift_below_unlined_host(
+                    section_idx,
+                    (para_idx, control_idx),
+                    (outer(old), outer(content)),
+                );
+            if declared == content && !moved {
                 return false;
             }
-            table.sync_ctrl_height(content);
             // 이번 쪽 나누기는 옛 높이로 뒤 문단을 놓았다.
             self.recompose_paragraph(section_idx, para_idx);
             return true;
@@ -960,6 +1066,7 @@ fn item_inner_lines(item: &PageItem, para: &Paragraph) -> std::ops::Range<usize>
 fn write_page_edge(
     paragraphs: &mut [Paragraph],
     (_, at, page_start): ShiftedPageEdge,
+    above: i32,
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> Vec<usize> {
@@ -971,6 +1078,7 @@ fn write_page_edge(
         continues_previous(paragraphs, at)
     } else {
         restarts_flow(paragraphs, at)
+            .map(|(first, end)| (first, if at.1 == 0 { above } else { end }))
     };
     let Some((first, previous_end)) = edge else {
         return Vec::new();
@@ -1033,6 +1141,11 @@ fn restarts_flow(paragraphs: &[Paragraph], at: (usize, usize)) -> Option<(i32, i
     (first < previous).then_some((first, previous_end))
 }
 
+/// 그 문단 위에서 가장 가까운, 저장 줄이 있는 문단.
+fn last_saved_above(paragraphs: &[Paragraph], index: usize) -> Option<usize> {
+    (paragraphs.get(..index)?.iter()).rposition(|para| !para.line_segs.is_empty())
+}
+
 /// 한컴이 저장한 그 줄의 시작 위치와 바로 앞줄의 시작·끝 위치.
 fn stored_line_pair(
     paragraphs: &[Paragraph],
@@ -1046,7 +1159,7 @@ fn stored_line_pair(
     let (owner, previous) = match line.checked_sub(1) {
         Some(index) => (para, &para.line_segs[index]),
         None => {
-            let parent = paragraphs.get(para_idx.checked_sub(1)?)?;
+            let parent = &paragraphs[last_saved_above(paragraphs, para_idx)?];
             (parent, parent.line_segs.last()?)
         }
     };

@@ -1605,8 +1605,18 @@ impl HeightCursor {
                 && prev_para.line_segs.len() == 1
                 && matches!(prev_para.controls.as_slice(), [Control::Table(_)])
                 && crate::renderer::composer::stored_first_tac_line(prev_para).is_some();
+            // 표 여럿을 나란히 놓은 문단은 마지막 줄의 줄간격까지 쓰고 끝난다(`SharedRows::placement`). 고친
+            // 문서의 둘째 쪽부터는 저장 위치가 쪽 맨 앞에서 되감기지 않아 역산이 이 간격을 한 번 더 더한다.
+            let moved = (paragraphs.get(item_para)).is_some_and(|para| para.stored_flow_shifted);
+            let shared_tables_spent_trailing = (moved || self.session_edited)
+                && prev_para.text.is_empty()
+                && prev_para.controls.len() > 1
+                && (prev_para.controls.iter())
+                    .all(|c| matches!(c, Control::Table(t) if t.common.treat_as_char))
+                && curr_first_vpos == Some(prev_vpos_end);
             let trailing_ls_hu = if (vpos_continuous && prev_has_text)
                 || opening_tac_spent_trailing
+                || shared_tables_spent_trailing
                 || picture_spent_trailing
                 || rendered_spent_trailing
             {

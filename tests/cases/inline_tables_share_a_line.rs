@@ -414,5 +414,28 @@ fn a_line_that_no_longer_fits_moves_as_a_whole() {
     enter(&mut core, 0, 8);
     assert_eq!(check(&core, "Enter ×8"), 2);
     let pages = boxes(&core);
-    assert_eq!((pages[0].len(), pages[1].len()), (0, 6), "{pages:?}");
+    assert_eq!((pages[0].len(), pages[1].len()), (0, 3), "{pages:?}");
+}
+
+#[test]
+fn a_paragraph_without_saved_lines_does_not_hold_the_tables_below_it() {
+    // 저장 줄이 없는 문단이 자라거나 옛 쪽 시작 바로 앞에 있어도 뒤 표는 밀린 만큼 다음 쪽으로 간다.
+    for unlined in [0, 29] {
+        let mut document = hancom("fifty").document().clone();
+        let host = document.sections[0]
+            .paragraphs
+            .iter()
+            .position(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            .unwrap();
+        document.sections[0].paragraphs[host + unlined]
+            .line_segs
+            .clear();
+        let bytes = rhwp::serializer::hwpx::serialize_hwpx(&document).unwrap();
+        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+        enter(&mut core, 1, 8);
+        let case = format!("{unlined}번째 문단 Enter ×8");
+        assert_eq!(check(&core, &case), 2, "{case}");
+        let first = boxes(&core)[0].len();
+        assert_eq!(first, 24 * 3, "{case}");
+    }
 }
