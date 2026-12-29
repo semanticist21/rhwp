@@ -85,18 +85,19 @@ impl DocumentCore {
             if let Some(shape) = self.joined_shape_change(section, parent, path, id)? {
                 self.decide_change(shape, false, true)?;
             }
-        } else if let Some(date) = tc::change_records(&self.document.doc_info)
-            .nth(id as usize - 1)
-            .and_then(|r| tc::change_attrs_from_record(&r.data))
-            .map(|attrs| attrs.date)
-        {
+        } else {
             // 지운 문단 끝을 지닌 뒤 문단은 이어도 제 마지막 저장 문단의 모양으로 보인다.
-            let front_shape = self
-                .code_paragraph_mut(section, parent, path)?
-                .para_shape_id;
+            let date = tc::change_records(&self.document.doc_info)
+                .nth(id as usize - 1)
+                .and_then(|r| tc::change_attrs_from_record(&r.data))
+                .ok_or_else(unsupported)?
+                .date;
+            let front = self.code_paragraph_mut(section, parent, path)?;
+            let front_shape = front.para_shape_id;
             let (next_parent, next_path) = following(parent, path)?;
-            let next = self.code_paragraph_mut(section, next_parent, &next_path);
-            if next.is_ok_and(|p| joined_first_shape(p).is_some()) {
+            let joined = (self.code_paragraph_mut(section, next_parent, &next_path))
+                .is_ok_and(|p| joined_first_shape(p).is_some());
+            if joined {
                 self.show_shape(section, next_parent, &next_path, front_shape, author, &date)?;
             }
         }
