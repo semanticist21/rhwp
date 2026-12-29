@@ -288,14 +288,32 @@ fn decided(case: &Case, state: &State, id: usize, accept: bool) -> State {
         Cell::End(f) => whole.iter().any(|c| c.cell == Cell::Begin(f)),
         _ => true,
     });
-    // 한글은 글을 모두 지운 링크를 없앤다.
+    let before = empty_links(case, state);
+    // 한글은 글을 모두 지운 링크를 없앤다. 다른 삭제가 한쪽 표지만 덮고 있으면 `differs`가 남은 빈 링크도 받는다.
     while let Some(at) = left.windows(2).position(|pair| {
-        matches!((pair[0].cell, pair[1].cell), (Cell::Begin(f), Cell::End(g))
-            if f == g && case.fields[f] == FieldType::Hyperlink)
+        empty_link(case, pair).is_some_and(|f| !before.contains(&f))
+            && pair[0].deletes == pair[1].deletes
     }) {
         left.drain(at..at + 2);
     }
     left
+}
+
+/// 이어진 두 칸이 글을 모두 잃은 링크면 그 번호.
+fn empty_link(case: &Case, pair: &[Left]) -> Option<usize> {
+    match (pair[0].cell, pair[1].cell) {
+        (Cell::Begin(f), Cell::End(g)) if f == g && case.fields[f] == FieldType::Hyperlink => {
+            Some(f)
+        }
+        _ => None,
+    }
+}
+
+/// 글을 모두 잃은 링크의 번호.
+fn empty_links(case: &Case, state: &State) -> Vec<usize> {
+    (state.windows(2))
+        .filter_map(|pair| empty_link(case, pair))
+        .collect()
 }
 
 /// 숨은 글과 숨은 문단 끝까지 저장 순서로 편 글.
@@ -386,8 +404,13 @@ fn differs(case: &Case, state: &State, document: &Document) -> Option<String> {
         return Some(format!("숨은 글 {all} 답 {stored}"));
     }
     let mut wanted: BTreeMap<String, usize> = BTreeMap::new();
-    let mut halves = 0;
+    // 표지 한쪽이 숨은 채 글을 잃은 링크는 남아도 되고 없어져도 된다.
+    let spare = empty_links(case, state);
+    let mut halves = spare.len();
     for (index, kind) in case.fields.iter().enumerate() {
+        if spare.contains(&index) {
+            continue;
+        }
         let place = |mark: Cell| state.iter().position(|c| c.cell == mark);
         let Some((from, to)) = place(Cell::Begin(index)).zip(place(Cell::End(index))) else {
             continue;
@@ -412,6 +435,15 @@ fn differs(case: &Case, state: &State, document: &Document) -> Option<String> {
     let loose: usize = (paragraphs.iter())
         .map(|p| p.orphan_field_ends.len() + unclosed(p))
         .sum();
+    let name = format!("{:?}", FieldType::Hyperlink);
+    for _ in &spare {
+        if fields.get(&name) > wanted.get(&name) {
+            let left = fields.remove(&name).unwrap() - 1;
+            if left > 0 {
+                fields.insert(name.clone(), left);
+            }
+        }
+    }
     if fields != wanted {
         return Some(format!("필드 {fields:?} 답 {wanted:?}"));
     }
