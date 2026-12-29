@@ -30,13 +30,13 @@ pub(crate) type ShiftedPageEdge = (usize, (usize, usize), Option<i32>);
 /// px 왕복 반올림 오차는 높이 변화로 보지 않는다.
 const ROUNDING_HU: i64 = 10;
 
-/// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 칸 개체가 커진 높이 px [표 높이를
+/// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 [높이, 그 안의 캡션 높이] px, 칸 개체가 커진 높이 px [표 높이를
 /// 마지막으로 맞춘 뒤, 불러온 뒤], 직전 측정 행 높이 px, 표 명령이 고친 표면 견줄 앞 내용).
 pub(crate) type TacHostRowCandidate = (
     usize,
     usize,
     usize,
-    f64,
+    [f64; 2],
     [f64; 2],
     Vec<f64>,
     Option<CommandedRows>,
@@ -118,7 +118,7 @@ impl DocumentCore {
                             section_idx,
                             para_idx,
                             control_idx,
-                            previous.total_height,
+                            [previous.total_height, previous.caption_height],
                             [
                                 objects(table.common.treat_as_char) - previous.fitted_object_height,
                                 objects(true) - loaded,
@@ -145,7 +145,7 @@ impl DocumentCore {
             section_idx,
             para_idx,
             control_idx,
-            previous,
+            [previous, previous_caption],
             object_growth,
             ref previous_rows,
             ref released,
@@ -210,7 +210,7 @@ impl DocumentCore {
                 para_idx,
                 control_idx,
                 (previous, current),
-                caption,
+                [previous_caption, caption],
             );
         }
         changed || self.join_moved_page_starts()
@@ -482,7 +482,13 @@ impl DocumentCore {
             caption + hwpunit_to_px((height as i32).saturating_add(spacing), self.dpi)
         };
         let heights = (outer(prior_height), outer(table.common.height));
-        let synced = self.sync_tac_host_row(section_idx, para_idx, control_idx, heights, caption);
+        let synced = self.sync_tac_host_row(
+            section_idx,
+            para_idx,
+            control_idx,
+            heights,
+            [caption, caption],
+        );
         // 내용보다 낮게 정한 표는 실제로 줄지 않는다. 다음 쪽 나누기가 새 줄 높이와 견줘 되돌린다.
         if synced {
             let measured = self.measured_sections.get_mut(section_idx);
@@ -837,7 +843,7 @@ impl DocumentCore {
         para_idx: usize,
         control_idx: usize,
         (previous_px, measured_px): (f64, f64),
-        caption_px: f64,
+        captions_px: [f64; 2],
     ) -> bool {
         let Some(para) = self
             .document
@@ -863,19 +869,21 @@ impl DocumentCore {
         }
         // 위·아래 캡션은 표 아래·위에 캡션 높이와 간격만큼 줄을 더 차지한다. 표가 자라도 캡션
         // 몫은 그대로라 표 높이 차이만 줄에 더한다. 왼쪽·오른쪽 캡션 줄은 아직 맞추지 않는다.
-        let caption_hu = match &table.caption {
-            None => 0,
+        let [previous_caption_hu, caption_hu] = match &table.caption {
+            None => [0; 2],
             Some(caption)
                 if matches!(
                     caption.direction,
                     CaptionDirection::Top | CaptionDirection::Bottom
                 ) =>
             {
-                if caption_px > 0.0 {
-                    i64::from(px_to_hwpunit(caption_px, self.dpi)) + i64::from(caption.spacing)
-                } else {
-                    0
-                }
+                captions_px.map(|px| {
+                    if px > 0.0 {
+                        i64::from(px_to_hwpunit(px, self.dpi)) + i64::from(caption.spacing)
+                    } else {
+                        0
+                    }
+                })
             }
             Some(_) => return false,
         };
@@ -909,9 +917,11 @@ impl DocumentCore {
                 return false;
             };
             let declared = table.common.height;
-            // 줄·칸 명령은 표 높이를 먼저 고치므로 직전에 잰 높이가 옛 높이다.
+            // 줄·칸 명령은 표 높이를 먼저 고치므로 직전에 잰 높이가 옛 높이다. 캡션이 자란 몫은 그 줄을 다시 짤 때
+            // 이미 옮겼으므로 그때의 캡션을 뺀다.
             let old = if declared == content {
-                u32::try_from(px_to_rounded_hu(previous_px, self.dpi) - caption_hu).unwrap_or(0)
+                u32::try_from(px_to_rounded_hu(previous_px, self.dpi) - previous_caption_hu)
+                    .unwrap_or(0)
             } else {
                 declared
             };
