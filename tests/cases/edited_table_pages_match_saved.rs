@@ -194,6 +194,23 @@ fn a_picture_taller_than_the_page_does_not_stop_a_merged_cell() {
     assert_eq!(cut, [vec![], vec![], vec![]]);
 }
 
+#[test]
+fn splitting_a_cell_saves_the_page_starts_the_screen_follows() {
+    // 칸을 나누면 화면은 저장된 쪽 자리를 그대로 따른다. 저장본만 고쳐 적어 화면 54쪽이 다시 열면 44쪽이었다.
+    let mut core = open("samples/issue10187/pps_design_eval_guideline_comparison.hwp");
+    let at = first_table(&core);
+    core.split_table_cell_into_native(at.0, at.1, at.2, 0, 0, 2, 2, false, true)
+        .unwrap();
+    let [live, hwp, hwpx] = everywhere(&core, |core| {
+        (table(core, at).cells.iter())
+            .filter(|cell| cell.paragraphs.iter().all(|para| para.controls.is_empty()))
+            .flat_map(|cell| &cell.paragraphs)
+            .flat_map(|para| para.line_segs.iter().map(|line| line.vertical_pos))
+            .collect::<Vec<_>>()
+    });
+    assert!(live == hwp && live == hwpx);
+}
+
 /// 표 안의 글마다 (글, 글의 아랫변, 가장 바깥 칸의 아랫변).
 fn texts_with_outer_cell_bottom(node: &RenderNode, cell: Option<f64>) -> Vec<(String, f64, f64)> {
     let bottom = node.bbox.y + node.bbox.height;

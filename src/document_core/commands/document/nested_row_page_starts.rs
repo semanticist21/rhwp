@@ -97,11 +97,13 @@ impl DocumentCore {
                 && if path.len() > 1 {
                     table.row_count == 1
                 } else {
-                    cell.paragraphs.iter().all(|p| p.controls.is_empty())
+                    self.table_text_reflowed_path_exists(host.0, host.1, path[0].0)
+                        && cell.paragraphs.iter().all(|p| p.controls.is_empty())
                 }
             {
                 // 다른 곳을 고쳐 쪽이 밀리면 한 행 표와 본문 표 글 칸의 옛 되감김은 쪽 가운데에 온다. 남겨 두면 다시 열
-                // 때 그 줄에서 쪽을 끊는다. 본문 표에는 한/글처럼 새 쪽의 첫 줄도 적는다.
+                // 때 그 줄에서 쪽을 끊는다. 본문 표에는 한/글처럼 새 쪽의 첫 줄도 적는다. 칸 나누기처럼 화면이 저장
+                // 쪽 자리를 그대로 따르는 본문 표는 고치지 않는다.
                 let body = path.len() == 1;
                 let rewound = rewound_lines(&cell.paragraphs, body);
                 let mut kept = Vec::new();
