@@ -1538,10 +1538,10 @@ fn deleting_own_text_in_or_across_a_link_removes_only_that_text() {
                         vec![own.start..own.start + 1; own.len()],
                     ];
                     if !in_cell {
-                        let parts = own.clone().flat_map(|start| {
-                            (start + 1..=own.end).map(move |end| vec![start..end])
-                        });
-                        ways.extend(parts);
+                        let parts = own
+                            .clone()
+                            .flat_map(|start| (start + 1..=own.end).map(move |end| start..end));
+                        ways.extend(parts.map(|part| vec![part]));
                     }
                     for cuts in ways {
                         let name = format!("칸 {in_cell} 링크 {link:?} 나눔 {cut:?} {line}째");
