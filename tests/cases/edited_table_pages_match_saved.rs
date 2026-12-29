@@ -6,6 +6,7 @@ use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::LineSeg;
 use rhwp::model::table::{Cell, Table};
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
 type At = (usize, usize, usize);
 
@@ -180,6 +181,30 @@ fn a_picture_taller_than_the_page_does_not_stop_a_merged_cell() {
     // 한컴은 47쪽이다. 병합 칸이 옆 행이 끝날 때까지 그림을 미루고 옛 쪽 맨 앞이 저장본에 남아 59·67·67쪽이었다.
     let pages = everywhere(&core, DocumentCore::page_count);
     assert!(pages.iter().all(|&count| count <= 51), "{pages:?}");
+    // 쪽보다 큰 하위 표의 끝 줄 "- 삭제"도 바깥 칸에서 잘리지 않는다.
+    let cut = everywhere(&core, |core| {
+        (17..30)
+            .flat_map(|page| {
+                let tree = core.build_page_render_tree(page).unwrap();
+                texts_with_outer_cell_bottom(&tree.root, None)
+            })
+            .filter(|(text, bottom, cell)| text.contains("삭제") && *bottom > cell + 1.0)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cut, [vec![], vec![], vec![]]);
+}
+
+/// 표 안의 글마다 (글, 글의 아랫변, 가장 바깥 칸의 아랫변).
+fn texts_with_outer_cell_bottom(node: &RenderNode, cell: Option<f64>) -> Vec<(String, f64, f64)> {
+    let bottom = node.bbox.y + node.bbox.height;
+    let (cell, own) = match &node.node_type {
+        RenderNodeType::TableCell(_) => (cell.or(Some(bottom)), None),
+        RenderNodeType::TextRun(run) => (cell, cell.map(|cell| (run.text.clone(), bottom, cell))),
+        _ => (cell, None),
+    };
+    (own.into_iter())
+        .chain((node.children.iter()).flat_map(|child| texts_with_outer_cell_bottom(child, cell)))
+        .collect()
 }
 
 #[test]

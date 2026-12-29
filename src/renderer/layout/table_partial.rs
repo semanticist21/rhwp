@@ -7362,9 +7362,15 @@ cell_y + pad_top + match cell.vertical_align {
             // 현재 셀 bbox를 포섭 확장한다. `eu < usize::MAX` 비종료 조각은 보존한다.
             let terminal_cell_fragment =
                 cut_units.is_some_and(|(_, end_unit)| end_unit == usize::MAX);
+            // 쪽보다 커서 혼자 놓인 유닛도 다음 조각이 이어 그리지 않는다. 자르면 끝 줄을 볼 수 없다.
+            let oversized_unit = cut_units.is_some_and(|(start, end)| {
+                end == start.saturating_add(1)
+                    && (self.cell_units(cell, table, styles).get(start))
+                        .is_some_and(|unit| unit.height > cell_h)
+            });
             expand_terminal_cell_clip_to_nested_table_descendants(
                 &mut cell_node,
-                terminal_cell_fragment,
+                terminal_cell_fragment || oversized_unit,
             );
             if terminal_cell_fragment && cell_end_row == row_count {
                 // 뒤 조각은 경계를 넘는 마지막 줄을 소유할 수 없다.
