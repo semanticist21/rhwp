@@ -785,8 +785,8 @@ fn files_with_the_old_row_record_keep_imported_borders_editable() {
         std::fs::read(path).unwrap()
     };
     let has_record = |bytes: &[u8]| {
-        let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-        let found = archive.file_names().any(|name| name == RECORD);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let found = archive.by_name(RECORD).is_ok();
         found
     };
     let owned_in = |cell: &rhwp::model::table::Cell| {
