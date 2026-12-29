@@ -50,6 +50,27 @@ pub(crate) fn wrapper_owns_paint_or_horizontal_frame(
     })
 }
 
+/// 글자 취급 자식 하나가 한 쪽을 넘는지. 프레임 경로는 그런 자식을 행에서 자르지 못해 뒷줄이 종이 밖으로 나가므로,
+/// 부모가 선이나 채움을 그려도 펼친다. 쪽마다 틀을 잃어도 뒷줄을 잃지 않는다.
+/// ponytail: 여기서는 쪽 크기를 몰라 새 문서(A4 세로)의 본문 높이와 견준다. 본문이 더 낮은 쪽에서는 짧은 자식도 넘을
+/// 수 있다. 필요하면 본문 높이를 받는다.
+pub(super) fn inline_child_exceeds_page(table: &Table) -> bool {
+    const BLANK_BODY_HEIGHT: i32 = 65_762;
+    !table.common.treat_as_char
+        && table.layout_page_break() == TablePageBreak::RowBreak
+        && inline_child(table)
+            .is_some_and(|child| signed_hwpunit(child.common.height) > BLANK_BODY_HEIGHT)
+}
+
+fn inline_child(table: &Table) -> Option<&Table> {
+    table
+        .cells
+        .first()
+        .and_then(|cell| cell.paragraphs.first())
+        .and_then(sole_nested_table_in_paragraph)
+        .filter(|child| child.common.treat_as_char)
+}
+
 /// 나뉠 수 있는 부모 행의 외곽선은 자식 행 컷과 별개인 물리 프레임이다.
 /// 통째로 배치하는 글자 취급 래퍼의 외곽선은 기존 래퍼 배치가 직접 그리므로
 /// 그 외곽선만으로 자식 행 측정과 빈 호스트 줄을 다시 합산하지 않는다.
@@ -70,13 +91,8 @@ pub(super) fn wrapper_owns_row_fragment_frame(table: &Table, styles: &ResolvedSt
                     .any(|border| border.line_type != BorderLineType::None)
             })
     };
-    let inline_child = table
-        .cells
-        .first()
-        .and_then(|cell| cell.paragraphs.first())
-        .and_then(sole_nested_table_in_paragraph)
-        .is_some_and(|child| child.common.treat_as_char);
-    ((table.cell_spacing != 0 || !inline_child) && has_border(table.border_fill_id))
+    ((table.cell_spacing != 0 || inline_child(table).is_none())
+        && has_border(table.border_fill_id))
         || table
             .cells
             .first()
