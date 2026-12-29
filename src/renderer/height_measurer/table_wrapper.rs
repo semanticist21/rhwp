@@ -91,8 +91,7 @@ pub(super) fn wrapper_owns_row_fragment_frame(table: &Table, styles: &ResolvedSt
                     .any(|border| border.line_type != BorderLineType::None)
             })
     };
-    ((table.cell_spacing != 0 || inline_child(table).is_none())
-        && has_border(table.border_fill_id))
+    ((table.cell_spacing != 0 || inline_child(table).is_none()) && has_border(table.border_fill_id))
         || table
             .cells
             .first()
