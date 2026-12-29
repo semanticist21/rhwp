@@ -185,3 +185,24 @@ fn tall_last_row_keeps_its_pages() {
         }
     }
 }
+
+#[test]
+fn row_without_stated_height_keeps_its_pages() {
+    // 높이를 적지 않은 칸이 있는 표는 첫 쪽 조각만 적으면 다시 열 때 다음 쪽의 빈 줄을 잃는다.
+    let path = format!(
+        "{}/samples/issue7206/press_release_split_cell_nested_table_no_scripts.hwp",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut core = DocumentCore::from_bytes(&std::fs::read(&path).expect(&path)).expect(&path);
+    let (para, control) = (5, 0);
+    spacing(&mut core, para, control, 400);
+    // 내용이 있던 줄을 지워 여러 쪽에 걸친 빈 줄만 남긴다.
+    core.insert_table_row_native(0, para, control, 1, true)
+        .unwrap();
+    core.delete_table_row_native(0, para, control, 1).unwrap();
+    let pages = core.page_count();
+    assert!(pages > 10, "{pages}");
+    for reopened in saved(&core) {
+        assert_eq!(reopened.page_count(), pages);
+    }
+}
