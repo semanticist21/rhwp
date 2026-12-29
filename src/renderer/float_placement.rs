@@ -14515,12 +14515,36 @@ pub(crate) fn stored_cell_table_pushed_line_origin_hu(
             paragraphs.get(para_index)?,
         )?;
     }
-    stored_cell_pushed_line_origin_hu(
-        paragraphs,
-        para_index,
-        common,
-        table_flow_vertical_offset_hu(common),
-    )
+    let offset = table_flow_vertical_offset_hu(common);
+    stored_cell_pushed_line_origin_hu(paragraphs, para_index, common, offset).or_else(|| {
+        // 문단 위 간격은 표 앞에 놓이므로 표 바깥 상자보다 멀리 떨어진 첫 줄도 표가 민 자리다.
+        let para = paragraphs.get(para_index)?;
+        leading_table_in_text(para).filter(|_| offset == 0)?;
+        let first = para.line_segs.first()?;
+        if first.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+            || para.stored_text_partition_is_dirty()
+        {
+            return None;
+        }
+        let end = match para_index.checked_sub(1) {
+            None => 0,
+            Some(before) => {
+                let before = &paragraphs[before];
+                let last = before.line_segs.last()?;
+                let line_end = last
+                    .vertical_pos
+                    .checked_add(last.line_height)?
+                    .checked_add(last.line_spacing.max(0))?;
+                block_table_host_end(before).map_or(line_end, |end| end.max(line_end))
+            }
+        };
+        let frame = i32::try_from(common.height)
+            .ok()?
+            .checked_add(i32::from(common.margin.top))?
+            .checked_add(i32::from(common.margin.bottom))?;
+        let origin = first.vertical_pos.checked_sub(frame)?;
+        (frame > 0 && origin >= end).then_some(origin)
+    })
 }
 
 fn stored_cell_pushed_line_origin_hu(

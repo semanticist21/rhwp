@@ -15429,10 +15429,15 @@ content_cell_y + pad_top + match cell.vertical_align {
             line > 0
                 || crate::renderer::para_has_no_stored_line_segs(host)
                 || matches!(host.controls.as_slice(), [Control::Table(table)]
-                    if table.layout_page_break() == TablePageBreak::RowBreak
-                        && (table.row_count > 1
-                            || crate::renderer::height_measurer::one_row_table_exceeds_page(table)))
+                    if Self::nested_table_splits(table))
         })
+    }
+
+    /// 호스트 줄 앞에서 쪽마다 나눌 수 있는 표인가. 한 쪽에 드는 한 행짜리는 통째로 옮긴다.
+    fn nested_table_splits(table: &crate::model::table::Table) -> bool {
+        table.layout_page_break() == TablePageBreak::RowBreak
+            && (table.row_count > 1
+                || crate::renderer::height_measurer::one_row_table_exceeds_page(table))
     }
 
     pub(super) fn host_lines_following_projected_nested_table(
@@ -21192,7 +21197,11 @@ content_cell_y + pad_top + match cell.vertical_align {
                             nested_h
                         };
                         body + (offset + spacing_before - (unit_cum - before_host_units)).max(0.0)
-                    } else if anchor_line.is_some() {
+                    } else if anchor_line.is_some_and(|line| {
+                        line == 0
+                            || matches!(source_controls.as_slice(), [Control::Table(table)]
+                                if Self::nested_table_splits(table))
+                    }) {
                         nested_h
                     } else if has_internal_line_reset {
                         (nested_h + 4.0 - line_core_height).max(0.0)
