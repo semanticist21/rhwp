@@ -222,6 +222,76 @@ fn enlarging_a_picture_in_an_inline_table_cell_grows_only_its_row() {
     assert_grown(&doc, before, 43248 - 24413);
 }
 
+/// 그림이 든 글자처럼 취급 표 아래에, 저장할 때부터 표 높이가 내용보다 낮아 행이 눌린 표가 있는 문서.
+/// 두 표의 (문단, 컨트롤)을 차례로 돌려준다.
+fn pressed_table_below() -> (DocumentCore, [(usize, usize); 2]) {
+    let (mut doc, para, control) = inline_table(&[1282; 4], 2);
+    for cell in [1, 3, 3, 5, 5] {
+        doc.split_paragraph_in_cell_native(0, para, control, cell, 0, 0, None)
+            .expect("칸 문단 나누기");
+    }
+    insert(&mut doc, para, &[(control, 0, 0)], (9468, 6000));
+    doc.split_paragraph_native(0, 0, 0, None).expect("위 문단");
+    doc.create_table_ex_native(0, 0, 0, 3, 2, true, None, Some(&[1282; 3]))
+        .expect("위 표");
+    let hosts: Vec<(usize, usize)> = (doc.document().sections[0].paragraphs.iter().enumerate())
+        .flat_map(|(para_idx, para)| {
+            (para.controls.iter().enumerate())
+                .filter(|(_, control)| matches!(control, Control::Table(_)))
+                .map(move |(control_idx, _)| (para_idx, control_idx))
+        })
+        .collect();
+    let [above, below] = hosts[..] else {
+        panic!("표가 둘이어야 한다: {hosts:?}");
+    };
+    insert(&mut doc, above.0, &[(above.1, 2, 0)], (9468, 5000));
+    let host = &mut doc.document_mut().sections[0].paragraphs[below.0];
+    let Control::Table(table) = &mut host.controls[below.1] else {
+        unreachable!();
+    };
+    let less = table.common.height / 5;
+    table.common.height -= less;
+    let line = (host.line_segs.iter_mut())
+        .max_by_key(|line| line.line_height)
+        .expect("표가 놓인 줄");
+    line.line_height -= less as i32;
+    line.text_height -= less as i32;
+    let doc = open(&doc.export_hwpx_native().expect("HWPX 저장"));
+    let (sz, drawn) = (declared(&doc)[1], drawn(&doc)[1].2);
+    assert!(drawn > sz + 10, "눌리고도 표 높이를 넘는 표: {drawn} {sz}");
+    (doc, [above, below])
+}
+
+/// 위 표가 자라면 아래 표는 줄만 밀린다. 고치지 않은 표의 눌린 행을 내용 높이로 되돌리면 표가 저절로 커진다.
+#[test]
+fn editing_a_table_keeps_the_height_of_a_pressed_table_below_it() {
+    type Edit = fn(&mut DocumentCore, (usize, usize));
+    let edits: [(&str, Edit); 3] = [
+        ("그림 키우기", |doc, (para, control)| {
+            set_height(doc, para, &[(control, 2, 0)], 12000)
+        }),
+        ("그림 넣기", |doc, (para, control)| {
+            insert(doc, para, &[(control, 1, 0)], (6000, 9000))
+        }),
+        ("문단 나누기", |doc, (para, control)| {
+            for _ in 0..3 {
+                doc.split_paragraph_in_cell_native(0, para, control, 5, 0, 0, None)
+                    .expect("칸 문단 나누기");
+            }
+        }),
+    ];
+    for (name, edit) in edits {
+        let (mut doc, [above, _]) = pressed_table_below();
+        let (sizes, tables) = (declared(&doc), drawn(&doc));
+        edit(&mut doc, above);
+        assert_settled(&doc);
+        assert!(declared(&doc)[0] > sizes[0], "{name}: 위 표가 자란다");
+        assert_eq!(declared(&doc)[1], sizes[1], "{name}: 아래 표 높이");
+        assert_eq!(drawn(&doc)[1].2, tables[1].2, "{name}: 그린 아래 표");
+        assert_eq!(reopened_differences(&doc), "", "{name}");
+    }
+}
+
 struct Random(u32);
 
 impl Random {

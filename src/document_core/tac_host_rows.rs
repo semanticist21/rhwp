@@ -136,11 +136,12 @@ impl DocumentCore {
 
     /// 쪽 나누기가 방금 잰 높이가 직전과 달라진 표의 저장 줄을 맞춘다. 바꾼 것이 있으면 true다.
     /// 쪽 나누기와 같은 측정값을 쓰므로, 다시 쪽을 나누면 저장 줄 경로가 표를 받아들인다.
-    /// `again`이면 앞서 맞춘 줄로 쪽을 다시 나눈 차례다.
+    /// `fitted_tables`는 같은 쪽 나누기의 앞 차례가 높이를 바꾼 표(구역, 문단, 컨트롤)이고, 이번에 바꾼 표를 더한다.
+    /// 앞 표가 자라 줄만 밀린 표도 다음 차례의 `candidates`에 들어오므로 차례 번호로는 둘을 가를 수 없다.
     pub(crate) fn sync_tac_host_rows(
         &mut self,
         candidates: &[TacHostRowCandidate],
-        again: bool,
+        fitted_tables: &mut std::collections::HashSet<(usize, usize, usize)>,
     ) -> bool {
         let rounding = hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
         let held = std::mem::take(&mut self.held_table_heights);
@@ -192,7 +193,7 @@ impl DocumentCore {
                     object_growth,
                     current + rounding < previous || row_shrank,
                     content_shrank,
-                    again,
+                    fitted_tables.contains(&(section_idx, para_idx, control_idx)),
                 )
             };
             if fitted.is_some() {
@@ -205,18 +206,19 @@ impl DocumentCore {
             }
             let fitted = fitted.unwrap_or(0.0);
             self.settle_structure_height(section_idx, para_idx, control_idx);
-            changed |= fitted != 0.0;
             current += fitted;
-            if (current - previous).abs() <= rounding {
-                continue;
+            let moved = (current - previous).abs() > rounding
+                && self.sync_tac_host_row(
+                    section_idx,
+                    para_idx,
+                    control_idx,
+                    (previous, current),
+                    caption,
+                );
+            if moved || fitted != 0.0 {
+                fitted_tables.insert((section_idx, para_idx, control_idx));
+                changed = true;
             }
-            changed |= self.sync_tac_host_row(
-                section_idx,
-                para_idx,
-                control_idx,
-                (previous, current),
-                caption,
-            );
         }
         changed || self.join_moved_page_starts()
     }
@@ -863,7 +865,8 @@ enum Flow {
 /// 아니다. 본문이 자라 바로 앞 문단 끝이 본문 바닥을 넘으면 그 경계는 옛 자리이므로 나눔을 풀고
 /// 흐름에 잇는다. 두면 넘친 앞 문단 하나만 든 쪽이 생긴다. 한컴은 합성 나눔 없이 다시 흘리고
 /// 저장도 합성 나눔을 내보내지 않으므로, 풀지 않으면 화면만 저장본보다 한 쪽 많다.
-/// 잇는 경계는 하나다. 그 뒤 경계는 옮긴 내용이 새 쪽에 들어가는지 알 수 없어 그대로 둔다.
+/// 한 경계를 이으면 그 뒤 합성 나눔도 모두 옛 자리이므로 함께 잇는다(글 편집의 `recalculate_section_vpos`와 같다).
+/// 하나만 이으면 같은 높이로 자란 표도 몇 번에 나눠 자랐는지에 따라 쪽 수가 달라진다.
 fn shift_following(
     paragraphs: &mut [Paragraph],
     from: (usize, usize),
@@ -871,9 +874,10 @@ fn shift_following(
     mut delta: i32,
     flow: Flow,
 ) -> Vec<usize> {
-    let mut body_bottom = (matches!(flow, Flow::Body) && delta > 0)
+    let body_bottom = (matches!(flow, Flow::Body) && delta > 0)
         .then(|| crate::renderer::composer::single_column_body_height(paragraphs))
         .flatten();
+    let mut joined_page = false;
     let mut shifted = Vec::new();
     let mut previous_first = None;
     for (index, next) in paragraphs.iter_mut().enumerate().skip(from.0) {
@@ -881,15 +885,16 @@ fn shift_following(
         if index > from.0 && next.column_type != ColumnBreakType::None {
             stale_break = next.column_type == ColumnBreakType::Page
                 && next.page_break_synthesized
-                && body_bottom
-                    .zip(previous_end)
-                    .is_some_and(|(bottom, end)| end.saturating_add(delta) > bottom);
+                && (joined_page
+                    || body_bottom
+                        .zip(previous_end)
+                        .is_some_and(|(bottom, end)| end.saturating_add(delta) > bottom));
             if !stale_break {
                 break;
             }
             next.column_type = ColumnBreakType::None;
             next.page_break_synthesized = false;
-            body_bottom = None;
+            joined_page = true;
         }
         let start = if index == from.0 { from.1 } else { 0 };
         let end = paragraph_flow_end(next);

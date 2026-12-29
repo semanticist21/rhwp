@@ -53,7 +53,8 @@ const MAX_EMBEDDED_FONT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EMBEDDED_FONT_BYTES_PER_PAGE: usize = 64 * 1024 * 1024;
 const FOCUSED_PAGE_REPAINT_PAD: f64 = 3.0;
 const LAYER_PROFILE_MASK: u16 = 0b11 << 5;
-/// 쪽을 나눈 결과로 표의 저장 줄을 고친 뒤 다시 나누는 횟수의 한도. 보통 세 번 안에 자리 잡는다.
+/// 쪽을 나눈 결과로 표의 저장 줄을 고친 뒤 다시 나누는 횟수의 한도. 보통 세 번 안에 자리 잡는다. 그 뒤에도
+/// 고칠 줄이 남으면 한 번 더 나누어 쪽만 문서와 맞춘다.
 const MAX_RELAYOUT_PASSES: usize = 32;
 
 fn layer_profile_bits(profile: RenderProfile) -> u16 {
@@ -6298,7 +6299,9 @@ impl DocumentCore {
             vec![std::collections::HashSet::new(); self.document.sections.len().max(1)];
         self.settle_body_page_fields(&field_breaks);
         // 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
-        if self.sync_tac_host_rows(&tac_host_rows, false) || self.defer_split_cell_bands() {
+        if self.sync_tac_host_rows(&tac_host_rows, &mut Default::default())
+            || self.defer_split_cell_bands()
+        {
             self.paginate();
         }
         let completed_page_count = self.pagination[section_index].pages.len() as u32;
@@ -6503,22 +6506,31 @@ impl DocumentCore {
         let state = viewport
             .as_mut()
             .map(|(state, budget)| (&mut **state, *budget));
-        if !self.paginate_once_with_storage(force_breaks, state, clean_prefix, 0, storage)? {
+        // 앞 차례가 높이를 맞춘 표. 뒤 차례에 줄만 밀린 다른 표와 가른다.
+        let mut fitted = std::collections::HashSet::new();
+        let settle = Some(&mut fitted);
+        if !self.paginate_once_with_storage(force_breaks, state, clean_prefix, settle, storage)? {
             return Ok(());
         }
-        for pass in 1..=MAX_RELAYOUT_PASSES {
-            if !self.paginate_once_with_storage(force_breaks, None, 0, pass, storage)? {
-                if pass == MAX_RELAYOUT_PASSES {
-                    self.record_diagnostic(format!("table-relayout-unsettled passes={pass}"));
-                    debug_assert!(false, "쪽 나누기가 {pass}번 안에 자리 잡지 않았다");
-                }
-                break;
+        for _ in 0..MAX_RELAYOUT_PASSES {
+            let settle = Some(&mut fitted);
+            if !self.paginate_once_with_storage(force_breaks, None, 0, settle, storage)? {
+                return Ok(());
             }
         }
+        self.paginate_once_with_storage(force_breaks, None, 0, None, storage)?;
+        self.record_diagnostic(format!(
+            "table-relayout-unsettled passes={MAX_RELAYOUT_PASSES}"
+        ));
+        debug_assert!(
+            false,
+            "쪽 나누기가 {MAX_RELAYOUT_PASSES}번 안에 자리 잡지 않았다"
+        );
         Ok(())
     }
 
-    /// 쪽을 한 번 나눈다. 그 결과로 표의 저장 줄을 고쳐 다시 나눠야 하면 true다. `pass`는 앞서 되풀이한 횟수다.
+    /// 쪽을 한 번 나눈다. 그 결과로 표의 저장 줄을 고쳐 다시 나눠야 하면 true다. `fitted`는 앞 차례가 높이를
+    /// 맞춘 표이고, None이면 문서를 고치지 않고 지금 줄로 나누기만 한다.
     fn paginate_once_with_storage<S: crate::storage::Storage>(
         &mut self,
         force_breaks: &[std::collections::HashSet<usize>],
@@ -6527,7 +6539,7 @@ impl DocumentCore {
             std::num::NonZeroUsize,
         )>,
         clean_prefix: usize,
-        pass: usize,
+        fitted: Option<&mut std::collections::HashSet<(usize, usize, usize)>>,
         storage: &S,
     ) -> Result<bool, S::Error> {
         // 앞 쪽 나눔이 남긴 칸 앵커 기록은 그 쪽 나눔의 칸 주소다. 이번 쪽 나눔 것만 읽는다.
@@ -7298,9 +7310,8 @@ impl DocumentCore {
         }
 
         // 편집으로 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
-        // 한도에 닿은 차례는 문서를 고치지 않고 지금 줄로 나눈 쪽을 그대로 쓴다.
-        let last = pass == MAX_RELAYOUT_PASSES;
-        if !last && self.sync_tac_host_rows(&tac_host_rows, pass > 0) {
+        let last = fitted.is_none();
+        if fitted.is_some_and(|fitted| self.sync_tac_host_rows(&tac_host_rows, fitted)) {
             if let Some((state, _)) = viewport.as_mut() {
                 let first = tac_host_rows.iter().map(|c| c.0).min().unwrap_or(0);
                 state.section = state.section.min(first);
