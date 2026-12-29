@@ -439,3 +439,33 @@ fn a_paragraph_without_saved_lines_does_not_hold_the_tables_below_it() {
         assert_eq!(first, 24 * 3, "{case}");
     }
 }
+
+#[test]
+fn text_after_moved_tables_keeps_its_place_with_space_above_paragraphs() {
+    // 문단 위 간격이 있으면 다음 쪽으로 간 표 뒤의 둘째 문단이 화면에서만 한 줄간격(8px) 아래에 놓였다.
+    let mut core = stacked(&[4, 9], 2, false);
+    let last = core.document().sections[0].paragraphs.len() - 1;
+    core.split_paragraph_native(0, last, 2, None).unwrap();
+    for para in 0..=last + 1 {
+        core.apply_para_format_native(0, para, r#"{"spacingBefore":300}"#)
+            .unwrap();
+    }
+    let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    enter(&mut core, 0, 29);
+    assert_eq!(check(&core, "위 간격"), 2);
+    let texts = |core: &DocumentCore| -> Vec<f64> {
+        let layout = core.get_page_text_layout_native(1).unwrap();
+        let layout: Value = serde_json::from_str(&layout).unwrap();
+        (layout["runs"].as_array().unwrap().iter())
+            .filter(|run| ["뒤 ", "문단"].contains(&run["text"].as_str().unwrap()))
+            .map(|run| run["y"].as_f64().unwrap())
+            .collect()
+    };
+    let saved = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    let (live, saved) = (texts(&core), texts(&saved));
+    assert_eq!((live.len(), saved.len()), (2, 2), "{live:?} {saved:?}");
+    assert!(
+        live.iter().zip(&saved).all(|(a, b)| (a - b).abs() < 1.0),
+        "{live:?} {saved:?}"
+    );
+}
