@@ -1062,6 +1062,13 @@ mod tests {
     /// 저장된 글자 하나와 그 글자를 덮는 변경 번호. 문단 끝은 `¶`다.
     type Flow = Vec<(String, BTreeSet<u32>)>;
 
+    fn history(items: Vec<TrackedAt>) -> Option<Box<tc::ParagraphTracking>> {
+        Some(Box::new(tc::ParagraphTracking {
+            items,
+            ..Default::default()
+        }))
+    }
+
     fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         tag.split_once(&format!(" {name}=\""))?
             .1
