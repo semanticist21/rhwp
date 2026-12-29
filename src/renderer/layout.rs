@@ -4754,6 +4754,7 @@ pub(crate) use table_layout::border_style_has_diagonal;
 pub(crate) use table_layout::CellSquareStackTextFloor;
 pub(crate) use table_layout::SavedZeroOriginWitness;
 pub(crate) use table_partial::cell_crosses_fragment_end;
+pub(crate) use table_partial::FragmentCut;
 pub(crate) use utils::extract_picture_transform;
 // [#4149] 셀 커서 fast path 프로브 (document_core::queries::cursor_rect 전용)
 pub(crate) use table_partial::{PartialTableCellProbe, ProbeCutPlan};
@@ -21571,6 +21572,7 @@ impl LayoutEngine {
                                 preserve_source_cut_origin: false,
                                 terminal: false,
                                 row_growth: Vec::new(),
+                                span_paragraphs: Vec::new(),
                                 recursive_cut: None,
                             });
                         self.layout_table(

@@ -4621,18 +4621,18 @@ impl DocumentCore {
             v.iter()
                 .find(|mt| mt.para_index == parent_para_idx && mt.control_index == control_idx)
         });
-        let fragment_measurement =
-            pt_mt
-                .zip(fragment_row_heights.as_deref())
-                .map(|(measured, rows)| {
-                    let mut measured = measured.clone();
+        let nested_row_trims = crate::renderer::pagination::NestedRowTrims::slice(nested_row_trims);
+        let fragment_measurement = pt_mt
+            .filter(|_| fragment_row_heights.is_some() || !nested_row_trims.is_empty())
+            .map(|measured| {
+                let mut measured = measured.clone();
+                if let Some(rows) = fragment_row_heights {
                     measured.row_heights = rows.to_vec();
                     measured.fragment_block_frames = fragment_block_frames.clone();
-                    measured.nested_row_trims =
-                        crate::renderer::pagination::NestedRowTrims::slice(nested_row_trims)
-                            .to_vec();
-                    measured
-                });
+                }
+                measured.nested_row_trims = nested_row_trims.to_vec();
+                measured
+            });
         let pt_mt = fragment_measurement.as_ref().or(pt_mt);
         let outline_num_id = self
             .document

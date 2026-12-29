@@ -84,10 +84,21 @@ impl LayoutEngine {
             return measured.clone();
         }
         let measured = self.measure_reflow_block_table(table, styles);
-        if let Some(cache) = self.reflow_measure_cache.borrow_mut().as_mut() {
+        self.keep_measurement(table, |cache| {
             cache.reflow.insert(key, measured.clone());
-        }
+        });
         measured
+    }
+
+    /// 켠 캐시에 측정을 넣는다. 병합 칸 조각처럼 배치 중에 만든 사본은 버려진 주소를 다른 사본이
+    /// 다시 쓰므로 넣지 않는다. 넣으면 같은 문서가 열 때마다 다르게 그려진다.
+    fn keep_measurement<T>(&self, source: &T, insert: impl FnOnce(&mut ScanMeasureCache)) {
+        if !self.render_normalization.borrow().owns_source(source) {
+            return;
+        }
+        if let Some(cache) = self.reflow_measure_cache.borrow_mut().as_mut() {
+            insert(cache);
+        }
     }
 
     /// 켠 캐시에 든 외부 자식 흐름. 바깥 `None`은 아직 계산하지 않았다는 뜻이다.
@@ -106,9 +117,9 @@ impl LayoutEngine {
         table: &Table,
         flow: Option<crate::renderer::float_placement::ReflowExternalTableFlow>,
     ) {
-        if let Some(cache) = self.reflow_measure_cache.borrow_mut().as_mut() {
+        self.keep_measurement(table, |cache| {
             cache.external_flows.insert(scan_cache_key(table), flow);
-        }
+        });
     }
 
     /// 셀 문단의 셀 폭 구성. 쪽마다 컷 끝 간격을 물을 때 긴 문단 전체를 다시 구성하지 않는다.
@@ -141,11 +152,11 @@ impl LayoutEngine {
             inner_width,
             styles,
         ));
-        if let Some(cache) = self.reflow_measure_cache.borrow_mut().as_mut() {
+        self.keep_measurement(para, |cache| {
             cache
                 .cell_paragraphs
                 .insert(key, std::sync::Arc::clone(&comp));
-        }
+        });
         comp
     }
 
@@ -175,9 +186,9 @@ impl LayoutEngine {
             styles,
             true,
         );
-        if let Some(cache) = self.reflow_measure_cache.borrow_mut().as_mut() {
+        self.keep_measurement(child, |cache| {
             cache.child_rows.insert(key, rows.clone());
-        }
+        });
         rows
     }
 
