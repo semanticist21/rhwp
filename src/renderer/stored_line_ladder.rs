@@ -113,7 +113,10 @@ pub(super) fn inline_equations_explain_row(
 }
 
 /// 저장 줄 높이가 줄에 놓인 표·그림·도형 하나의 높이(또는 바깥 여백까지)와 같은가.
-fn inline_object_explains_row(para: &Paragraph, seg: &crate::model::paragraph::LineSeg) -> bool {
+pub(crate) fn inline_object_explains_row(
+    para: &Paragraph,
+    seg: &crate::model::paragraph::LineSeg,
+) -> bool {
     para.controls.iter().any(|control| {
         let (height, margin) = match control {
             Control::Table(table) if table.common.treat_as_char => {

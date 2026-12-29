@@ -11,7 +11,7 @@ use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::table::Table;
 use crate::renderer::composer::inline_picture_ascent_ratio;
 use crate::renderer::float_placement::InlineBoxPlacement;
-use crate::renderer::height_measurer::MeasuredTable;
+use crate::renderer::height_measurer::{find_measured_table, MeasuredTable};
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::layout::control_line_seg_index;
 use crate::renderer::style_resolver::ResolvedStyleSet;
@@ -71,10 +71,7 @@ impl SharedRows {
                         && !super::table_has_notes(table) =>
                 {
                     let line = control_line_seg_index(para, index)?;
-                    let grown = measured
-                        .iter()
-                        .find(|entry| entry.para_index == para_idx && entry.control_index == index)?
-                        .total_height
+                    let grown = find_measured_table(measured, para_idx, index)?.total_height
                         - hwpunit_to_px(table.common.height as i32, dpi);
                     let height = hwpunit_to_px(outer_height(table) as i32, dpi) + grown.max(0.0);
                     rows.push((index, line, height));

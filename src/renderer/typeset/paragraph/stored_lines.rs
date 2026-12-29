@@ -536,6 +536,7 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 
 /// 재조판으로 재기준한 좌표를 저장 쪽 경계의 증거로 다시 사용하지 않는다.
 /// 직렬화용으로 보존한 원본 좌표와 해당 저장 줄의 진행량을 같은 축에서 읽는다.
+/// 진행량은 글을 잰 값의 오차를 가늠하는 데 쓰므로 표나 그림이 정한 줄 높이는 넣지 않는다.
 pub(in crate::renderer::typeset) fn stored_tail_end_and_advance_hu(
     para: &Paragraph,
 ) -> Option<(i32, i32)> {
@@ -554,7 +555,12 @@ pub(in crate::renderer::typeset) fn stored_tail_end_and_advance_hu(
         .and_then(|positions| positions.get(index).copied())
         .unwrap_or(line.vertical_pos);
     let advance = line.line_height.saturating_add(line.line_spacing);
-    Some((source_vpos.saturating_add(advance), advance))
+    let text_advance = if crate::renderer::inline_object_explains_row(para, line) {
+        line.line_spacing
+    } else {
+        advance
+    };
+    Some((source_vpos.saturating_add(advance), text_advance))
 }
 
 /// 현재 단에서 실제 소비한 재구성 본문 앞의 원본 프레임을 찾는다.

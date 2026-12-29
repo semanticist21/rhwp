@@ -335,3 +335,84 @@ fn tables_moved_to_the_next_page_are_followed_by_the_text_after_them() {
         assert_eq!(check(&core, &format!("쪽 아래의 표 {rows:?}")), 2);
     }
 }
+
+/// 한컴 2024(13.0.0.4132)가 저장한 문서. 아래 기대값은 그 한컴에서 같은 편집을 하고 저장한 줄에서 왔다.
+fn hancom(name: &str) -> DocumentCore {
+    let path = format!(
+        "{}/samples/inline-tables-hancom/{name}.hwpx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// `text`를 그린 쪽(0부터).
+fn page_of(core: &DocumentCore, text: &str) -> usize {
+    (0..core.page_count())
+        .position(|page| {
+            let layout = core.get_page_text_layout_native(page).unwrap();
+            let layout: Value = serde_json::from_str(&layout).unwrap();
+            (layout["runs"].as_array().unwrap().iter()).any(|run| run["text"] == text)
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_line_taller_than_the_page_takes_its_own_page() {
+    // 줄은 나뉘지 않는다. 옆의 작은 표는 줄 높이의 85% 기준선에 맞춰 용지 아래로 내려간다.
+    for (name, nth) in [("two", 0), ("two", 1), ("three", 1), ("three", 2)] {
+        let mut core = hancom(name);
+        enter(&mut core, nth, 60);
+        let case = format!("{name} {nth}번째 표");
+        assert_eq!(check(&core, &case), 3, "{case}");
+        assert_eq!((page_of(&core, "TOP"), page_of(&core, "AFTER")), (0, 2));
+        let (body, margin) = (9921.0, 141.0);
+        for (index, table) in boxes(&core)[1].iter().enumerate() {
+            let outer = if index == nth { 98846.0 } else { 2846.0 };
+            let top = (body + (98846.0 - outer) * 0.85 + margin) / 75.0;
+            assert!((table[1] - top).abs() < 1.5, "{case}: {table:?} {top}");
+        }
+    }
+}
+
+#[test]
+fn a_control_in_the_text_does_not_keep_it_on_its_saved_page() {
+    // 앞의 표가 자라 밀린 글은 각주나 책갈피가 들어 있어도 자리가 남은 쪽에 놓인다.
+    for name in ["footnote", "bookmark"] {
+        for (times, page) in [(3, 0), (7, 0), (8, 0), (9, 1)] {
+            let mut core = hancom(name);
+            enter(&mut core, 0, times);
+            let case = format!("{name} Enter ×{times}");
+            let pages = check(&core, &case);
+            assert_eq!(page_of(&core, "NOTE"), page, "{case}");
+            assert!(pages <= 2, "{case}: {pages}쪽");
+        }
+    }
+}
+
+#[test]
+fn a_long_run_of_table_paragraphs_keeps_its_pages() {
+    // 저장된 쪽 시작이 이어 붙어도 표가 정한 줄 높이를 글 한 줄로 재지 않는다.
+    let counts = |core: &DocumentCore| -> Vec<usize> {
+        boxes(core).iter().map(|page| page.len() / 3).collect()
+    };
+    let mut core = hancom("fifty");
+    let (para, control) = table_at(&core, 1);
+    core.insert_text_in_cell_native(0, para, control, 0, 0, 2, "abc")
+        .unwrap();
+    check(&core, "abc");
+    assert_eq!(counts(&core), [30, 20]);
+    let mut core = hancom("fifty");
+    enter(&mut core, 1, 8);
+    check(&core, "Enter ×8");
+    assert_eq!(counts(&core), [24, 26]);
+}
+
+#[test]
+fn a_line_that_no_longer_fits_moves_as_a_whole() {
+    let mut core = hancom("page-end");
+    assert_eq!(check(&core, "그대로"), 1);
+    enter(&mut core, 0, 8);
+    assert_eq!(check(&core, "Enter ×8"), 2);
+    let pages = boxes(&core);
+    assert_eq!((pages[0].len(), pages[1].len()), (0, 6), "{pages:?}");
+}
