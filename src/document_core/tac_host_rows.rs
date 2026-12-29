@@ -55,9 +55,9 @@ pub(crate) struct StructureHeight {
 }
 
 impl StructureHeight {
-    /// 줄·칸을 넣고 지운 뒤 표 높이가 처음과 달라졌는가.
-    pub(crate) fn moved(&self) -> bool {
-        self.first != self.last
+    /// 지금 표 높이가 줄·칸을 넣고 지우기 전과 다른가. 되돌린 표는 기록이 남아도 처음 높이로 돌아와 있다.
+    pub(crate) fn moved(&self, height: u32) -> bool {
+        self.first != i64::from(height)
     }
 }
 

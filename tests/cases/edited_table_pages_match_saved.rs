@@ -240,6 +240,15 @@ fn rows_put_into_a_split_table_save_the_height_of_its_new_first_page() {
             "{rows} {saved:?}"
         );
     }
+    // 넣은 줄을 되돌리면 처음 저장본과 같다.
+    let mut core = open("samples/task2097/rowbreak_midpage_declared_fits.hwpx");
+    let at = first_table(&core);
+    let before = core.export_hwp_native().unwrap();
+    let snapshot = core.save_snapshot_native();
+    core.insert_table_row_native(at.0, at.1, at.2, 0, true)
+        .unwrap();
+    core.restore_snapshot_native(snapshot).unwrap();
+    assert!(core.export_hwp_native().unwrap() == before, "되돌림");
     // 덧셈으로 적은 높이로 다시 열면 여섯째 쪽의 줄 하나가 밀려 한 쪽이 늘었다.
     let mut core = open("samples/table-final-blank-page/final-blank-after-table.hwpx");
     let at = first_table(&core);

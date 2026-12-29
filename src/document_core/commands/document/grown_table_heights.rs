@@ -151,7 +151,7 @@ impl DocumentCore {
         let mark = table.common.mark.get();
         let changed = if mark.is_some_and(|mark| self.split_when_loaded.contains(&mark)) {
             let known = mark.and_then(|mark| self.structure_heights.get(&mark));
-            known.is_some_and(|known| known.moved())
+            known.is_some_and(|known| known.moved(table.common.height))
         } else {
             height.is_some()
         };
