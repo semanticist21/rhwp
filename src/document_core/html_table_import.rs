@@ -593,15 +593,24 @@ impl DocumentCore {
 
         let tag = &table_html[..table_html.find('>').map_or(0, |end| end + 1)];
         let css = parse_inline_style(tag).to_lowercase();
+        let percent = |value: &str| {
+            let number = value.trim().strip_suffix('%')?;
+            number.trim().parse::<f64>().ok()
+        };
         // 일반 CSS는 최소 치수다. 원문 기하를 명시한 복사 조각만 셀별 저장 치수를 그대로 읽는다.
-        let requested_width = parse_css_value(&css, "width")
-            .and_then(|value| {
-                value
-                    .strip_suffix('%')
-                    .and_then(|n| n.trim().parse::<f64>().ok())
-            })
-            .map(|percent| available_width as f64 * percent / 100.0)
-            .unwrap_or_else(|| parse_css_dimension_pt(&css, "width") * 100.0);
+        // 한컴 2024는 width 속성을 화소(400 → 30000)나 본문 폭의 비율(50% → 21260)로 읽는다.
+        let requested_width = match parse_css_value(&css, "width") {
+            None if !exact_geometry => html_attribute(tag, "width", false)
+                .and_then(percent)
+                .map(|percent| f64::from(width) * percent / 100.0)
+                .or_else(|| parse_html_attr_f64(tag, "width").map(|px| px * 75.0))
+                .unwrap_or(0.0),
+            value => value
+                .as_deref()
+                .and_then(percent)
+                .map(|percent| available_width as f64 * percent / 100.0)
+                .unwrap_or_else(|| parse_css_dimension_pt(&css, "width") * 100.0),
+        };
         let total: u64 = col_widths.iter().map(|&width| u64::from(width)).sum();
         if total == 0 {
             return Err(crate::error::HwpError::RenderError(
@@ -695,16 +704,11 @@ impl DocumentCore {
             None
         }
         .unwrap_or_else(|| html_padding(&table_style, [510, 510, 141, 141]).0);
-        // 한컴 2024는 cellspacing 속성만 칸 간격으로 읽고(6 → 450) CSS border-spacing은 버린다. 브라우저가
-        // 복사한 표마다 border-spacing이 실리므로, 이를 읽으면 테두리 없는 표에도 바깥 틀이 생긴다.
-        let html_spacing =
-            if parse_css_value(&table_style, "border-collapse").as_deref() == Some("collapse") {
-                0
-            } else {
-                parse_html_attr_f64(table_tag, "cellspacing")
-                    .filter(|px| px.is_finite() && *px >= 0.0)
-                    .map_or(0, |px| (px * 75.0).round().min(f64::from(i16::MAX)) as i16)
-            };
+        // 한컴 2024는 cellspacing 속성만 칸 간격으로 읽고(6 → 450) CSS border-spacing과 border-collapse는
+        // 버린다. 브라우저가 복사한 표마다 border-spacing이 실리므로, 이를 읽으면 테두리 없는 표에도 바깥 틀이 생긴다.
+        let html_spacing = parse_html_attr_f64(table_tag, "cellspacing")
+            .filter(|px| px.is_finite() && *px >= 0.0)
+            .map_or(0, |px| (px * 75.0).round().min(f64::from(i16::MAX)) as i16);
         let cell_spacing = if exact_geometry {
             extract_html_attr(table_tag, "data-rhwp-cell-spacing")
                 .and_then(|value| value.parse::<i16>().ok())
@@ -941,7 +945,13 @@ impl DocumentCore {
         cells.sort_by(|a, b| a.row.cmp(&b.row).then(a.col.cmp(&b.col)));
 
         // --- 5. Table 구조체 조립 ---
-        let total_width: u32 = col_widths.iter().sum();
+        // 한컴 2024는 칸 간격을 준 폭의 바깥에 더한다(폭 400, 간격 10 → 30000 + 750×3).
+        let spacing_width = if exact_geometry {
+            0
+        } else {
+            u32::from(cell_spacing.max(0).unsigned_abs()) * (u32::from(col_count) + 1)
+        };
+        let total_width = (col_widths.iter().sum::<u32>()).saturating_add(spacing_width);
 
         // raw_ctrl_data: CommonObjAttr 전체 (attr 포함, parse_common_obj_attr 정합)
         // [0..4] attr, [4..8] vertical_offset, [8..12] horizontal_offset,

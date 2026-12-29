@@ -730,3 +730,72 @@ fn drawn_wrapper_splits_an_inline_table_taller_than_a_page() {
         assert_rows(&core, 120, 1, &format!("{style} {props}"));
     }
 }
+
+/// 한컴 2024(Windows)가 `h-w400*`·`h-coll10`·`h-w50p`·`h-w900cs10`을 붙여 저장한 폭과 칸 간격. 간격은 준 폭의
+/// 바깥에 칸 수 + 1번 더하고, border-collapse가 있어도 cellspacing을 따른다.
+#[test]
+fn declared_width_and_spacing_give_the_width_hancom_saves() {
+    for (attributes, width, spacing) in [
+        (r#"width="400""#, 30000, 0),
+        (r#"width="400" cellspacing="0""#, 30000, 0),
+        (r#"width="400" cellspacing="2""#, 30450, 150),
+        (r#"width="400" cellspacing="10""#, 32250, 750),
+        (
+            r#"width="400" cellspacing="10" style="border-collapse:collapse""#,
+            32250,
+            750,
+        ),
+        (r#"width="50%" cellspacing="10""#, 23510, 750),
+        (r#"width="900" cellspacing="10""#, 69750, 750),
+    ] {
+        let mut core = blank();
+        let html = TWO.replace(r#"border="1""#, &format!(r#"border="1" {attributes}"#));
+        core.paste_html_native(0, 0, 0, &html).expect("paste");
+        let check = |core: &DocumentCore, when: &str| {
+            let table = body_tables(core)[0];
+            assert_eq!(
+                (table.common.width, table.cell_spacing),
+                (width, spacing),
+                "{attributes} {when}"
+            );
+            let rows: u32 = table.get_row_heights().iter().sum();
+            assert_eq!(
+                table.common.height,
+                rows + u32::try_from(spacing).unwrap() * 3,
+                "{attributes} {when}"
+            );
+        };
+        check(&core, "붙인 뒤");
+        for (format, core) in reopened(&core) {
+            check(&core, format);
+        }
+    }
+}
+
+/// 한컴 2024 `i6-long`·`i6-longcs10`: 여러 쪽에 걸친 표의 높이는 첫 쪽에 놓인 행까지다
+/// (55 × 1150 = 63250, 33 × (1150 + 750) + 750 = 63450).
+#[test]
+fn long_pasted_table_saves_the_height_of_its_first_page() {
+    for spacing in [0u32, 10] {
+        let mut core = blank();
+        let html = long(90).replace(
+            r#"border="1""#,
+            &format!(r#"border="1" width="400" cellspacing="{spacing}""#),
+        );
+        core.paste_html_native(0, 0, 0, &html).expect("paste");
+        let live = pages(&core);
+        assert!(live.len() > 1);
+        let first = live[0].iter().filter(|run| run.0.starts_with('r')).count() as u32;
+        let row = body_tables(&core)[0].cells[0].height;
+        let expected = first * (row + spacing * 75) + spacing * 75;
+        for (format, reopened) in reopened(&core) {
+            let saved = body_tables(&reopened)[0].common.height;
+            // 화소에서 되돌린 값이라 행마다 1 HU까지 어긋날 수 있다.
+            assert!(
+                saved.abs_diff(expected) <= first,
+                "{format} 간격 {spacing}: {saved} {expected}"
+            );
+            assert_eq!(pages(&reopened), live, "{format} 간격 {spacing}");
+        }
+    }
+}

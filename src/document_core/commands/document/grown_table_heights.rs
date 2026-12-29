@@ -185,9 +185,11 @@ impl DocumentCore {
         // 것은 자리차지 표에서만 재었으므로 어울림 표 등은 적힌 높이를 그대로 둔다.
         let split_when_loaded =
             (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
-        if height.is_none() || split_when_loaded || !is_para_topbottom_float(&table.common) {
+        if split_when_loaded || !is_para_topbottom_float(&table.common) {
             return Ok(None);
         }
+        // 붙인 긴 표처럼 칸이 넘치지 않은 표도 이번에 쪽에서 나뉘었으면 첫 쪽 조각의 높이를 적는다
+        // (한컴 2024: 1150 높이 90행 중 첫 쪽 55행 → 63250).
         Ok(self
             .first_page_height(section_idx, para_idx, control_idx)
             .or(height))
