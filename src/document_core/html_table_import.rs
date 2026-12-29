@@ -633,60 +633,6 @@ impl DocumentCore {
         } else {
             false
         };
-        let css_spacing = if parse_css_value(&css, "border-collapse").as_deref() == Some("collapse")
-        {
-            0
-        } else {
-            parse_css_value(&css, "border-spacing")
-                .and_then(|value| {
-                    let parts = value
-                        .split_whitespace()
-                        .map(html_margin_hu)
-                        .collect::<Option<Vec<_>>>()?;
-                    match parts.as_slice() {
-                        [one] => Some(*one),
-                        [x, y] if x == y => Some(*x),
-                        _ => None,
-                    }
-                })
-                .unwrap_or(0)
-        };
-        let cell_spacing = if exact_geometry {
-            extract_html_attr(table_tag, "data-rhwp-cell-spacing")
-                .and_then(|value| value.parse::<i16>().ok())
-        } else {
-            None
-        }
-        .unwrap_or(css_spacing);
-        // 한컴은 cellspacing이 있는 HTML 표를 붙일 때도 표 크기에 간격을 넣어 적는다(간격 450인 2×2 표: 1050 → 2400).
-        let column_gaps = u32::try_from(cell_spacing)
-            .unwrap_or(0)
-            .saturating_mul(u32::from(col_count) + 1);
-        // 한컴 12.30은 선언한 표·셀 폭을 본문 폭으로 줄이지 않고 그대로 넘겨 붙인다(900pt → 90000).
-        let target = if !floating && requested_width.is_finite() && requested_width > 0.0 {
-            // 선언한 표 너비에는 간격이 들어 있다. 칸은 간격을 뺀 나머지를 나눠 갖는다.
-            (requested_width.round().min(f64::from(u32::MAX)) as u64)
-                .saturating_sub(u64::from(column_gaps))
-        } else {
-            total
-        };
-        let target = u32::try_from(target)
-            .ok()
-            .filter(|&width| width <= i32::MAX as u32)
-            .ok_or_else(|| crate::error::HwpError::RenderError("표의 너비가 너무 큽니다".into()))?
-            .max(u32::from(col_count));
-        // 최종 폭으로 셀·저장 바이트·줄 폭을 함께 만들어 저장 후에도 같은 너비를 쓴다.
-        if total != u64::from(target) {
-            let mut consumed = 0;
-            let mut assigned = 0;
-            for width in &mut col_widths {
-                consumed += u64::from(*width);
-                let end = (u128::from(consumed) * u128::from(target - u32::from(col_count))
-                    / u128::from(total)) as u64;
-                *width = (end - assigned) as u32 + 1;
-                assigned = end;
-            }
-        }
 
         let heights: Vec<_> = cell_positions
             .iter()
@@ -722,10 +668,65 @@ impl DocumentCore {
             None
         }
         .unwrap_or_else(|| html_padding(&table_style, [510, 510, 141, 141]).0);
+        let css_spacing =
+            if parse_css_value(&table_style, "border-collapse").as_deref() == Some("collapse") {
+                0
+            } else {
+                parse_css_value(&table_style, "border-spacing")
+                    .and_then(|value| {
+                        let parts = value
+                            .split_whitespace()
+                            .map(html_margin_hu)
+                            .collect::<Option<Vec<_>>>()?;
+                        match parts.as_slice() {
+                            [one] => Some(*one),
+                            [x, y] if x == y => Some(*x),
+                            _ => None,
+                        }
+                    })
+                    .unwrap_or(0)
+            };
+        let cell_spacing = if exact_geometry {
+            extract_html_attr(table_tag, "data-rhwp-cell-spacing")
+                .and_then(|value| value.parse::<i16>().ok())
+        } else {
+            None
+        }
+        .unwrap_or(css_spacing);
 
         // --- 4. BorderFill 생성 및 Cell 구조체 조립 ---
         let mut cells: Vec<Cell> = Vec::new();
         let mut has_header_row = false;
+
+        // 한컴은 cellspacing이 있는 HTML 표를 붙일 때도 표 크기에 간격을 넣어 적는다(간격 450인 2×2 표: 1050 → 2400).
+        let column_gaps = u32::try_from(cell_spacing)
+            .unwrap_or(0)
+            .saturating_mul(u32::from(col_count) + 1);
+        // 한컴 12.30은 선언한 표·셀 폭을 본문 폭으로 줄이지 않고 그대로 넘겨 붙인다(900pt → 90000).
+        let target = if !floating && requested_width.is_finite() && requested_width > 0.0 {
+            // 선언한 표 너비에는 간격이 들어 있다. 칸은 간격을 뺀 나머지를 나눠 갖는다.
+            (requested_width.round().min(f64::from(u32::MAX)) as u64)
+                .saturating_sub(u64::from(column_gaps))
+        } else {
+            total
+        };
+        let target = u32::try_from(target)
+            .ok()
+            .filter(|&width| width <= i32::MAX as u32)
+            .ok_or_else(|| crate::error::HwpError::RenderError("표의 너비가 너무 큽니다".into()))?
+            .max(u32::from(col_count));
+        // 최종 폭으로 셀·저장 바이트·줄 폭을 함께 만들어 저장 후에도 같은 너비를 쓴다.
+        if total != u64::from(target) {
+            let mut consumed = 0;
+            let mut assigned = 0;
+            for width in &mut col_widths {
+                consumed += u64::from(*width);
+                let end = (u128::from(consumed) * u128::from(target - u32::from(col_count))
+                    / u128::from(total)) as u64;
+                *width = (end - assigned) as u32 + 1;
+                assigned = end;
+            }
+        }
 
         for cp in &cell_positions {
             let pc = &parsed_rows[cp.parsed_row][cp.parsed_col];
