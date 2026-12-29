@@ -369,40 +369,100 @@ fn link_orphan_field_ends_with(
     paragraphs: &mut [Paragraph],
     open_fields: &mut Vec<(u32, u32, u32)>,
 ) {
-    for para in paragraphs.iter_mut() {
-        // 이 문단의 종료 마커는 **앞서 열린** 필드를 닫는다.
-        for ofe in para.orphan_field_ends.iter_mut() {
-            let Some((id, ctrl_id, memo_index)) = open_fields.pop() else {
-                continue;
-            };
-            if ofe.begin_id_ref == 0 {
-                ofe.begin_id_ref = id;
-            }
-            // Non-memo multi-paragraph fields need this to write their closing
-            // marker at all; HWPX already carries beginIDRef, so it must be set
-            // even when the id was present.
-            if ofe.begin_ctrl_id == 0 {
-                ofe.begin_ctrl_id = ctrl_id;
-            }
-            if memo_index != 0 && ofe.memo_index == 0 {
-                ofe.memo_index = memo_index;
-            }
+    let close = |end: &mut OrphanFieldEnd, open_fields: &mut Vec<(u32, u32, u32)>| {
+        let Some((id, ctrl_id, memo_index)) = open_fields.pop() else {
+            return;
+        };
+        if end.begin_id_ref == 0 {
+            end.begin_id_ref = id;
         }
+        // Non-memo multi-paragraph fields need this to write their closing
+        // marker at all; HWPX already carries beginIDRef, so it must be set
+        // even when the id was present.
+        if end.begin_ctrl_id == 0 {
+            end.begin_ctrl_id = ctrl_id;
+        }
+        if memo_index != 0 && end.memo_index == 0 {
+            end.memo_index = memo_index;
+        }
+    };
+    for para in paragraphs.iter_mut() {
+        walk_loose_fields(para, open_fields, &close);
+    }
+}
 
-        // 이 문단에서 열리고 여기서 닫히지 않은 필드를 쌓는다.
-        for (i, ctrl) in para.controls.iter().enumerate() {
-            let Control::Field(field) = ctrl else {
-                continue;
+/// 문단 밖에서 짝을 찾는 필드 표지를 저장 순서로 훑는다. 앞에서 연 필드의 끝은 `close`에 넘기고, 이 문단에서 닫지 않은
+/// 필드는 `open_fields`에 쌓는다. 지워서 숨은 원문 조각의 표지도 그 자리에서 본다. 조각을 건너뛰면 필드의 시작이나 끝만
+/// 지운 문단의 끝 표지가 짝을 잃어, 저장할 때 여덟 칸이 빠지고 삭제를 결정해도 필드를 걷지 못한다.
+pub(crate) fn walk_loose_fields(
+    para: &mut Paragraph,
+    open_fields: &mut Vec<(u32, u32, u32)>,
+    close: &impl Fn(&mut OrphanFieldEnd, &mut Vec<(u32, u32, u32)>),
+) {
+    use crate::model::track_change::TrackedItem;
+    // 이 문단에서 열리고 여기서 닫히지 않은 필드.
+    let opened: Vec<(usize, (u32, u32, u32))> = (para.controls.iter().enumerate())
+        .filter_map(|(index, control)| {
+            let Control::Field(field) = control else {
+                return None;
             };
-            let closed_here = para.field_ranges.iter().any(|fr| fr.control_idx == i);
-            if !closed_here && field.field_id != 0 {
-                // 메모의 진짜 여는 글자는 `%%me`이고, 저장할 때는 한컴의
-                // 메모 전용 종료 표식(번호 포함)을 써야 한다.
+            let closed_here = para.field_ranges.iter().any(|fr| fr.control_idx == index);
+            // 메모의 진짜 여는 글자는 `%%me`이고, 저장할 때는 한컴의
+            // 메모 전용 종료 표식(번호 포함)을 써야 한다.
+            (!closed_here && field.field_id != 0).then(|| {
                 let (ctrl_id, memo_index) = field_end_identity(field);
-                open_fields.push((field.field_id, ctrl_id, memo_index));
-            }
+                (index, (field.field_id, ctrl_id, memo_index))
+            })
+        })
+        .collect();
+    let hides = |t: &crate::model::track_change::ParagraphTracking| {
+        (t.items.iter()).any(|at| matches!(at.item, TrackedItem::Hidden(_)))
+    };
+    let Some(mut tracking) = para.tracking.take_if(|t| hides(t)) else {
+        // 이 문단의 종료 마커는 **앞서 열린** 필드를 닫는다.
+        for end in &mut para.orphan_field_ends {
+            close(end, open_fields);
+        }
+        open_fields.extend(opened.into_iter().map(|(_, field)| field));
+        return;
+    };
+    // 저장기는 종류를 모르는 끝 표지를 건너뛰므로, 자리를 재는 동안만 종류를 채운다.
+    let unknown: Vec<bool> = (para.orphan_field_ends.iter_mut())
+        .map(|end| {
+            let unknown = end.begin_ctrl_id == 0;
+            end.begin_ctrl_id = end.begin_ctrl_id.max(1);
+            unknown
+        })
+        .collect();
+    let slots = crate::serializer::body_text::control_stream_slots(para);
+    let places =
+        crate::serializer::body_text::field_stream_ends(para).split_off(para.field_ranges.len());
+    for (end, unknown) in para.orphan_field_ends.iter_mut().zip(unknown) {
+        if unknown {
+            end.begin_ctrl_id = 0;
         }
     }
+    let begins = |index: usize| slots.get(index).copied().flatten().map_or(0, |(at, _)| at);
+    let mut opened = opened.into_iter().peekable();
+    let mut ends = (para.orphan_field_ends.iter_mut().zip(places)).peekable();
+    let limits = (tracking.items.iter_mut())
+        .filter_map(|at| match &mut at.item {
+            TrackedItem::Hidden(fragment) => Some((at.pos, Some(fragment))),
+            _ => None,
+        })
+        .chain([(u32::MAX, None)]);
+    for (limit, fragment) in limits {
+        while let Some((end, _)) = ends.next_if(|(_, at)| at.unwrap_or(0) < limit) {
+            close(end, open_fields);
+        }
+        while let Some((_, field)) = opened.next_if(|&(index, _)| begins(index) < limit) {
+            open_fields.push(field);
+        }
+        if let Some(fragment) = fragment {
+            walk_loose_fields(fragment, open_fields, close);
+        }
+    }
+    para.tracking = Some(tracking);
 }
 
 /// [#6868 잔여] 구역 경계를 넘는 누름틀의 종료 마커를 잇는다.
@@ -725,9 +785,6 @@ fn parse_captured_history(
     use super::tracked_viewtext::Cap;
     use crate::model::track_change::{ParagraphTracking, TrackedAt, TrackedItem};
     let mut tracking = ParagraphTracking::default();
-    // 링크 양쪽 표지만 숨기면 두 조각 사이에 표시 글이 남는다. 숨긴 끝 표지도
-    // 시작과 이어 둬야 다시 저장할 때 여덟 칸이 빠져 뒤 글까지 삭제되지 않는다.
-    let mut hidden_fields = Vec::new();
     for c in super::tracked_viewtext::decode_capture(data)? {
         let item = match c.cap {
             Cap::Begin { kind, change } => TrackedItem::Begin {
@@ -749,10 +806,6 @@ fn parse_captured_history(
                 let records = Record::read_all(&bytes)
                     .map_err(|e| BodyTextError::RecordError(e.to_string()))?;
                 let mut fragment = parse_paragraph(&records)?;
-                link_orphan_field_ends_with(
-                    std::slice::from_mut(&mut fragment),
-                    &mut hidden_fields,
-                );
                 crate::model::track_change::lift_tracking_tags(&mut fragment);
                 TrackedItem::Hidden(Box::new(fragment))
             }

@@ -241,7 +241,8 @@ impl Stored {
             }
         }
         // 닫히지 않은 영역은 이 문단 끝까지 덮고 뒤 문단으로 넘어간다.
-        for (kind, change, start) in open {
+        // 범위가 같으면 안쪽 영역을 먼저 적는다(`nesting_order`).
+        for (kind, change, start) in open.into_iter().rev() {
             self.ranges.push((
                 start,
                 text_len,

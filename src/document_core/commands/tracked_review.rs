@@ -2,6 +2,8 @@
 mod boundaries;
 mod format;
 mod overlap;
+#[cfg(test)]
+mod overlap_cases;
 
 use super::control_codes::child_lists;
 use crate::document_core::queries::document_info::iso_to_filetime;

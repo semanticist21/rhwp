@@ -226,41 +226,23 @@ fn link_orphan_field_ends_in_control(control: &mut Control) {
 /// field control fourcc는 앞 문단의 fieldBegin에서 찾아야 한다. 짝을 찾지 못한 종료 마커는
 /// 그대로 남긴다. 임의의 필드 종류를 만들어 내는 것보다 보존 실패를 명시하는 편이 안전하다.
 fn link_orphan_field_ends(paragraphs: &mut [Paragraph], open_fields: &mut Vec<(u32, u32, u32)>) {
+    let close = |orphan: &mut OrphanFieldEnd, open_fields: &mut Vec<(u32, u32, u32)>| {
+        // HWPX는 beginIDRef로 짝을 식별한다. 0은 손상·부분 입력 호환을 위한
+        // 미지정값이므로 HWP5 parser와 같이 현재 열린 필드에 연결한다.
+        let Some(at) = (open_fields.iter())
+            .rposition(|(id, ..)| orphan.begin_id_ref == 0 || orphan.begin_id_ref == *id)
+        else {
+            return;
+        };
+        let (field_id, ctrl_id, memo_index) = open_fields.remove(at);
+        orphan.begin_id_ref = field_id;
+        orphan.begin_ctrl_id = ctrl_id;
+        if memo_index != 0 {
+            orphan.memo_index = memo_index;
+        }
+    };
     for para in paragraphs.iter_mut() {
-        for orphan in &mut para.orphan_field_ends {
-            let Some((field_id, ctrl_id, memo_index)) = open_fields.last().copied() else {
-                continue;
-            };
-
-            // HWPX는 beginIDRef로 짝을 식별한다. 0은 손상·부분 입력 호환을 위한
-            // 미지정값이므로 HWP5 parser와 같이 현재 열린 필드에 연결한다.
-            if orphan.begin_id_ref != 0 && orphan.begin_id_ref != field_id {
-                continue;
-            }
-
-            open_fields.pop();
-            if orphan.begin_id_ref == 0 {
-                orphan.begin_id_ref = field_id;
-            }
-            orphan.begin_ctrl_id = ctrl_id;
-            if memo_index != 0 {
-                orphan.memo_index = memo_index;
-            }
-        }
-
-        for (control_idx, control) in para.controls.iter().enumerate() {
-            let Control::Field(field) = control else {
-                continue;
-            };
-            let closes_in_this_paragraph = para
-                .field_ranges
-                .iter()
-                .any(|range| range.control_idx == control_idx);
-            if !closes_in_this_paragraph && field.field_id != 0 {
-                let (ctrl_id, number) = crate::parser::body_text::field_end_identity(field);
-                open_fields.push((field.field_id, ctrl_id, number));
-            }
-        }
+        crate::parser::body_text::walk_loose_fields(para, open_fields, &close);
     }
 }
 

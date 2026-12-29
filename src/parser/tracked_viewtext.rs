@@ -1100,8 +1100,7 @@ fn capture_history(
         let kind = (tag >> 24) as u8;
         let change = tag & 0x00ff_ffff;
         let paraend = end == len && units.last() == Some(&13);
-        let _ = seq;
-        let order = crate::model::track_change::nesting_order(start as u32, end as u32, kind);
+        let order = crate::model::track_change::nesting_order(start as u32, end as u32, kind, seq);
         let end_key = if start == end { 2 } else { 0 };
         let end_mark = Cap::End {
             kind,

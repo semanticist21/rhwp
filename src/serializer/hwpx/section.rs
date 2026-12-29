@@ -3379,6 +3379,15 @@ where
         // 찍는다(G-순수증식 16경로).
         for (i, fr) in para.field_ranges.iter().enumerate() {
             if !field_end_emitted[i] && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx {
+                // 글을 모두 지운 필드의 숨은 글처럼 빈 필드 안의 표지는 끝 표지 앞이다.
+                markpens.flush_with_storage(
+                    splitter.ir_pos(expected_utf16_pos),
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
+                    &mut cursor,
+                    storage,
+                )?;
                 let guide_units = emit_field_end_at_with_storage(
                     &mut splitter,
                     para,
