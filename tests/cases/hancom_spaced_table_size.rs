@@ -274,3 +274,61 @@ fn typing_in_a_split_table_updates_its_first_page_height() {
         }
     }
 }
+
+/// 칸 글이 저장한 높이를 넘는 글자처럼 취급 표는 행을 표 높이에 맞춰 줄인다. 행 사이 간격은 줄지 않는다. 간격까지
+/// 줄인 셈으로 재면 쪽을 나눌 때마다 표가 자라고, 그때마다 쪽을 다시 나눠 WASM 스택이 넘쳤다.
+#[test]
+fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
+    const ROWS: usize = 4;
+    let mut made = DocumentCore::new_empty();
+    made.create_blank_document_native().unwrap();
+    made.create_table_ex_native(0, 0, 0, ROWS as u16, 1, true, Some(&[40000]), None)
+        .unwrap();
+    let (para, control, _) = table(&made);
+    for cell in 0..ROWS {
+        made.insert_text_in_cell_native(
+            0,
+            para,
+            control,
+            cell,
+            0,
+            0,
+            &"가나다라마바사아 ".repeat(30),
+        )
+        .unwrap();
+    }
+    let opened = made.export_hwpx_native().unwrap();
+    let narrowed = |gap: i16| {
+        let mut core = DocumentCore::from_bytes(&opened).unwrap();
+        if gap > 0 {
+            spacing(&mut core, para, control, gap);
+        }
+        let cells: Vec<String> = (0..ROWS)
+            .map(|cell| format!(r#"{{"cellIdx":{cell},"widthDelta":-4000,"heightDelta":0}}"#))
+            .collect();
+        core.resize_table_cells_by_cell_path_native(
+            0,
+            para,
+            &[(control, 0, 0)],
+            &format!("[{}]", cells.join(",")),
+        )
+        .unwrap();
+        (size(&core).1, drawn_pieces(&core, para, control))
+    };
+    let (plain, _) = narrowed(0);
+    for gap in [75, 150, 300, 850] {
+        let gaps = gap as u32 * (ROWS as u32 + 1);
+        let (height, drawn) = narrowed(gap);
+        assert!(
+            height.abs_diff(plain + gaps) <= 4,
+            "{gap}: {height} {plain}"
+        );
+        assert_eq!(drawn.len(), 1);
+        // 그린 표도 저장한 높이와 같다. 첫 줄 위와 끝 줄 아래 간격은 칸 밖이다.
+        let rows = (drawn[0].2 - drawn[0].1) * 75.0 + 2.0 * f64::from(gap);
+        assert!(
+            (rows - f64::from(height)).abs() <= 20.0,
+            "{gap}: {rows} {height}"
+        );
+    }
+}
