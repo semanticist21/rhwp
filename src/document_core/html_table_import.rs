@@ -691,23 +691,15 @@ impl DocumentCore {
             None
         }
         .unwrap_or_else(|| html_padding(&table_style, [510, 510, 141, 141]).0);
-        let css_spacing =
+        // 한컴 2024는 cellspacing 속성만 칸 간격으로 읽고(6 → 450) CSS border-spacing은 버린다. 브라우저가
+        // 복사한 표마다 border-spacing이 실리므로, 이를 읽으면 테두리 없는 표에도 바깥 틀이 생긴다.
+        let html_spacing =
             if parse_css_value(&table_style, "border-collapse").as_deref() == Some("collapse") {
                 0
             } else {
-                parse_css_value(&table_style, "border-spacing")
-                    .and_then(|value| {
-                        let parts = value
-                            .split_whitespace()
-                            .map(html_margin_hu)
-                            .collect::<Option<Vec<_>>>()?;
-                        match parts.as_slice() {
-                            [one] => Some(*one),
-                            [x, y] if x == y => Some(*x),
-                            _ => None,
-                        }
-                    })
-                    .unwrap_or(0)
+                parse_html_attr_f64(table_tag, "cellspacing")
+                    .filter(|px| px.is_finite() && *px >= 0.0)
+                    .map_or(0, |px| (px * 75.0).round().min(f64::from(i16::MAX)) as i16)
             };
         let cell_spacing = if exact_geometry {
             extract_html_attr(table_tag, "data-rhwp-cell-spacing")
@@ -715,7 +707,7 @@ impl DocumentCore {
         } else {
             None
         }
-        .unwrap_or(css_spacing);
+        .unwrap_or(html_spacing);
 
         // --- 4. BorderFill 생성 및 Cell 구조체 조립 ---
         let mut cells: Vec<Cell> = Vec::new();
@@ -988,15 +980,7 @@ impl DocumentCore {
             .map(|r| cells.iter().filter(|c| c.row == r).count() as i16)
             .collect();
 
-        // 표 전체 기본 BorderFill: 정상 파일에서 모든 표가 border_fill_id=3 사용
-        // border_fill_id는 1-based (DocInfo.border_fills 인덱스 + 1)
-        let table_border_fill_id = if self.document.doc_info.border_fills.len() >= 3 {
-            3u16
-        } else if !self.document.doc_info.border_fills.is_empty() {
-            1u16
-        } else {
-            0u16
-        };
+        let table_border_fill_id = self.plain_table_border_fill_id();
 
         // raw_table_record_attr: 정상 파일 패턴 기반 (DIFF-5 수정)
         // bit 1: 셀 분리 금지 (항상 설정), bit 2: repeat_header

@@ -3265,7 +3265,7 @@ impl DocumentCore {
 
     /// [#5959] 문서 전역에서 border_fills 참조를 수집한다(보수적 상위집합).
     ///
-    /// 셀·zone(중첩 표 재귀 포함), 글자/문단 스타일 정의, 구역 쪽 테두리까지 훑는다.
+    /// 표·셀·zone(중첩 표 재귀 포함), 글자/문단 스타일 정의, 구역 쪽 테두리까지 훑는다.
     /// 스타일 정의는 전부 포함하는 쪽이 안전하다 — 정의가 우리 항목을 참조할 수
     /// 없다면 스캔이 넓어도 절단이 보수적으로 줄어들 뿐이다.
     fn collect_border_fill_refs(&self, refs: &mut std::collections::HashSet<u16>) {
@@ -3309,6 +3309,7 @@ impl DocumentCore {
             let Control::Table(table) = control else {
                 continue;
             };
+            refs.insert(table.border_fill_id);
             for cell in &table.cells {
                 refs.insert(cell.border_fill_id);
                 for para in &cell.paragraphs {
