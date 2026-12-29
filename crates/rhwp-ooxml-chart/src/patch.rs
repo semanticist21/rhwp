@@ -523,17 +523,8 @@ impl<'a> Planner<'a> {
                     point: edit.point,
                 })?;
             let mut element = point_element(&series.prefix, edit.point, &edit.text);
-            // 한컴 2024는 없던 값 칸을 채울 때 점에 표시 형식을 적는다. 캐시의 형식이 일반이 아니면
-            // 화면 표기가 달라지지 않게 적지 않는다.
-            let general = edit.target == EditTarget::Value
-                && series
-                    .values_shape
-                    .as_ref()
-                    .and_then(|shape| self.xml.get(shape.element_span.start..at))
-                    .and_then(|head| std::str::from_utf8(head).ok())
-                    .is_some_and(|head| head.contains("formatCode>General</"));
-            if general {
-                element = element.replacen("\"><", "\" formatCode=\"General\"><", 1);
+            if edit.target == EditTarget::Value && self.general_format(series, at) {
+                element = with_general_format(&element);
             }
             self.push(
                 at..at,
@@ -552,6 +543,27 @@ impl<'a> Planner<'a> {
             // 빈 요소 `<c:v/>` 만 바꿔 점의 속성은 한컴처럼 그대로 둔다.
             let (p, text) = (&series.prefix, escaped(&edit.text));
             (blank, format!("<{p}v>{text}</{p}v>").into_bytes())
+        } else if let (true, EditTarget::Value, Some(span)) = (
+            edit.text.is_empty() && !point.text.is_empty(),
+            edit.target,
+            point.element_span.clone(),
+        ) {
+            // 한컴 2024는 지운 값 칸의 점을 두고 `<c:v/>`로 비운다. 점 개수와 `c:f`는 그대로다.
+            let open = self
+                .xml
+                .get(span.clone())
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+                .and_then(|raw| raw.find('>').map(|end| &raw[..=end]))
+                .ok_or(PatchError::ValueNotPatchable {
+                    series: edit.series,
+                    point: edit.point,
+                })?;
+            let p = &series.prefix;
+            let mut element = format!("{open}<{p}v/></{p}pt>");
+            if !open.contains("formatCode") && self.general_format(series, span.start) {
+                element = with_general_format(&element);
+            }
+            (span, element.into_bytes())
         } else {
             let span = point.span.clone().ok_or(PatchError::ValueNotPatchable {
                 series: edit.series,
@@ -573,6 +585,17 @@ impl<'a> Planner<'a> {
             },
         );
         Ok(())
+    }
+
+    /// `at` 앞에 적힌 값 캐시의 표시 형식이 일반인가. 한컴 2024는 채우거나 지운 값 칸의 점에 표시 형식을
+    /// 적는데, 캐시의 형식이 일반이 아니면 화면 표기가 달라지지 않게 적지 않는다.
+    fn general_format(&self, series: &ChartSeries, at: usize) -> bool {
+        series
+            .values_shape
+            .as_ref()
+            .and_then(|shape| self.xml.get(shape.element_span.start..at))
+            .and_then(|head| std::str::from_utf8(head).ok())
+            .is_some_and(|head| head.contains("formatCode>General</"))
     }
 
     fn series_name(&mut self, series: usize, text: &str) -> Result<(), PatchError> {
@@ -628,6 +651,17 @@ impl<'a> Planner<'a> {
             return Err(PatchError::BlockNotResizable { series, target });
         }
         let n_old = Self::points(s, target).len();
+        // 다른 계열보다 짧은 계열에서 이 줄 앞은 새 행이 아니라 없던 값 칸이다.
+        let rows = match target {
+            EditTarget::Value if self.general_format(s, at) => self
+                .data
+                .series
+                .iter()
+                .map(|s| s.values.len().max(s.labels.len()))
+                .max(),
+            _ => None,
+        }
+        .unwrap_or(0);
         let mut bytes = Vec::new();
         for (i, text) in texts.iter().enumerate() {
             if !is_safe_text(text) {
@@ -636,7 +670,15 @@ impl<'a> Planner<'a> {
                     point: n_old + i,
                 });
             }
-            bytes.extend_from_slice(point_element(&s.prefix, n_old + i, text).as_bytes());
+            // 비워 둔 값 칸은 점 없이 자리만 센다.
+            if target == EditTarget::Value && text.is_empty() {
+                continue;
+            }
+            let mut element = point_element(&s.prefix, n_old + i, text);
+            if n_old + i < rows {
+                element = with_general_format(&element);
+            }
+            bytes.extend_from_slice(element.as_bytes());
         }
         if texts.is_empty() {
             return Ok(());
@@ -778,8 +820,11 @@ impl<'a> Planner<'a> {
             return Err(PatchError::SeriesNotClonable { series: new_index });
         };
 
-        // 템플릿의 최종 모양 — 같은 목록의 점 증감을 반영한 행 수.
-        let rows = self.final_len(template_index, EditTarget::Value)?;
+        // 같은 목록의 점 증감을 반영한 행 수. 계열마다 길이가 다르면 가장 긴 계열을 따른다.
+        let mut rows = 0;
+        for i in 0..len {
+            rows = rows.max(self.final_len(i, EditTarget::Value)?);
+        }
         if values.len() != rows {
             return Err(PatchError::LengthMismatch {
                 series: new_index,
@@ -1040,6 +1085,10 @@ fn fill_block(
 fn point_element(prefix: &str, idx: usize, text: &str) -> String {
     let text = escaped(text);
     format!("<{prefix}pt idx=\"{idx}\"><{prefix}v>{text}</{prefix}v></{prefix}pt>")
+}
+
+fn with_general_format(element: &str) -> String {
+    element.replacen("><", " formatCode=\"General\"><", 1)
 }
 
 /// [#5652] 편집 목록(값 치환 + 구조 편집)을 적용한 XML 을 만든다.

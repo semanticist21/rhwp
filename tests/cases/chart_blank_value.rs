@@ -1,6 +1,8 @@
-//! 비어 있거나 파일에 없던 차트 값 칸을 채운 결과가 한컴 2024 저장본과 같다.
+//! 비어 있거나 파일에 없던 차트 값 칸을 채우고, 있던 값을 지운 결과가 한컴 2024 저장본과 같다.
 //! `blank`는 첫 칸이 `<c:v/>`이고, `missing`은 거기서 `Chart/chart1.xml`의 점 요소만 뺐다.
-//! `filled`는 한컴에서 그 칸에 7을 쳐 저장한 것이다.
+//! `filled`는 한컴에서 그 칸에 7을 쳐 저장한 것이다. `short`는 둘째 계열만 한 점 짧고(`ptCount` 2, 셀 범위
+//! `$C$2:$C$3`), `short_filled`·`short_cleared`는 그 계열의 셋째 칸에 3을 치거나 둘째 칸을 지워 저장한 것이다.
+//! `full_cleared`는 `full`의 둘째 계열 가운데 칸을 지운 것이다.
 #![cfg(not(target_arch = "wasm32"))]
 use rhwp::document_core::queries::chart_extract::{
     collect_charts, nested_chart_xml, zip_chart_xml,
@@ -11,6 +13,12 @@ use serde_json::{json, Value};
 const BLANK_HWPX: &[u8] = include_bytes!("../fixtures/chart_blank_value/blank.hwpx");
 const BLANK_HWP: &[u8] = include_bytes!("../fixtures/chart_blank_value/blank.hwp");
 const MISSING_HWPX: &[u8] = include_bytes!("../fixtures/chart_blank_value/missing.hwpx");
+const SHORT_HWPX: &[u8] = include_bytes!("../fixtures/chart_blank_value/short.hwpx");
+const SHORT_HWP: &[u8] = include_bytes!("../fixtures/chart_blank_value/short.hwp");
+const SHORT_FILLED: &[u8] = include_bytes!("../fixtures/chart_blank_value/short_filled.hwpx");
+const SHORT_CLEARED: &[u8] = include_bytes!("../fixtures/chart_blank_value/short_cleared.hwpx");
+const FULL_HWPX: &[u8] = include_bytes!("../fixtures/chart_blank_value/full.hwpx");
+const FULL_CLEARED: &[u8] = include_bytes!("../fixtures/chart_blank_value/full_cleared.hwpx");
 const FILLED_HWPX: &[u8] = include_bytes!("../fixtures/chart_blank_value/filled.hwpx");
 
 /// 차트 파트와 그 파트를 못 읽는 프로그램이 쓰는 대체 OLE의 XML.
@@ -93,4 +101,106 @@ fn rows_and_series_are_added_beside_a_blank_value() {
         set(&mut core, json!({ "series": series }));
         assert_eq!(data(&core)["series"], series);
     }
+}
+
+/// 짧은 계열의 없던 칸을 채우면 점과 `ptCount`만 늘고 셀 범위는 그대로다. 지운 칸은 빈 점으로 남는다.
+#[test]
+fn a_short_series_and_a_cleared_value_are_written_as_hancom_writes_them() {
+    for (name, bytes, values, hancom) in [
+        ("채움 hwpx", SHORT_HWPX, ["2.4", "4.4", "3"], SHORT_FILLED),
+        ("채움 hwp", SHORT_HWP, ["2.4", "4.4", "3"], SHORT_FILLED),
+        ("비움 hwpx", SHORT_HWPX, ["2.4", "", ""], SHORT_CLEARED),
+        ("비움 hwp", SHORT_HWP, ["2.4", "", ""], SHORT_CLEARED),
+        ("가운데", FULL_HWPX, ["2.4", "", "1.8"], FULL_CLEARED),
+    ] {
+        let want = copies(&DocumentCore::from_bytes(hancom).unwrap());
+        let mut core = DocumentCore::from_bytes(bytes).unwrap();
+        let mut series = data(&core)["series"].clone();
+        series[1]["values"] = json!(values);
+        set(&mut core, json!({ "series": series }));
+        let check = |core: &DocumentCore, step: &str| {
+            let (zip, own) = copies(core);
+            assert_eq!(own, want.1, "{name} {step}");
+            assert!(zip.is_none_or(|zip| zip == want.1), "{name} {step}");
+        };
+        check(&core, "편집");
+        for saved in [core.export_hwpx_native(), core.export_hwp_native()] {
+            check(&DocumentCore::from_bytes(&saved.unwrap()).unwrap(), "저장");
+        }
+    }
+}
+
+/// 짧은 계열이 있어도 행과 계열을 더하고 지우며, 그 계열의 없던 칸은 빈 채로 둔다.
+#[test]
+fn rows_and_series_change_beside_a_short_series() {
+    let mut core = DocumentCore::from_bytes(SHORT_HWPX).unwrap();
+    let before = data(&core);
+    let grid = |rows: [[&str; 4]; 3]| {
+        let names = ["계열 1", "계열 2", "계열 3"];
+        let series = names.iter().zip(rows);
+        series
+            .map(|(name, values)| json!({ "name": name, "values": values }))
+            .collect::<Vec<_>>()
+    };
+    let names: Vec<_> = (0..3)
+        .map(|i| before["series"][i]["name"].clone())
+        .collect();
+    assert_eq!(names, ["계열 1", "계열 2", "계열 3"]);
+    // 첫 행 앞에 행을 넣으면 둘째 계열의 없던 칸은 넷째 행이 된다.
+    let mut series = grid([
+        ["0", "4.3", "2.5", "3.5"],
+        ["0", "2.4", "4.4", ""],
+        ["0", "2", "2", "3"],
+    ]);
+    series.push(json!({ "name": "계열 4", "values": ["1", "2", "", "4"] }));
+    let labels = json!(["", "항목 1", "항목 2", "항목 3"]);
+    set(
+        &mut core,
+        json!({ "structure": true, "labels": labels, "series": series }),
+    );
+    let after = data(&core);
+    assert_eq!(after["labels"], labels);
+    assert_eq!(after["series"][0], series[0]);
+    assert_eq!(after["series"][1]["values"], json!(["0", "2.4", "4.4"]));
+    assert_eq!(after["series"][2], series[2]);
+    assert_eq!(after["series"][3], series[3]);
+    // 넷째 행에 값을 넣은 뒤 셋째 행을 지운다.
+    let labels = json!(["", "항목 1", "항목 3"]);
+    let values = [
+        ["0", "4.3", "3.5"],
+        ["0", "2.4", "7"],
+        ["0", "2", "3"],
+        ["1", "2", "4"],
+    ];
+    for (one, values) in series.iter_mut().zip(values) {
+        one["values"] = json!(values);
+    }
+    set(
+        &mut core,
+        json!({ "structure": true, "labels": labels, "series": series }),
+    );
+    assert_eq!(data(&core)["series"], json!(series));
+}
+
+/// 값을 모두 지운 계열은 한컴에서 차트를 깨뜨려 쓰지 않고, 분산형 값은 비우지 않는다.
+#[test]
+fn a_series_keeps_at_least_one_value() {
+    let mut core = DocumentCore::from_bytes(FULL_HWPX).unwrap();
+    let kept = copies(&core);
+    let mut series = data(&core)["series"].clone();
+    series[1]["values"] = json!(["", "", ""]);
+    let edits = json!({ "series": series }).to_string();
+    let out = core.set_chart_data_by_index_native(0, &edits).unwrap();
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["invalid"][0]["reason"], "emptySeries", "{out}");
+    assert_eq!(copies(&core), kept);
+
+    let scatter = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("samples/chart/분산형/표식만있는분산형.hwpx");
+    let mut core = DocumentCore::from_bytes(&std::fs::read(scatter).unwrap()).unwrap();
+    let mut series = data(&core)["series"].clone();
+    series[0]["values"][0] = json!("");
+    let edits = json!({ "series": series }).to_string();
+    let out = core.set_chart_data_by_index_native(0, &edits).unwrap();
+    assert!(out.contains("notANumber"), "{out}");
 }
