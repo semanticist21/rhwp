@@ -225,11 +225,12 @@ fn enlarging_a_picture_in_an_inline_table_cell_grows_only_its_row() {
 /// 그림이 든 글자처럼 취급 표 아래에, 저장할 때부터 표 높이가 내용보다 낮아 행이 눌린 표가 있는 문서.
 /// 두 표의 (문단, 컨트롤)을 차례로 돌려준다.
 fn pressed_table_below() -> (DocumentCore, [(usize, usize); 2]) {
-    // 세로로 합친 칸의 글은 두 행보다 길다. 행을 눌러도 그 칸의 글은 되살리므로 표 높이보다 크게 남는다.
-    let (mut doc, para, control) = inline_table(&[3000; 4], 2);
+    // 세로로 합친 칸은 글 네 줄로 차 있고 나머지 두 행의 빈 자리는 모자란 높이보다 작다. 행을 눌러도 표 높이보다
+    // 크게 남는다.
+    let (mut doc, para, control) = inline_table(&[3000, 3000, 2000, 2000], 2);
     doc.merge_table_cells_native(0, para, control, 0, 0, 1, 0)
         .expect("칸 합치기");
-    for _ in 0..5 {
+    for _ in 0..3 {
         doc.split_paragraph_in_cell_native(0, para, control, 0, 0, 0, None)
             .expect("칸 문단 나누기");
     }
@@ -262,6 +263,62 @@ fn pressed_table_below() -> (DocumentCore, [(usize, usize); 2]) {
     let (sz, drawn) = (declared(&doc)[1], drawn(&doc)[1].2);
     assert!(drawn > sz + 10, "눌리고도 표 높이를 넘는 표: {drawn} {sz}");
     (doc, [above, below])
+}
+
+/// 저장된 표 높이보다 내용이 큰 표도 고친 칸의 내용에 맞춰 한컴과 같은 높이가 된다. 쪽수도 같다.
+/// 한컴 2024에서 같은 칸에 같은 입력을 하고 저장해 얻은 표 높이(HWPUNIT)다(2026-12-29).
+#[test]
+fn typing_in_a_stored_inline_table_gives_the_height_hancom_saves() {
+    // (파일, 구역, 문단, [(행, 열, 엔터 칠 문단 처음인가, 한컴 표 높이, 쪽수)])
+    let samples = [
+        (
+            "samples/hwpx/k-water-rfp.hwpx",
+            (1, 176),
+            vec![
+                (0, 0, false, 27695, 27),
+                (2, 2, false, 27961, 28),
+                (8, 2, false, 28344, 28),
+                (19, 4, false, 28076, 28),
+            ],
+        ),
+        (
+            "samples/issue5916/05434_vehicle_log_form.hwp",
+            (0, 4),
+            vec![
+                (0, 0, true, 49120, 2),
+                (0, 0, false, 48960, 2),
+                (0, 11, false, 49396, 2),
+                (8, 10, false, 49744, 2),
+            ],
+        ),
+    ];
+    for (file, (section, para), edits) in samples {
+        let bytes = std::fs::read(file).expect("샘플");
+        for (row, col, at_start, height, pages) in edits {
+            let mut doc = open(&bytes);
+            let table = |doc: &DocumentCore| {
+                let Control::Table(table) =
+                    &doc.document().sections[section].paragraphs[para].controls[0]
+                else {
+                    panic!("표");
+                };
+                table.clone()
+            };
+            let before = table(&doc);
+            let cell = (before.cells.iter())
+                .position(|cell| (cell.row, cell.col) == (row, col))
+                .expect("칸");
+            let end = before.cells[cell].paragraphs[0].text.chars().count();
+            let offset = if at_start { 0 } else { end };
+            doc.split_paragraph_in_cell_native(section, para, 0, cell, 0, offset, None)
+                .expect("칸 엔터");
+            assert_eq!(
+                (table(&doc).common.height, doc.page_count()),
+                (height, pages),
+                "{file} {row}행 {col}열"
+            );
+        }
+    }
 }
 
 /// 위 표가 자라면 아래 표는 줄만 밀린다. 고치지 않은 표의 눌린 행을 내용 높이로 되돌리면 표가 저절로 커진다.
