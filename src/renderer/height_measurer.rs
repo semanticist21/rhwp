@@ -2429,6 +2429,22 @@ pub struct MeasuredSection {
 }
 crate::storage::clone_fields!(MeasuredSection, {fallback_paragraphs, tables, gained_tables});
 
+/// 잰 표에서 (문단, 컨트롤) 자리의 표. 잰 순서가 곧 자리 순서라 바로 찾고, 문단을 옮겨 순서가 어긋난
+/// 목록만 처음부터 훑는다. 표만 든 문단이 수백 개면 문단마다 훑는 값이 글자 입력에 그대로 드러난다.
+pub(crate) fn find_measured_table(
+    tables: &[MeasuredTable],
+    para_index: usize,
+    control_index: usize,
+) -> Option<&MeasuredTable> {
+    let place = (para_index, control_index);
+    match tables.binary_search_by_key(&place, |t| (t.para_index, t.control_index)) {
+        Ok(found) => tables.get(found),
+        Err(_) => tables
+            .iter()
+            .find(|t| (t.para_index, t.control_index) == place),
+    }
+}
+
 /// 높이 측정 엔진
 pub struct HeightMeasurer {
     dpi: f64,
@@ -8394,9 +8410,7 @@ impl MeasuredSection {
         para_index: usize,
         control_index: usize,
     ) -> Option<&MeasuredTable> {
-        self.tables
-            .iter()
-            .find(|t| t.para_index == para_index && t.control_index == control_index)
+        find_measured_table(&self.tables, para_index, control_index)
     }
 
     /// 문단 인덱스로 측정된 문단 정보 전체를 조회한다.

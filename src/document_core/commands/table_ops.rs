@@ -385,6 +385,10 @@ impl DocumentCore {
                                 / previous) as i32;
                         line.line_height = height;
                         line.text_height = height;
+                        let top = |para: &crate::model::paragraph::Paragraph| {
+                            Some(para.line_segs.first()?.vertical_pos)
+                        };
+                        let tops: Vec<_> = paragraphs.iter().map(top).collect();
                         recalculate_section_vpos_with_start(
                             paragraphs,
                             parent_para_idx,
@@ -394,6 +398,11 @@ impl DocumentCore {
                             self.dpi,
                             doc_hwp3_layout,
                         );
+                        // 칸에 글을 넣어 표가 자란 때처럼 옮긴 문단을 표시한다. 옛 쪽 시작이 남으면 쪽이 늘어난다.
+                        for (para, old) in paragraphs.iter_mut().zip(tops).skip(parent_para_idx + 1)
+                        {
+                            para.stored_flow_shifted |= top(para) != old;
+                        }
                     }
                 }
             }
