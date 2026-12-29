@@ -1297,7 +1297,11 @@ impl DocumentCore {
             StructureEdit::DeleteRow(_) | StructureEdit::DeleteColumn(_)
         ) && edit.affects_object_numbers(self.get_table_mut(si, pi, ti)?);
         let renumber_notes = edit.affects_note_numbers(self.get_table_mut(si, pi, ti)?);
+        let rows = self.get_table_mut(si, pi, ti)?.row_count;
         let counts = self.mutate_table_structure_unmarked(si, pi, ti, edit)?;
+        // 칸을 지워 셀이 없어진 행도 지워졌으면 줄을 지운 것과 같다.
+        let shifts_rows =
+            shifts_rows || (matches!(edit, StructureEdit::DeleteColumn(_)) && counts.0 < rows);
         if shifts_rows {
             self.mark_table_text_reflowed_after_edit(si, pi, ti)?;
         }

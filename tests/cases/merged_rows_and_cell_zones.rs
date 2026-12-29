@@ -325,6 +325,29 @@ fn inserted_and_deleted_lines_move_zones_like_hancom() {
     assert_eq!(spans(&core), spans(&hancom("c4-one-del").0));
 }
 
+/// 칸을 지워 셀이 시작하지 않게 된 행은 한컴처럼 바로 없어지고, 표 높이는 그대로며, 되돌리면 돌아온다.
+#[test]
+fn deleting_a_column_removes_rows_left_without_cells_like_hancom() {
+    for (before, column, after) in [("c5-0", 0, "c5-del-c0"), ("c6-0", 2, "c6-del-c2")] {
+        let (mut core, para, path) = hancom(before);
+        let original = grid(&core);
+        let height = |core: &DocumentCore| {
+            let mut found = Vec::new();
+            tables(&core.document().sections[0].paragraphs, &mut found);
+            found[0].common.height
+        };
+        let undo = core.save_snapshot_native();
+        core.edit_table_lines_by_path(0, para, &path, false, true, column, false)
+            .unwrap();
+        let hancom = hancom(after).0;
+        assert_eq!(grid(&core), grid(&hancom), "{after}");
+        assert_eq!(height(&core), height(&hancom), "{after}");
+        assert_saves(&core, after);
+        core.restore_snapshot_native(undo).unwrap();
+        assert_eq!(grid(&core), original, "{before}: 되돌리기");
+    }
+}
+
 /// 세로로만 합쳐도 마지막 셀이 사라진 행을 지운다. 셀이 없는 열은 그대로 둔다.
 #[test]
 fn only_rows_that_lost_every_cell_are_removed() {

@@ -2734,7 +2734,7 @@ impl Table {
         // CommonObjAttr 크기 갱신
         self.update_ctrl_dimensions();
         if original_height > 0 {
-            // 열 삭제는 행 수를 바꾸지 않으므로 표 외곽 높이는 기존 값을 유지한다.
+            // 열 삭제는 표 외곽 높이를 바꾸지 않는다.
             self.common.height = original_height;
             if self.raw_ctrl_data.len() >= common_obj_offsets::HEIGHT.end {
                 self.raw_ctrl_data[common_obj_offsets::HEIGHT]
@@ -2748,6 +2748,8 @@ impl Table {
             let moved = |line: u16| line - u16::from(line > col_idx);
             [top, moved(left), bottom, moved(right)]
         }));
+        // 지운 칸의 셀만 시작하던 행은 한컴도 바로 지운다(한글 2024). 표 높이와 남은 셀의 높이는 그대로다.
+        self.remove_rows_without_cells(0..self.row_count);
 
         Ok(())
     }

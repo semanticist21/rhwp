@@ -2248,8 +2248,8 @@ fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes
     }
 }
 
-/// 세로 병합 셀 옆 칸을 지우면 한컴처럼 줄 격자선은 남고(2×1) 병합 셀 하나만 남는다. 그 셀은 네
-/// 변의 원본 그림을 그대로 소유하고, 지운 칸의 글만 빠진다. 되돌리기와 HWP·HWPX 다시 열기도 같다(저장본은 1×1).
+/// 세로 병합 셀 옆 칸을 지우면 셀이 시작하지 않게 된 행도 한컴처럼 함께 없어져(1×1) 병합 셀 하나만 남는다. 그 셀은
+/// 네 변의 원본 그림을 그대로 소유하고, 지운 칸의 글만 빠진다. 되돌리기와 HWP·HWPX 다시 열기도 같다.
 #[test]
 fn rowspan_retained_column_delete_keeps_the_merged_cell_owned() {
     let mut c = load_merged_retained("rowspan-retained");
@@ -2276,14 +2276,13 @@ fn rowspan_retained_column_delete_keeps_the_merged_cell_owned() {
             .collect::<Vec<_>>()
     };
     let t = root(&c).1;
-    assert_eq!((t.row_count, t.col_count), (2, 1));
-    assert_eq!(spans(t), vec![(0, 0, 2, 1)]);
+    assert_eq!((t.row_count, t.col_count), (1, 1));
+    assert_eq!(spans(t), vec![(0, 0, 1, 1)]);
     assert_eq!(text(&c.document().sections[0].paragraphs), want_text);
     assert_merged_owned_sides(&c);
     assert_merged_text_in_cells(&c);
     for n in reopened(&c) {
         let t = root(&n).1;
-        // 한글 2024는 셀이 없는 줄이 든 HWP를 열 때마다 다르게 읽으므로 저장본에는 그 줄이 없다.
         assert_eq!((t.row_count, t.col_count), (1, 1), "reopened");
         assert_eq!(spans(t), vec![(0, 0, 1, 1)], "reopened");
         assert_eq!(text(&n.document().sections[0].paragraphs), want_text);
