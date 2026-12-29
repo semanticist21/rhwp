@@ -3238,8 +3238,11 @@ impl HeightCursor {
         let only_gap_overflows = (paragraphs.get(item_para))
             .and_then(|para| para.line_segs.first().zip(para.line_segs.last()))
             .is_some_and(|(first, last)| {
-                let height = last.vertical_pos + last.line_height - first.vertical_pos;
-                let height = hwpunit_to_px(height, self.dpi);
+                let lines = last.vertical_pos + last.line_height - first.vertical_pos;
+                let before = (styles.para_styles)
+                    .get(usize::from(paragraphs[item_para].para_shape_id))
+                    .map_or(0.0, |style| style.spacing_before);
+                let height = before + hwpunit_to_px(lines, self.dpi);
                 result + height > body_bottom && y_offset + height <= body_bottom
             });
         let trimmed = if spent || only_gap_overflows {
