@@ -269,26 +269,27 @@ fn pressed_table_below() -> (DocumentCore, [(usize, usize); 2]) {
 /// 한컴 2024에서 같은 칸에 같은 입력을 하고 저장해 얻은 표 높이(HWPUNIT)다(2026-12-29).
 #[test]
 fn typing_in_a_stored_inline_table_gives_the_height_hancom_saves() {
-    // (파일, 구역, 문단, [(행, 열, 엔터 칠 문단 처음인가, 한컴 표 높이, 쪽수)])
+    // (파일, 구역, 문단, [(행, 열, 문단 처음에서 칠 엔터(끝이면 0, 한 번), 한컴 표 높이, 쪽수)])
     let samples = [
         (
             "samples/hwpx/k-water-rfp.hwpx",
             (1, 176),
             vec![
-                (0, 0, false, 27695, 27),
-                (2, 2, false, 27961, 28),
-                (8, 2, false, 28344, 28),
-                (19, 4, false, 28076, 28),
+                (0, 0, 0, 27695, 27),
+                (2, 2, 0, 27961, 28),
+                (8, 2, 0, 28344, 28),
+                (19, 4, 0, 28076, 28),
             ],
         ),
         (
             "samples/issue5916/05434_vehicle_log_form.hwp",
             (0, 4),
             vec![
-                (0, 0, true, 49120, 2),
-                (0, 0, false, 48960, 2),
-                (0, 11, false, 49396, 2),
-                (8, 10, false, 49744, 2),
+                (0, 0, 1, 49120, 2),
+                (0, 0, 2, 50880, 2),
+                (0, 0, 0, 48960, 2),
+                (0, 11, 0, 49396, 2),
+                (8, 10, 0, 49744, 2),
             ],
         ),
     ];
@@ -309,13 +310,15 @@ fn typing_in_a_stored_inline_table_gives_the_height_hancom_saves() {
                 .position(|cell| (cell.row, cell.col) == (row, col))
                 .expect("칸");
             let end = before.cells[cell].paragraphs[0].text.chars().count();
-            let offset = if at_start { 0 } else { end };
-            doc.split_paragraph_in_cell_native(section, para, 0, cell, 0, offset, None)
-                .expect("칸 엔터");
+            let offset = if at_start > 0 { 0 } else { end };
+            for _ in 0..at_start.max(1) {
+                doc.split_paragraph_in_cell_native(section, para, 0, cell, 0, offset, None)
+                    .expect("칸 엔터");
+            }
             assert_eq!(
                 (table(&doc).common.height, doc.page_count()),
                 (height, pages),
-                "{file} {row}행 {col}열"
+                "{file} {row}행 {col}열 {at_start}"
             );
         }
     }
