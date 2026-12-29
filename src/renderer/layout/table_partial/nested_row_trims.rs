@@ -1,6 +1,6 @@
 //! 조각이 닫은 뒤 다음 조각으로 넘기는 중첩 표 끝 행의 줄인 몫과 병합 칸 컷.
 
-use super::{block_cut_index, cell_cut_window, rowspan_block_range, start_cut_covers_cell};
+use super::{cell_cut_window, rowspan_block_range, start_cut_covers_cell};
 use crate::model::{control::Control, paragraph::Paragraph, table::Table};
 use crate::renderer::{
     float_placement::nested_table_is_overlay,
@@ -242,20 +242,12 @@ impl LayoutEngine {
                 )
                 .and_then(|split| split.recursive_cut);
             let (start_cut, end_cut): (&[usize], &[usize]) = match &child_cut {
-                // 블록 컷은 병합 칸의 유닛도 자기 자리에 적는다. 다음 조각이 행 경계에서 시작하면
-                // 그 컷을 받지 못하므로 이어지는 병합 칸의 몫만 넘긴다.
-                Some(cut) if cut.is_block_split || cut.start_cut_is_block => {
-                    let spans = Self::block_cut_spans(child, cut);
-                    if !spans.is_empty() {
-                        cuts.push(NestedRowTrim {
-                            cell_index: window.cell_index,
-                            para_index: window.para_index,
-                            child_row: row_hi - 1,
-                            trim: 0.0,
-                            spans,
-                        });
-                    }
-                    continue;
+                // 블록 컷은 병합 칸의 유닛도 자기 자리에 적는다. 빈 컷은 표시가 블록이어도 적은 것이 없다.
+                Some(cut)
+                    if (cut.is_block_split && !cut.end_cut.is_empty())
+                        || (cut.start_cut_is_block && !cut.start_cut.is_empty()) =>
+                {
+                    continue
                 }
                 Some(cut) => (&cut.start_cut, &cut.end_cut),
                 None => (&[], &[]),
@@ -265,8 +257,7 @@ impl LayoutEngine {
                 .find(|before| {
                     before.cell_index == window.cell_index
                         && before.para_index == window.para_index
-                        // 블록 컷은 블록의 끝 행을 적으므로 다음 조각이 그 앞 행에서 이어질 수 있다.
-                        && before.child_row + 1 >= row_lo
+                        && (before.child_row == row_lo || before.child_row + 1 == row_lo)
                         && !before.spans.is_empty()
                 })
                 .map(|before| {
@@ -341,32 +332,6 @@ impl LayoutEngine {
             }
         }
         cuts
-    }
-
-    /// 끝 블록 컷이 블록 안 병합 칸에 준 유닛 창.
-    fn block_cut_spans(child: &Table, cut: &NestedTableCut) -> Vec<StraddleCellCarry> {
-        if !cut.is_block_split || cut.end_row == 0 {
-            return Vec::new();
-        }
-        let (first, last) = rowspan_block_range(child, cut.end_row - 1);
-        child
-            .cells
-            .iter()
-            .enumerate()
-            .filter(|(_, cell)| cell.row_span > 1)
-            .filter_map(|(cell_index, cell)| {
-                let slot = block_cut_index(child, first, last, cell)?;
-                Some(StraddleCellCarry {
-                    cell_index,
-                    physical_height: 0.0,
-                    owns_blank_band: false,
-                    accepted_physical_height: None,
-                    accepted_before_fragment: None,
-                    next_unit: None,
-                    fragment_cut: Some((0, *cut.end_cut.get(slot)?)),
-                })
-            })
-            .collect()
     }
 
     /// 이번 조각이 정한 중첩 표 병합 칸의 유닛 창.
