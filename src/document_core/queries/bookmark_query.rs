@@ -7,6 +7,7 @@
 //! `*At` API는 [`BookmarkPlace`] 주소로 그 문단을 가리킨다.
 
 use super::field_slots::{field_anchor, wrap_field_slots, FieldPoint};
+use crate::document_core::commands::ControlCodeStep;
 use crate::document_core::helpers::logical_paragraph_length;
 use crate::document_core::{header_footer_apply_from_u8, master_page_slot, DocumentCore};
 use crate::error::HwpError;
@@ -419,31 +420,40 @@ impl DocumentCore {
         found.collect::<Vec<_>>().into()
     }
 
-    /// 본문·표 칸·글상자의 차례 필드를 문서 차례로 준다. `para`는 본문 문단이고, 칸이나 글상자 안이면 `cellPath`
-    /// (`[컨트롤, 셀, 셀 문단]` 목록)가 시작 문단까지 간다. `endPara`는 시작 문단과 같은 문단 목록의 번호다.
+    /// 본문·표 칸·글상자의 차례 필드를 문서 차례로 준다. `para`는 본문 문단이고, 칸이나 글상자 안이면 `path`
+    /// (조판 부호 자리와 같은 꼴)가 시작 문단까지 간다. `endPara`는 시작 문단과 같은 문단 목록의 번호다.
     /// 시작·끝 문단에는 차례 밖의 글도 있을 수 있어 논리 자리(`start`·`end`)까지 있어야 차례만 다시 만든다.
     pub fn table_of_contents_fields_native(&self) -> serde_json::Value {
         fn walk(
             paragraphs: &[Paragraph],
             section: usize,
             host: Option<usize>,
-            path: &mut Vec<(usize, usize, usize)>,
+            path: &mut Vec<ControlCodeStep>,
             out: &mut Vec<serde_json::Value>,
         ) {
             for (para, p) in paragraphs.iter().enumerate() {
                 if let Some(step) = path.last_mut() {
-                    step.2 = para;
+                    step.cell_para_index = para;
                 }
                 for (control, c) in p.controls.iter().enumerate() {
                     let field = match c {
                         Control::Field(field) => field,
                         _ => {
                             for (cell, kind, list) in child_lists(c) {
-                                if matches!(kind, "table" | "textBox") {
-                                    path.push((control, cell, 0));
-                                    walk(list, section, host.or(Some(para)), path, out);
-                                    path.pop();
-                                }
+                                let area = match kind {
+                                    "table" => "cell",
+                                    "textBox" => kind,
+                                    _ => continue,
+                                };
+                                path.push(ControlCodeStep {
+                                    control_index: control,
+                                    cell_index: cell,
+                                    cell_para_index: 0,
+                                    area,
+                                    apply_to: None,
+                                });
+                                walk(list, section, host.or(Some(para)), path, out);
+                                path.pop();
                             }
                             continue;
                         }
@@ -458,7 +468,7 @@ impl DocumentCore {
                     out.push(serde_json::json!({
                         "section": section,
                         "para": host.unwrap_or(para),
-                        "cellPath": path,
+                        "path": path,
                         "start": anchor.start.logical,
                         "control": control,
                         "endPara": end.paragraph,

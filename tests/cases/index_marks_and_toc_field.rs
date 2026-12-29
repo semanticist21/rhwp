@@ -131,7 +131,7 @@ fn table_of_contents_field_wraps_paragraphs_and_survives_saving() {
     let fields = |core: &DocumentCore| core.table_of_contents_fields_native();
     let want = serde_json::json!([
         {
-            "section": 0, "para": 1, "cellPath": [], "start": 0, "control": 0,
+            "section": 0, "para": 1, "path": [], "start": 0, "control": 0,
             "endPara": 3, "end": 4, "command": command
         }
     ]);
@@ -348,13 +348,20 @@ fn contents_lists_in_cells_and_text_boxes_are_listed_unwrapped_and_wrapped() {
         assert_eq!(fields.as_array().unwrap().len(), 1, "{name}: {fields}");
         let field = &fields[0];
         let number = |value: &serde_json::Value| value.as_u64().unwrap() as usize;
-        let steps = field["cellPath"].as_array().unwrap();
+        let steps = field["path"].as_array().unwrap();
+        let step = |key: &str| number(&steps[0][key]);
         assert_eq!(steps.len(), 1, "{name}");
         // 첫 줄은 CELL 또는 BOX이고 차례는 그 아래 줄부터 목록 끝까지다.
-        assert_eq!(number(&steps[0][2]), 1, "{name}");
+        assert_eq!(step("cellParaIndex"), 1, "{name}");
+        let area = if name.starts_with("cell") {
+            "cell"
+        } else {
+            "textBox"
+        };
+        assert_eq!(steps[0]["area"], area, "{name}");
         assert_eq!(field["start"], 0, "{name}");
         let place = BookmarkPlace {
-            cell_path: vec![(number(&steps[0][0]), number(&steps[0][1]), 1)],
+            cell_path: vec![(step("controlIndex"), step("cellIndex"), 1)],
             ..body(number(&field["para"]))
         };
         let last = number(&field["endPara"]);
