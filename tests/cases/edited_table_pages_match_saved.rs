@@ -177,6 +177,9 @@ fn a_picture_taller_than_the_page_does_not_stop_a_merged_cell() {
         everywhere(&core, |core| drawn_and_written(core, at)),
         [loaded; 3]
     );
+    // 한컴은 47쪽이다. 병합 칸이 옆 행이 끝날 때까지 그림을 미루고 옛 쪽 맨 앞이 저장본에 남아 59·67·67쪽이었다.
+    let pages = everywhere(&core, DocumentCore::page_count);
+    assert!(pages.iter().all(|&count| count <= 50), "{pages:?}");
 }
 
 #[test]

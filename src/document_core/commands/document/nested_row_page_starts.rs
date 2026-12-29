@@ -14,11 +14,12 @@ use crate::model::table::{Table, TablePageBreak};
 /// 경로 마지막 항목의 칸 문단 번호는 쓰지 않는다. 이미 원점(0)에 있는 줄이면 되감김을 풀어 앞 줄에 잇는다.
 pub(crate) type NestedRowPageStart = (usize, usize, Vec<(usize, usize, usize)>, usize, usize);
 
-/// 문단 안에서 쪽 원점으로 되감긴 줄.
-fn rewound_lines(paragraphs: &[Paragraph]) -> Vec<(usize, usize)> {
+/// 쪽 원점으로 되감긴 줄. 문단 첫 줄은 `with_openings`일 때만 센다.
+fn rewound_lines(paragraphs: &[Paragraph], with_openings: bool) -> Vec<(usize, usize)> {
     (paragraphs.iter().enumerate())
         .flat_map(|(cell_para_idx, paragraph)| {
-            (1..paragraph.line_segs.len())
+            let first = usize::from(cell_para_idx == 0 || !with_openings);
+            (first..paragraph.line_segs.len())
                 .filter(|&line| paragraph.line_segs[line].vertical_pos == 0)
                 .map(move |line| (cell_para_idx, line))
         })
@@ -92,10 +93,17 @@ impl DocumentCore {
                     && continuous_lines(&cell.paragraphs[first..])
             }) {
                 self.collect_cell_page_starts(host, path, &cell.paragraphs, first, starts);
-            } else if edited && path.len() > 1 && table.row_count == 1 {
-                // 다른 곳을 고쳐 쪽이 밀리면 한 행 표의 옛 되감김은 쪽 가운데에 온다. 남겨 두면 다시 열 때 그 줄에서
-                // 쪽을 끊는다.
-                let rewound = rewound_lines(&cell.paragraphs);
+            } else if edited
+                && if path.len() > 1 {
+                    table.row_count == 1
+                } else {
+                    cell.paragraphs.iter().all(|p| p.controls.is_empty())
+                }
+            {
+                // 다른 곳을 고쳐 쪽이 밀리면 한 행 표와 본문 표 글 칸의 옛 되감김은 쪽 가운데에 온다. 남겨 두면 다시 열
+                // 때 그 줄에서 쪽을 끊는다. 본문 표에는 한/글처럼 새 쪽의 첫 줄도 적는다.
+                let body = path.len() == 1;
+                let rewound = rewound_lines(&cell.paragraphs, body);
                 let mut kept = Vec::new();
                 if !rewound.is_empty()
                     && self
@@ -107,6 +115,9 @@ impl DocumentCore {
                     starts.extend(
                         stale.map(|(para, line)| (host.0, host.1, path.to_vec(), para, line)),
                     );
+                    starts.extend(kept.into_iter().filter(|start| {
+                        body && cell.paragraphs[start.3].line_segs[start.4].vertical_pos != 0
+                    }));
                 }
             }
             for (cell_para_idx, paragraph) in cell.paragraphs.iter().enumerate() {

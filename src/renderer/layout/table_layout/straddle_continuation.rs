@@ -228,6 +228,7 @@ impl LayoutEngine {
         end_row_height_override: Option<f64>,
         straddle_row_relief: &[(usize, f64)],
         carried: &[crate::renderer::pagination::StraddleCellCarry],
+        page_box: f64,
         styles: &ResolvedStyleSet,
     ) -> Vec<crate::renderer::pagination::StraddleCellCarry> {
         let mut accepted: Vec<_> = carried
@@ -252,6 +253,7 @@ impl LayoutEngine {
                 end_row_height_override,
                 straddle_row_relief,
                 carried,
+                page_box,
                 styles,
             );
             for owner in ordinary.into_iter().filter(|carry| {

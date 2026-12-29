@@ -2713,6 +2713,7 @@ impl TypesetEngine {
             end_row_height_override = Some(height);
         }
 
+        let page_box = (st.base_available_height() - header_overhead).max(0.0);
         let accepted_straddle_cells = if !start_cut_is_block && split_block_start.is_none() {
             trace_frame(
                 "physical-band",
@@ -2732,6 +2733,7 @@ impl TypesetEngine {
                 end_row_height_override,
                 straddle_row_relief,
                 straddle_page_bands,
+                page_box,
                 styles,
             )
         } else {
@@ -2749,6 +2751,7 @@ impl TypesetEngine {
                 end_row_height_override,
                 straddle_row_relief,
                 straddle_page_bands,
+                page_box,
                 styles,
             )
         };
