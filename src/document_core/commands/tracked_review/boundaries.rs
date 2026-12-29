@@ -168,7 +168,7 @@ impl DocumentCore {
         // 기존 검토자의 제안을 먼저 판정할 수 있도록 호출 스냅샷이 합치기를 되돌린다.
         let previous_boundary = removed.is_some() && items.windows(2).any(|pair| pair[0].pos == pos && pair[1].pos == pos &&
             matches!((&pair[0].item,&pair[1].item),(TrackedItem::Begin{kind:tc::INSERT,change:a,..},TrackedItem::End{kind:tc::INSERT,change:b,..}) if a==b));
-        if previous_boundary || covered_by_other(&items[..index], 0) {
+        if previous_boundary || !tc::open_ranges(&items[..index]).is_empty() {
             return Err(unsupported());
         }
         let kind = if removed.is_some() {
