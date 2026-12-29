@@ -553,7 +553,7 @@ impl<'a> Planner<'a> {
                 .xml
                 .get(span.clone())
                 .and_then(|raw| std::str::from_utf8(raw).ok())
-                .and_then(|raw| raw.find('>').map(|end| &raw[..=end]))
+                .and_then(|raw| open_tag_end(raw).map(|end| &raw[..=end]))
                 .ok_or(PatchError::ValueNotPatchable {
                     series: edit.series,
                     point: edit.point,
@@ -1089,6 +1089,25 @@ fn point_element(prefix: &str, idx: usize, text: &str) -> String {
     format!("<{prefix}pt idx=\"{idx}\"><{prefix}v>{text}</{prefix}v></{prefix}pt>")
 }
 
+/// 여는 태그를 닫는 `>`의 자리. 속성값 안의 `>`(표시 형식 `[>1]0.0`)는 태그를 닫지 않는다.
+fn open_tag_end(element: &str) -> Option<usize> {
+    let mut quote = None;
+    element.bytes().position(|byte| match quote {
+        Some(open) => {
+            if byte == open {
+                quote = None;
+            }
+            false
+        }
+        None => {
+            if matches!(byte, b'"' | b'\'') {
+                quote = Some(byte);
+            }
+            byte == b'>'
+        }
+    })
+}
+
 fn with_general_format(element: &str) -> String {
     element.replacen("><", " formatCode=\"General\"><", 1)
 }
@@ -1309,6 +1328,21 @@ mod tests {
         assert!(text.contains("<c:v>2.5</c:v>"), "다른 값이 바뀌었다");
         assert!(text.contains("ho:hncChartStyle"), "모델 밖 요소가 사라졌다");
         assert!(text.contains("Sheet1!$B$2:$B$3"), "c:f 가 사라졌다");
+    }
+
+    /// 점의 표시 형식에 든 `>`를 태그의 끝으로 읽지 않는다.
+    #[test]
+    fn clearing_a_value_keeps_a_greater_than_sign_in_its_format() {
+        for open in [
+            r#"<c:pt idx="0" formatCode="[>1]0.0;0">"#,
+            r#"<c:pt idx="0" formatCode='[>1]"개";0'>"#,
+        ] {
+            let xml = CHART.replacen(r#"<c:pt idx="0">"#, open, 1);
+            let data = scan_chart_values(xml.as_bytes()).expect("스캔");
+            let out = apply_value_edits(xml.as_bytes(), &data, &[edit(0, 0, "")]).expect("패치");
+            let want = xml.replacen("<c:v>4.3</c:v>", "<c:v/>", 1);
+            assert_eq!(String::from_utf8(out).expect("UTF-8"), want);
+        }
     }
 
     #[test]
