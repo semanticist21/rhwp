@@ -14,6 +14,7 @@ pub mod content;
 pub(crate) mod contract_streams;
 mod crypto;
 pub mod header;
+mod package_paths;
 pub mod reader;
 pub mod section;
 mod tracked_changes;
@@ -492,6 +493,39 @@ fn drop_first_section_def_like_hancom(section: &mut Section) {
     section.section_def = blank.section_def;
 }
 
+/// 잃은 header.xml 대신 쓰는 기본 서식에, 본문이 가리키는 번호까지 기본 모양을 채운다. 번호가 목록을
+/// 벗어난 채로 두면 저장한 파일이 없는 모양을 가리킨다.
+fn fill_referenced_shapes(doc_info: &mut crate::model::document::DocInfo, xml: &str) {
+    fn grow<T: Clone>(shapes: &mut Vec<T>, len: usize) {
+        if let Some(first) = shapes.first().filter(|_| len > shapes.len()).cloned() {
+            shapes.resize(len, first);
+        }
+    }
+    // 문서 모델이 담는 번호(16비트)만 센다. 그보다 큰 값은 '없음' 표시이거나 깨진 값이다.
+    let last = |attribute: &str| {
+        xml.split(attribute)
+            .skip(1)
+            .filter_map(|rest| {
+                let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+                let value = rest[1..].split(quote).next()?;
+                value.parse::<u16>().ok().filter(|&id| id != u16::MAX)
+            })
+            .max()
+            .map_or(0, usize::from)
+    };
+    grow(&mut doc_info.char_shapes, last("charPrIDRef=") + 1);
+    grow(&mut doc_info.para_shapes, last("paraPrIDRef=") + 1);
+    // 테두리/배경과 번호 모양은 1부터 센다.
+    grow(&mut doc_info.border_fills, last("borderFillIDRef="));
+    grow(&mut doc_info.numberings, last("outlineShapeIDRef="));
+    let named = doc_info.styles.len();
+    grow(&mut doc_info.styles, last("styleIDRef=").min(255) + 1);
+    for (id, style) in doc_info.styles.iter_mut().enumerate().skip(named) {
+        style.local_name = format!("스타일 {id}");
+        style.english_name = format!("Style {id}");
+    }
+}
+
 /// [#3460] `binaryItemIDRef` 를 매니페스트 위치 기준 정규 이름(`image{N}`)으로 통일한다.
 ///
 /// 섹션 파서는 `binaryItemIDRef` 에서 **숫자만 뽑아** `bin_data_id` 로 쓰고(숫자 불변식,
@@ -614,7 +648,7 @@ fn attach_hwpx_master_page(
         }
         Err(e @ HwpxError::XmlReadBudgetExceeded { .. }) => Err(e),
         Err(e) => {
-            eprintln!("경고: {} 읽기 실패: {}", master_page_href, e);
+            super::partial_read::mark_missing(master_page_href, &e);
             Ok(false)
         }
     }
@@ -734,7 +768,12 @@ fn parse_hwpx_package(
     }
 
     // 2. content.hpf → 섹션 파일 목록 + BinData 목록
-    let content_xml = reader.read_file("Contents/content.hpf")?;
+    let entries = package_paths::Entries::new(reader.file_names());
+    let manifest_path = entries.resolve(reader::CONTENT_MANIFEST_PATH);
+    let content_xml = match &manifest_path {
+        Some(path) => reader.read_file(path)?,
+        None => zip_repair::content_manifest(reader.file_names().into_iter()),
+    };
     // content.hpf 의 manifest/spine 은 본문 의존(섹션/BinData)이라 재생성하지만,
     // <opf:metadata>(저작자/생성·수정일자/주제 등)는 본문과 무관하므로 직렬화 시
     // 원본 블록을 그대로 splice 하기 위해 원본 바이트를 보존한다.
@@ -743,25 +782,12 @@ fn parse_hwpx_package(
         content_xml.clone().into_bytes(),
     ));
     let mut package_info = content::parse_content_hpf(&content_xml)?;
-    if package_info.section_files.is_empty() {
-        // 선언에서 구역을 찾지 못해도 본문 파일이 있으면 번호 순서로 연다. 빈 문서로 열면
-        // 사용자는 내용이 사라진 줄 안다.
-        let mut files: Vec<(u32, String)> = reader
-            .file_names()
-            .into_iter()
-            .filter_map(|name| {
-                let lower = name.to_ascii_lowercase().replace('\\', "/");
-                let number = lower
-                    .strip_prefix("contents/section")?
-                    .strip_suffix(".xml")?
-                    .parse()
-                    .ok()?;
-                Some((number, name))
-            })
-            .collect();
-        files.sort();
-        package_info.section_files = files.into_iter().map(|(_, name)| name).collect();
+    if manifest_path.is_none() {
+        // 만든 선언의 구역 차례는 목록이 아니라 파일에서 온 것이라 `secCnt`와 견줘 다시 정한다.
+        package_info.section_files.clear();
+        package_info.section_master_page_files.clear();
     }
+    entries.match_parts(&mut package_info);
 
     // 2-1. rhwp 원본 마커만 있고 정수 alpha 표지가 없으면 예전 rhwp 저장본이다 — 그 시절
     // 저장기는 채우기 alpha 를 0.0~1.0 비율로 썼다(완전 투명 = `1`). header 의 borderFill 과
@@ -775,7 +801,18 @@ fn parse_hwpx_package(
     let _ratio_alpha_guard = utils::RatioAlphaGuard::set(ratio_alpha);
 
     // 3. header.xml → DocInfo, DocProperties
-    let header_xml = reader.read_file("Contents/header.xml")?;
+    let header_path = entries.resolve(reader::DOCUMENT_HEADER_PATH);
+    let header_xml = match &header_path {
+        Some(path) => reader.read_file(path)?,
+        None => {
+            // 글은 구역 파일에 있으므로 기본 서식으로 연다.
+            super::partial_read::mark_missing(reader::DOCUMENT_HEADER_PATH, &"파일 안에 없다");
+            crate::serializer::hwpx::fixtures::EMPTY_HEADER_XML.to_owned()
+        }
+    };
+    let header_missing = header_path.is_none();
+    let declared_section_count =
+        header_path.and_then(|_| header::parse_hwpx_declared_section_count(&header_xml));
     let tracking_visibility = tracked_changes::Visibility::from_header(&header_xml)?;
     // 평문 여백의 단위 전환은 header.xml이 아닌 패키지 xmlVersion에 따른다.
     let physical_plain_margin = hwpx_aux_entries
@@ -919,19 +956,24 @@ fn parse_hwpx_package(
     // TAC 계약을 쓴다.
     let _hwp3_origin_guard =
         section::Hwp3OriginSourceGuard::set(has_hwp3_origin && !has_hwp5_origin);
-    // 한/글은 header.xml `secCnt` 가 선언한 수만큼의 앞 구역만 읽는다. spine 이 더 많은
-    // 구역 파일을 나열하면(옛 rhwp 저장본, #1557 이전) 뒤 구역은 문서에 없다.
-    // 선언이 없거나 0 이거나 spine 보다 크면 spine 을 그대로 따른다.
-    let loaded_section_count = header::parse_hwpx_declared_section_count(&header_xml)
-        .filter(|&declared| declared >= 1 && declared < package_info.section_files.len())
-        .unwrap_or(package_info.section_files.len());
-    if loaded_section_count < package_info.section_files.len() {
-        eprintln!(
-            "경고: header.xml secCnt={} < spine 구역 {}개 — 한/글처럼 앞 {}개 구역만 읽는다",
-            loaded_section_count,
-            package_info.section_files.len(),
-            loaded_section_count
-        );
+    let mut unread = None;
+    for part in entries.match_sections(&mut package_info, declared_section_count) {
+        super::partial_read::mark_missing(&part, &"파일 안에 없다");
+        unread.get_or_insert(HwpxError::MissingFile(part));
+    }
+    if package_info.section_files.is_empty() {
+        // 본문이 없는 파일을 빈 문서로 열면 사용자는 내용이 사라진 줄 안다.
+        return Err(unread.unwrap_or(HwpxError::MissingFile("Contents/section0.xml".into())));
+    }
+    if header_missing {
+        let master_pages = package_info.master_page_items.iter().map(|item| &item.href);
+        for href in package_info.section_files.iter().chain(master_pages) {
+            match reader.read_file(href) {
+                Ok(xml) => fill_referenced_shapes(&mut doc_info, &xml),
+                Err(e @ HwpxError::XmlReadBudgetExceeded { .. }) => return Err(e),
+                Err(_) => {} // 아래에서 읽을 때 알린다.
+            }
+        }
     }
     let hwp3_page_ownership = (!has_hwp5_origin)
         .then(|| {
@@ -941,7 +983,7 @@ fn parse_hwpx_package(
                         crate::model::hwp3_page_ownership::PageOwnership::decode(
                             bytes,
                             header_xml.as_bytes(),
-                            loaded_section_count,
+                            package_info.section_files.len(),
                         )
                     })
                     .flatten()
@@ -949,19 +991,12 @@ fn parse_hwpx_package(
         })
         .flatten();
     let mut sections = Vec::new();
-    let mut unread = None;
-    for (section_idx, section_href) in package_info
-        .section_files
-        .iter()
-        .take(loaded_section_count)
-        .enumerate()
-    {
+    for (section_idx, section_href) in package_info.section_files.iter().enumerate() {
         let section_xml = match reader.read_file(section_href) {
             Ok(xml) => xml,
             Err(e @ HwpxError::XmlReadBudgetExceeded { .. }) => return Err(e),
             Err(e) => {
-                super::partial_read::mark(format_args!("{section_href}: {e}"));
-                sections.push(Section::default());
+                super::partial_read::mark_missing(section_href, &e);
                 unread.get_or_insert(e);
                 continue;
             }

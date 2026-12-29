@@ -133,7 +133,7 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
     // spine 순서대로 섹션 파일 추출
     for idref in &spine_order {
         if let Some((_, href, media_type, _)) = all_items.iter().find(|(id, _, _, _)| id == idref) {
-            if media_type == "application/xml" && href.contains("section") {
+            if media_type == "application/xml" && href.to_ascii_lowercase().contains("section") {
                 info.section_files.push(href.clone());
             }
         }
@@ -143,7 +143,9 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
     if info.section_files.is_empty() {
         let mut section_items: Vec<_> = all_items
             .iter()
-            .filter(|(_, href, mt, _)| mt == "application/xml" && href.contains("section"))
+            .filter(|(_, href, mt, _)| {
+                mt == "application/xml" && href.to_ascii_lowercase().contains("section")
+            })
             .collect();
         section_items.sort_by(|a, b| a.1.cmp(&b.1));
         info.section_files = section_items

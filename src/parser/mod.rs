@@ -240,14 +240,13 @@ pub fn detect_format(data: &[u8]) -> FileFormat {
             return FileFormat::Hwp;
         }
         // ZIP 시그니처는 HWPX 후보일 뿐이다. XLSX/DOCX 등 OOXML도 같은 매직을
-        // 사용하므로 중앙 디렉터리의 HWPX 필수 엔트리까지 확인해 최종 확정한다.
+        // 사용하므로 중앙 디렉터리의 HWPX 엔트리까지 확인해 최종 확정한다.
         // 끝이 잘려 중앙 디렉터리가 없으면 남은 로컬 헤더에서 확인한다.
         if data[0] == 0x50
             && data[1] == 0x4B
             && data[2] == 0x03
             && data[3] == 0x04
-            && (hwpx::reader::has_required_package_entries(data)
-                || hwpx::zip_repair::repair(data).is_some())
+            && (hwpx::reader::is_package(data) || hwpx::zip_repair::repair(data).is_some())
         {
             return FileFormat::Hwpx;
         }
@@ -396,7 +395,7 @@ impl UnreadSections {
         error: ParseError,
         sections: &mut Vec<crate::model::document::Section>,
     ) {
-        partial_read::mark(format_args!("Section{index}: {error}"));
+        partial_read::mark_missing(&format!("BodyText/Section{index}"), &error);
         sections.push(crate::model::document::Section::default());
         self.0.get_or_insert(error);
     }
@@ -1673,6 +1672,9 @@ pub struct ParsedDocument {
     pub document: Document,
     /// 손상된 곳을 빼고 읽을 수 있는 부분만 열었다. 원본에 덮어쓰면 빠진 내용을 잃는다.
     pub partially_read: bool,
+    /// 내용을 하나도 읽지 못한 패키지 파일의 이름(예: `Contents/section1.xml`). 비어 있지 않으면 `partially_read`다.
+    /// `Contents/header.xml`이면 본문은 있고 서식만 기본값이다.
+    pub missing_parts: Vec<String>,
     pub hml_metadata: Option<HmlImportMetadata>,
     #[cfg(feature = "pdf-import")]
     pub pdf_metadata: Option<pdf::PdfImportMetadata>,
@@ -1711,6 +1713,7 @@ pub(crate) fn parse_pdf_with_metadata_and_request(
         .map_err(ParseError::PdfError)?;
     Ok(seal_parsed_document(ParsedDocument {
         partially_read: false,
+        missing_parts: Vec::new(),
         document: result.document,
         hml_metadata: None,
         pdf_metadata: Some(result.metadata),
@@ -1734,6 +1737,7 @@ fn parse_pdf_unsealed_with_policy(
     let result = pdf::parse_pdf_with_policy(data, options, policy).map_err(ParseError::PdfError)?;
     Ok(ParsedDocument {
         partially_read: false,
+        missing_parts: Vec::new(),
         document: result.document,
         hml_metadata: None,
         pdf_metadata: Some(result.metadata),
@@ -1819,6 +1823,7 @@ fn parse_document_inner_unsealed(
     let scope = partial_read::Scope::enter();
     let mut parsed = parse_detected_document(data, password, recover_legacy_hwpx_alpha)?;
     parsed.partially_read = scope.partially_read();
+    parsed.missing_parts = scope.missing_parts();
     Ok(parsed)
 }
 
@@ -1851,6 +1856,7 @@ fn parse_detected_document(
             let result = hml::parse_hml(data).map_err(ParseError::from)?;
             Ok(ParsedDocument {
                 partially_read: false,
+                missing_parts: Vec::new(),
                 document: result.document,
                 hml_metadata: Some(HmlImportMetadata {
                     hwpml_version: result.metadata.hwpml_version,
@@ -1897,6 +1903,7 @@ fn parse_detected_document(
 fn without_hml_metadata(document: Document) -> ParsedDocument {
     ParsedDocument {
         partially_read: false,
+        missing_parts: Vec::new(),
         document,
         hml_metadata: None,
         #[cfg(feature = "pdf-import")]

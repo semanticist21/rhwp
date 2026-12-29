@@ -1,0 +1,444 @@
+//! 목록(content.hpf)의 경로와 ZIP 엔트리 이름이 어긋난 HWPX. 본문이 파일 안에 있으면 모두 열고, 정말 없으면
+//! 어느 파일이 없는지 `missing_parts`로 알린다.
+
+use std::io::{Cursor, Read, Write};
+
+use rhwp::document_core::DocumentCore;
+use rhwp::parser::{detect_format, parse_document_with_metadata, FileFormat, ParsedDocument};
+use rhwp::serializer::hwpx::package_check::check_package;
+use zip::write::SimpleFileOptions;
+
+const HPF: &str = "Contents/content.hpf";
+const HEADER: &str = "Contents/header.xml";
+const S0: &str = "Contents/section0.xml";
+const S1: &str = "Contents/section1.xml";
+const MASTER: &str = "Contents/masterpage0.xml";
+const PICTURE: &str = "BinData/image1.png";
+const PIXELS: &[u8] = b"\x89PNG\r\n\x1a\n-pixels";
+
+#[derive(Clone)]
+struct Package(Vec<(String, Vec<u8>)>);
+
+impl Package {
+    /// 구역 둘("첫 구역", "둘째 구역"), 둘째 구역의 바탕쪽("바탕"), 그림 하나가 든 문서.
+    fn new() -> Self {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let mut zip =
+            zip::ZipArchive::new(Cursor::new(core.export_hwpx_native().unwrap())).unwrap();
+        let mut package = Self(Vec::new());
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            package.0.push((name, data));
+        }
+        let blank = package.text(S0);
+        let with = |text: &str| blank.replace("</hs:sec>", &format!("{}</hs:sec>", p(text)));
+        let second = with("둘째 구역")
+            .replace(r#"masterPageCnt="0""#, r#"masterPageCnt="1""#)
+            .replace(
+                "</hp:secPr>",
+                r#"<hp:masterPage idRef="masterpage0"/></hp:secPr>"#,
+            );
+        assert!(second.contains("idRef=\"masterpage0\""));
+        package.edit(S0, |_| with("첫 구역"));
+        package.add(S1, second.as_bytes());
+        let master = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><masterPage xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns="http://www.hancom.co.kr/hwpml/2011/master-page" id="masterpage0" type="BOTH" pageNumber="0" pageDuplicate="0" pageFront="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="42520" textHeight="65764" hasTextRef="0" hasNumRef="0">{}</hp:subList></masterPage>"#,
+            p("바탕")
+        );
+        package.add(MASTER, master.as_bytes());
+        package.add(PICTURE, PIXELS);
+        package.edit(HEADER, |xml| xml.replace(r#"secCnt="1""#, r#"secCnt="2""#));
+        package.edit(HPF, |xml| {
+            let items = [
+                ("masterpage0", MASTER, "application/xml"),
+                ("section1", S1, "application/xml"),
+                ("image1", PICTURE, "image/png"),
+            ]
+            .map(|(id, href, media)| {
+                format!(r#"<opf:item id="{id}" href="{href}" media-type="{media}" isEmbeded="1"/>"#)
+            })
+            .concat();
+            xml.replace("</opf:manifest>", &format!("{items}</opf:manifest>"))
+                .replace(
+                    "</opf:spine>",
+                    r#"<opf:itemref idref="section1"/></opf:spine>"#,
+                )
+        });
+        package
+    }
+
+    fn add(&mut self, name: &str, data: &[u8]) {
+        self.0.push((name.to_owned(), data.to_vec()));
+    }
+
+    fn text(&self, name: &str) -> String {
+        let (_, data) = self.0.iter().find(|(n, _)| n == name).expect(name);
+        String::from_utf8(data.clone()).unwrap()
+    }
+
+    fn edit(&mut self, name: &str, change: impl Fn(String) -> String) {
+        let changed = change(self.text(name));
+        assert_ne!(changed, self.text(name), "{name}: 바뀐 것이 없다");
+        self.0.iter_mut().find(|(n, _)| n == name).unwrap().1 = changed.into_bytes();
+    }
+
+    fn without(mut self, names: &[&str]) -> Self {
+        self.0.retain(|(name, _)| !names.contains(&name.as_str()));
+        self
+    }
+
+    fn rename(mut self, from: &str, to: &str) -> Self {
+        self.0.iter_mut().find(|(n, _)| n == from).expect(from).0 = to.to_owned();
+        self
+    }
+
+    /// content.hpf가 적은 경로만 바꾼다.
+    fn href(mut self, from: &str, to: &str) -> Self {
+        self.edit(HPF, |xml| {
+            xml.replace(&format!(r#"href="{from}""#), &format!(r#"href="{to}""#))
+        });
+        self
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in &self.0 {
+            out.start_file(name.clone(), SimpleFileOptions::default())
+                .unwrap();
+            out.write_all(data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    fn open(&self, name: &str) -> ParsedDocument {
+        parse_document_with_metadata(&self.bytes()).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+}
+
+fn p(text: &str) -> String {
+    format!(
+        r#"<hp:p id="1" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run></hp:p>"#
+    )
+}
+
+/// 구역마다 글이 있는 문단.
+fn body(parsed: &ParsedDocument) -> Vec<String> {
+    let sections = parsed.document.sections.iter();
+    sections
+        .map(|section| {
+            let texts = section.paragraphs.iter().map(|p| p.text.as_str());
+            texts.filter(|text| !text.is_empty()).collect()
+        })
+        .collect()
+}
+
+fn masters(parsed: &ParsedDocument) -> Vec<String> {
+    let sections = parsed.document.sections.iter();
+    sections
+        .flat_map(|section| &section.section_def.master_pages)
+        .flat_map(|page| &page.paragraphs)
+        .map(|paragraph| paragraph.text.clone())
+        .collect()
+}
+
+/// 저장한 HWPX가 규격대로고, HWPX·HWP로 저장해 다시 열어도 글이 그대로며 더는 빠진 것이 없다.
+fn assert_saves(package: &Package, name: &str) {
+    let core = DocumentCore::from_bytes(&package.bytes()).unwrap();
+    let opened = package.open(name);
+    let hwpx = core.export_hwpx_native().unwrap();
+    let report = check_package(&hwpx, core.document());
+    assert!(report.is_ok(), "{name}: {}", report.summary());
+    for (format, saved) in [("HWPX", hwpx), ("HWP", core.export_hwp_native().unwrap())] {
+        let reopened = parse_document_with_metadata(&saved).unwrap();
+        assert_eq!(body(&reopened), body(&opened), "{name}: {format}");
+        assert_eq!(masters(&reopened), masters(&opened), "{name}: {format}");
+        assert!(!reopened.partially_read, "{name}: {format}");
+        assert!(reopened.missing_parts.is_empty(), "{name}: {format}");
+    }
+}
+
+fn assert_whole(package: &Package, name: &str) {
+    let parsed = package.open(name);
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"], "{name}");
+    assert_eq!(masters(&parsed), ["바탕"], "{name}");
+    assert_eq!(parsed.missing_parts, [""; 0], "{name}");
+    assert!(!parsed.partially_read, "{name}");
+    let pictures = &parsed.document.bin_data_content;
+    assert_eq!(pictures.len(), 1, "{name}");
+    assert_eq!(pictures[0].data.load(), PIXELS, "{name}");
+    assert_saves(package, name);
+}
+
+#[test]
+fn content_in_the_package_opens_whole_however_the_list_writes_its_path() {
+    let base = Package::new();
+    assert_whole(&base, "원본");
+    let parts = [HEADER, S0, S1, MASTER, PICTURE];
+    let listed = |write: &dyn Fn(&str) -> String| {
+        let package = parts.iter().filter(|part| part.starts_with("Contents/"));
+        package.fold(base.clone(), |package, part| {
+            package.href(part, &write(part))
+        })
+    };
+    for (name, package) in [
+        (
+            "Contents 기준",
+            listed(&|part| part.replace("Contents/", "")),
+        ),
+        ("앞 /", listed(&|part| format!("/{part}"))),
+        ("앞 ./", listed(&|part| format!("./{part}"))),
+        ("../", listed(&|part| format!("../{part}"))),
+        ("역슬래시", listed(&|part| part.replace('/', "\\"))),
+        ("퍼센트 인코딩", listed(&|part| part.replace('/', "%2F"))),
+        (
+            "대문자",
+            listed(&|part| part.to_uppercase().replace(".XML", ".xml")),
+        ),
+        (
+            "다른 폴더",
+            listed(&|part| part.replace("Contents/", "Body/")),
+        ),
+        (
+            "그림 경로",
+            base.clone().href(PICTURE, "../BinData/IMAGE1.png"),
+        ),
+        ("그림 이름", base.clone().href(PICTURE, "media/image1.png")),
+        (
+            "역슬래시로 묶은 ZIP",
+            Package(
+                base.0
+                    .iter()
+                    .map(|(name, data)| (name.replace('/', "\\"), data.clone()))
+                    .collect(),
+            ),
+        ),
+        (
+            "폴더째 묶은 ZIP",
+            Package(
+                [("version.xml".to_owned(), b"<other/>".to_vec())]
+                    .into_iter()
+                    .chain(
+                        base.0
+                            .iter()
+                            .map(|(name, data)| (format!("문서/{name}"), data.clone())),
+                    )
+                    .collect(),
+            ),
+        ),
+        (
+            "맨 위에 놓인 구역",
+            base.clone()
+                .rename(S0, "section0.xml")
+                .rename(S1, "section1.xml"),
+        ),
+        ("content.hpf 없음", base.clone().without(&[HPF])),
+        (
+            "맨 위에 놓인 content.hpf",
+            base.clone().rename(HPF, "content.hpf"),
+        ),
+    ] {
+        assert_whole(&package, name);
+    }
+}
+
+#[test]
+fn section_files_the_list_does_not_name_are_opened_in_number_order() {
+    let base = Package::new();
+    let item = |xml: String, id: &str| {
+        let xml = xml.replace(&format!(r#"<opf:itemref idref="{id}"/>"#), "");
+        let start = xml.find(&format!(r#"<opf:item id="{id}""#)).unwrap();
+        let end = start + xml[start..].find("/>").unwrap() + 2;
+        format!("{}{}", &xml[..start], &xml[end..])
+    };
+    let mut one_listed = base.clone();
+    one_listed.edit(HPF, |xml| item(xml, "section0"));
+    let mut none_listed = one_listed.clone();
+    none_listed.edit(HPF, |xml| item(xml, "section1"));
+    for (name, package) in [
+        ("하나만 적힘", one_listed),
+        ("아무것도 안 적힘", none_listed.clone()),
+        (
+            "번호가 하나씩 밀림",
+            base.clone().href(S1, "Contents/section2.xml").href(S0, S1),
+        ),
+        (
+            "번호가 건너뜀",
+            base.clone()
+                .rename(S0, "Contents/section2.xml")
+                .rename(S1, "Contents/section3.xml"),
+        ),
+        (
+            "번호 앞 밑줄",
+            base.clone()
+                .rename(S0, "Contents/section_0.xml")
+                .rename(S1, "Contents/section_1.xml"),
+        ),
+    ] {
+        let parsed = package.open(name);
+        assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"], "{name}");
+        assert_eq!(parsed.missing_parts, [""; 0], "{name}");
+        assert!(!parsed.partially_read, "{name}");
+        assert_saves(&package, name);
+    }
+    // 열 번째 구역은 둘째 구역 뒤다.
+    let ten = none_listed.rename(S0, "Contents/section10.xml");
+    assert_eq!(body(&ten.open("10번")), ["둘째 구역", "첫 구역"]);
+}
+
+#[test]
+fn absent_section_is_named_and_the_rest_still_saves() {
+    let base = Package::new();
+    for (name, package, left, missing) in [
+        ("앞 구역", base.clone().without(&[S0]), "둘째 구역", S0),
+        ("뒤 구역", base.clone().without(&[S1]), "첫 구역", S1),
+        (
+            "목록 없이 뒤 구역",
+            base.clone().without(&[S1, HPF]),
+            "첫 구역",
+            S1,
+        ),
+        (
+            "목록 없이 앞 구역",
+            base.clone().without(&[S0, HPF]),
+            "둘째 구역",
+            S0,
+        ),
+    ] {
+        let parsed = package.open(name);
+        assert_eq!(body(&parsed), [left], "{name}");
+        assert_eq!(parsed.missing_parts, [missing], "{name}");
+        assert!(parsed.partially_read, "{name}");
+        assert_saves(&package, name);
+    }
+    let parsed = base.clone().without(&[MASTER]).open("바탕쪽");
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
+    assert_eq!(parsed.missing_parts, [MASTER]);
+    assert!(parsed.partially_read);
+    // 본문이 하나도 없으면 빈 문서로 열지 않고 없는 파일을 말한다.
+    let error = parse_document_with_metadata(&base.without(&[S0, S1]).bytes())
+        .err()
+        .expect("본문이 없다")
+        .to_string();
+    assert!(error.contains(S0), "{error}");
+}
+
+#[test]
+fn lost_header_opens_every_text_with_default_formats() {
+    let mut package = Package::new().without(&[HEADER]);
+    package.edit(S1, |xml| {
+        let text = p("먼 번호")
+            .replace(r#"charPrIDRef="0""#, r#"charPrIDRef="40""#)
+            .replace(r#"paraPrIDRef="0""#, r#"paraPrIDRef="33""#)
+            .replace(r#"styleIDRef="0""#, r#"styleIDRef="30""#);
+        xml.replace("</hs:sec>", &format!("{text}</hs:sec>"))
+            .replacen(r#"borderFillIDRef="1""#, r#"borderFillIDRef="7""#, 1)
+            .replace(r#"outlineShapeIDRef="1""#, r#"outlineShapeIDRef="4""#)
+    });
+    let parsed = package.open("header.xml 없음");
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역먼 번호"]);
+    assert_eq!(masters(&parsed), ["바탕"]);
+    assert_eq!(parsed.missing_parts, [HEADER]);
+    assert!(parsed.partially_read);
+    let info = &parsed.document.doc_info;
+    assert!(info.char_shapes.len() > 40);
+    assert!(info.para_shapes.len() > 33);
+    assert!(info.styles.len() > 30);
+    assert!(info.border_fills.len() >= 7);
+    assert!(info.numberings.len() >= 4);
+    assert_saves(&package, "header.xml 없음");
+
+    // 목록과 header.xml을 모두 잃어도 본문은 모두 열린다.
+    let parsed = Package::new().without(&[HEADER, HPF]).open("본문만 남음");
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
+    assert_eq!(parsed.missing_parts, [HEADER]);
+}
+
+#[test]
+fn two_entries_that_match_equally_are_never_guessed() {
+    let base = Package::new();
+    let other = base.text(S0).replace("첫 구역", "다른 글");
+    // 적힌 이름과 똑같은 엔트리가 있으면 그것이다.
+    let mut exact = base.clone();
+    exact.add("CONTENTS/SECTION0.XML", other.as_bytes());
+    assert_whole(&exact, "똑같은 이름");
+    // 표기만 다른 둘, 파일 이름만 같은 둘은 고르지 않는다.
+    for (first, second) in [
+        ("contents/section0.xml", "CONTENTS/SECTION0.XML"),
+        ("one/section0.xml", "two/section0.xml"),
+        ("Contents/section_0.xml", "Contents/section-0.xml"),
+    ] {
+        let mut package = base.clone().rename(S0, first);
+        package.add(second, other.as_bytes());
+        let parsed = package.open(first);
+        assert_eq!(body(&parsed), ["둘째 구역"], "{first}");
+        assert_eq!(parsed.missing_parts, [S0], "{first}");
+        assert!(parsed.partially_read, "{first}");
+    }
+}
+
+#[test]
+fn listed_paths_never_leave_the_package() {
+    let secret = std::env::temp_dir().join("rhwp-hwpx-missing-parts-outside.xml");
+    std::fs::write(&secret, Package::new().text(S0)).unwrap();
+    let outside = secret.to_str().unwrap().replace('\\', "/");
+    let up = format!("{}{}", "../".repeat(40), outside.trim_start_matches('/'));
+    for href in [outside.clone(), up.clone(), up.replace("../", "%2e%2e%2f")] {
+        let package = Package::new().without(&[S0]).href(S0, &href);
+        let parsed = package.open(&href);
+        assert_eq!(body(&parsed), ["둘째 구역"], "{href}");
+        assert_eq!(parsed.missing_parts, [href]);
+    }
+    std::fs::remove_file(&secret).unwrap();
+    // 폴더째 묶은 패키지도 폴더 밖 엔트리를 본문으로 쓰지 않는다.
+    let base = Package::new().without(&[S0]);
+    let mut folder = Package(
+        base.0
+            .iter()
+            .map(|(name, data)| (format!("문서/{name}"), data.clone()))
+            .collect(),
+    );
+    folder.add("section0.xml", Package::new().text(S0).as_bytes());
+    assert_eq!(folder.open("폴더 밖").missing_parts, [S0]);
+}
+
+#[test]
+fn declared_count_cannot_blow_up_the_missing_list() {
+    let mut package = Package::new().without(&[HPF]);
+    package.edit(HEADER, |xml| {
+        xml.replace(r#"secCnt="2""#, r#"secCnt="4000000000""#)
+    });
+    let parsed = package.open("큰 secCnt");
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
+    assert_eq!(parsed.missing_parts.len(), 100);
+}
+
+#[test]
+fn other_zip_files_and_two_packages_in_one_zip_stay_unsupported() {
+    let zip = |names: &[&str]| {
+        let entries = names
+            .iter()
+            .map(|name| (name.to_string(), b"<x/>".to_vec()));
+        detect_format(&Package(entries.collect()).bytes())
+    };
+    assert_eq!(
+        zip(&["[Content_Types].xml", "word/document.xml"]),
+        FileFormat::Unknown
+    );
+    assert_eq!(
+        zip(&["Contents/Info.plist", "Contents/section.xml"]),
+        FileFormat::Unknown
+    );
+    assert_eq!(
+        zip(&["mimetype", "content.xml", "section0.xml"]),
+        FileFormat::Unknown
+    );
+    assert_eq!(
+        zip(&["a/Contents/section0.xml", "b/Contents/section0.xml"]),
+        FileFormat::Unknown
+    );
+    assert_eq!(zip(&["a/Contents/section0.xml"]), FileFormat::Hwpx);
+}
