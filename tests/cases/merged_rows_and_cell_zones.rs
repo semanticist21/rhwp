@@ -82,7 +82,8 @@ fn merge(core: &mut DocumentCore, para: usize, path: &Path, a: Area) {
 }
 
 /// 한컴이 읽는 표준 XML: 모든 행에 셀이 있고 범위는 표 안의 행을 가리킨다.
-fn assert_standard_rows(bytes: &[u8], label: &str) {
+/// 이전 판의 잘린 범위는 적힌 자리를 그대로 두므로 `zones_end_at_cells`를 끄고 본다.
+fn assert_standard_rows(bytes: &[u8], label: &str, zones_end_at_cells: bool) {
     use std::io::Read;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut xml = String::new();
@@ -116,7 +117,7 @@ fn assert_standard_rows(bytes: &[u8], label: &str) {
             .collect();
         let zones = table
             .children()
-            .find(|n| n.has_tag_name((HP, "cellzoneList")));
+            .find(|n| zones_end_at_cells && n.has_tag_name((HP, "cellzoneList")));
         for zone in zones.into_iter().flat_map(|n| n.children()) {
             assert!(
                 cells.contains(&address(zone, "endRowAddr", "endColAddr")),
@@ -144,6 +145,10 @@ fn page_picture(core: &DocumentCore) -> String {
 
 /// 저장하고 다시 여는 모든 경로에서 표가 같다.
 fn assert_saves(core: &DocumentCore, label: &str) {
+    assert_saves_with(core, label, true);
+}
+
+fn assert_saves_with(core: &DocumentCore, label: &str, zones_end_at_cells: bool) {
     let before = shape(core);
     let page = page_picture(core);
     let hwp = core
@@ -153,7 +158,7 @@ fn assert_saves(core: &DocumentCore, label: &str) {
         .export_hwpx_native()
         .unwrap_or_else(|e| panic!("{label}: HWPX {e}"));
     assert_eq!(shape(core), before, "{label}: 저장은 문서를 바꾸지 않는다");
-    assert_standard_rows(&hwpx, label);
+    assert_standard_rows(&hwpx, label, zones_end_at_cells);
     let package = check_package(&hwpx, core.document());
     assert!(package.is_ok(), "{label}: {}", package.summary());
 
@@ -167,7 +172,7 @@ fn assert_saves(core: &DocumentCore, label: &str) {
     let hwpx_of_hwp = from_hwp
         .export_hwpx_native()
         .unwrap_or_else(|e| panic!("{label}: HWP를 다시 연 뒤 HWPX {e}"));
-    assert_standard_rows(&hwpx_of_hwp, label);
+    assert_standard_rows(&hwpx_of_hwp, label, zones_end_at_cells);
     let again = from_hwpx.export_hwpx_native().unwrap();
     let hwp_of_hwpx = from_hwpx.export_hwp_native().unwrap();
     for (name, saved) in [
@@ -506,7 +511,8 @@ fn documents_that_already_have_empty_rows_are_saved_without_them() {
         assert_eq!(size, (4, 3));
         let merged = cells.iter().find(|c| c.0 == 1).unwrap();
         assert_eq!((merged.2, merged.3, merged.5), (1, 3, height * 3));
-        assert_eq!(zones, [(1, 0, 1, 0), (0, 0, 1, 0), (1, 0, 2, 2)]);
+        // 지운 행에서 끝나던 두 범위는 합친 셀 전체로 번지므로 없앤다.
+        assert_eq!(zones, [(1, 0, 2, 2)]);
         let mut found = Vec::new();
         tables(&saved.document().sections[0].paragraphs, &mut found);
         let text: String = (found[0].cells[3].paragraphs.iter())
@@ -964,22 +970,22 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
 fn a_zone_cut_by_an_old_merge_keeps_its_place() {
     for name in ["old-cut-zone.hwp", "old-cut-zone.hwpx"] {
         let (mut core, para, control) = old_file(name);
-        assert_eq!(grid(&core).0, (4, 3), "{name}");
-        assert_eq!(grid(&core).2, [(0, 0, 1, 2)], "{name}");
-        assert_saves(&core, name);
-        core.delete_table_row_native(0, para, control, 3).unwrap();
-        assert_eq!(grid(&core).2, [(0, 0, 1, 2)], "{name}: 아랫줄 지우기");
-        assert_saves(&core, name);
+        assert_eq!(grid(&core).0, (5, 3), "{name}");
+        assert_eq!(grid(&core).2, [(0, 0, 2, 2)], "{name}");
+        assert_saves_with(&core, name, false);
+        core.delete_table_row_native(0, para, control, 4).unwrap();
+        assert_eq!(grid(&core).2, [(0, 0, 2, 2)], "{name}: 아랫줄 지우기");
+        assert_saves_with(&core, name, false);
         core.insert_table_row_native(0, para, control, 0, false)
             .unwrap();
-        assert_eq!(grid(&core).2, [(1, 0, 2, 2)], "{name}: 윗줄 넣기");
-        assert_saves(&core, name);
+        assert_eq!(grid(&core).2, [(1, 0, 3, 2)], "{name}: 윗줄 넣기");
+        assert_saves_with(&core, name, false);
     }
     // 합친 셀(0~3행) 안의 1~3행만 칠했다. 끝은 셀의 끝과 같지만 시작은 셀의 가운데다.
     for name in ["old-zone-inside-merge.hwp", "old-zone-inside-merge.hwpx"] {
         let (core, _, _) = old_file(name);
         assert_eq!(grid(&core).2, [(1, 0, 3, 0)], "{name}");
-        assert_saves(&core, name);
+        assert_saves_with(&core, name, false);
     }
     // 합친 셀(1~2행, 두 칸)의 왼쪽만 칠했다. 빈 2행을 지우면 끝이 합친 셀의 주소와 같아져 셀 전체로 번지므로 없앤다.
     let (core, _, _) = old_file("old-zone-half-merge.hwp");

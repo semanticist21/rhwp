@@ -1845,7 +1845,7 @@ fn copies_with_the_same_id_save_and_broken_grids_are_refused() {
             .to_string()
             .contains("빈 논리 행"));
     }
-    // 셀 없는 행만 덮던 범위는 그 행을 덮는 셀로 옮긴다.
+    // 셀 없는 행만 덮던 범위는 그 행과 함께 없앤다. 그 행을 덮는 셀로 옮기면 색이 셀 전체로 번진다.
     let c = with_empty_row(|t| {
         t.zones.push(rhwp::model::table::TableZone {
             start_row: 1,
@@ -1859,11 +1859,7 @@ fn copies_with_the_same_id_save_and_broken_grids_are_refused() {
     assert_xml_rows(&bytes, 1);
     let restored = DocumentCore::from_bytes(&bytes).unwrap();
     assert_eq!(table_topology(&restored), table_topology(&merged_native()));
-    let zone = &root(&restored).1.zones[0];
-    assert_eq!(
-        (zone.start_row, zone.start_col, zone.end_row, zone.end_col),
-        (0, 0, 0, 1)
-    );
+    assert!(root(&restored).1.zones.is_empty());
 }
 
 fn topology_scope_load() -> (DocumentCore, usize) {
