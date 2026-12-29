@@ -130,7 +130,8 @@ fn unsettled(section: &Section) -> bool {
 }
 
 /// 문서의 뜻과 보이는 값을 지키며 셀이 없는 행을 지운다. 표 밖에 그린 테두리를 다시 이을 값은 `moved`에 모은다.
-// 합치기와 칸 지우기는 계산식 주소를 그대로 둔다. 그때 한글 2024가 주소를 옮기는지는 아직 재지 않았다.
+// 사용자가 합치거나 줄·칸을 지울 때는 한글 2024처럼 식의 글을 그대로 두므로 이 함수를 쓰지 않는다. 여기서 지우는 행은
+// 사용자가 한 일이 아니어서 식의 값이 달라지면 안 된다.
 fn drop_rows(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
     if !table.has_row_without_cells() {
         return;
