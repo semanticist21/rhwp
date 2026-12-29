@@ -32175,6 +32175,20 @@ content_cell_y + pad_top + match cell.vertical_align {
             // 다음 내용으로의 전진은 마지막 잉크 상자보다 클 수 있다.
             // viewport 끝의 줄간격을 없애도 다음 원점의 예약까지 없애지 않는다.
             flow_height += advance;
+        } else if first_index > run_start
+            && last_index + 1 == run_end
+            && !host.text.trim().is_empty()
+            && Self::nested_table_anchor_line(cell, para_idx, host.line_segs.len()).is_some()
+        {
+            // 앵커 줄 위 표의 행 유닛은 위·아래 바깥 여백을 모두 첫 조각에 싣는다. 이어받아 닫는
+            // 조각은 위 여백만 다시 열므로 글줄 앞에 아래 여백을 더한다.
+            if let Some(Control::Table(child)) = host
+                .controls
+                .iter()
+                .find(|control| matches!(control, Control::Table(_)))
+            {
+                flow_height += hwpunit_to_px(i32::from(child.outer_margin_bottom), self.dpi);
+            }
         }
         Some(NestedTableSplit {
             start_row: cut.start_row,

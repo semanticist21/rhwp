@@ -91,15 +91,21 @@ pub(crate) fn reflow_host_line_height(
     })
 }
 
-/// 글 없는 저장 문단의 표 뒤에 아직 밀지 않은 글 문단의 표가 있는가. 두 표가 겹치지 않게 앞 표도 함께
-/// 쌓는다. 한컴이 모두 밀어 저장한 칸은 저장 위치를 그대로 쓴다.
-fn table_above_unpushed_host(paragraphs: &[Paragraph], index: usize) -> bool {
+/// 글 없는 저장 문단의 표가 글 문단의 표와 함께 쌓이는가. 뒤에 아직 밀지 않은 글 문단의 표가 있거나 앞의 표가
+/// 제 글줄을 민 칸이다. 마지막 표는 저장 줄보다 길어 줄 끝만으로 칸 내용의 끝을 알 수 없다.
+fn stacks_with_text_host(paragraphs: &[Paragraph], index: usize) -> bool {
+    let holds_text = |at: usize| !paragraphs[at].text.trim().is_empty();
     super::block_table_host_end(&paragraphs[index]).is_some()
-        && (index + 1..paragraphs.len()).any(|next| {
-            let host = &paragraphs[next];
-            !host.text.trim().is_empty()
-                && super::block_table_anchor_line(paragraphs, next, host.line_segs.len()).is_some()
-        })
+        && ((index + 1..paragraphs.len()).any(|next| {
+            holds_text(next)
+                && super::block_table_anchor_line(
+                    paragraphs,
+                    next,
+                    paragraphs[next].line_segs.len(),
+                )
+                .is_some()
+        }) || (0..index)
+            .any(|at| holds_text(at) && super::table_pushing_area_text(paragraphs, at).is_some()))
 }
 
 /// 저장된 선행 글줄 뒤의 NO_LS 호스트도 동일한 재조판 프레임을 연다.
@@ -131,7 +137,7 @@ pub(crate) fn has_reflow_block_cell_host(paragraphs: &[Paragraph]) -> bool {
         for control in &para.controls {
             match control {
                 Control::Table(table)
-                    if (no_ls || push_text || table_above_unpushed_host(paragraphs, pi))
+                    if (no_ls || push_text || stacks_with_text_host(paragraphs, pi))
                         && !table.common.treat_as_char
                         && table.common.text_wrap == TextWrap::TopAndBottom
                         && table.common.vert_rel_to == VertRelTo::Para
@@ -251,7 +257,7 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
             let text_table = super::table_pushing_area_text(paragraphs, pi);
             let no_ls = crate::renderer::para_has_no_stored_line_segs(para)
                 || text_table.is_some()
-                || table_above_unpushed_host(paragraphs, pi);
+                || stacks_with_text_host(paragraphs, pi);
             if !no_ls {
                 let top = hwpunit_to_px(para.line_segs.first()?.vertical_pos, dpi) - stored_origin;
                 // 새 표의 점유가 빠진 뒤 문단도 같은 만큼 민다. 원래 남아 있던 빈 공간은 먼저 쓴다.
