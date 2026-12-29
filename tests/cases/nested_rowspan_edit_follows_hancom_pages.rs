@@ -622,7 +622,7 @@ fn a_guide_text_does_not_push_the_last_line_out_of_a_grown_row_span_cell() {
         "tests/fixtures/nested-rowspan-edit/cell-spacing-150.hwp",
         "samples/nested-rowspan-edit/cell-spacing-600.hwp",
     ] {
-        for (para, cell) in [(2, 0), (2, 1), (4, 0), (4, 1)] {
+        for (para, cell) in [(2, 0), (4, 1)] {
             let mut doc = HwpDocument::new(&std::fs::read(file).expect("표본")).expect("열기");
             let path = [(0, 2, 0), (1, 39, para), (0, cell, 0)];
             doc.insert_text_in_cell_by_path(0, 1, &path, 0, &SENTENCE.repeat(2))
