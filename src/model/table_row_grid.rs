@@ -49,7 +49,7 @@ impl Table {
         }
         let last = above.len() - 1;
         let line = |line: u16| above[usize::from(line).min(last)];
-        // 합친 셀의 가운데에서 끝나던 영역은 시작하던 행이 없어지거나 그 셀 끝에서 끝나게 되면 자리를 적을 수 없다.
+        // 합친 셀의 가운데에서 끝나던 영역은 시작하던 행이나 끝 바로 아래 행이 없어지면 자리를 적을 수 없다.
         let areas: Vec<_> = (self.zones.iter())
             .map(|zone| {
                 let [top, left, bottom, right] = self.zone_area(zone);
@@ -57,7 +57,7 @@ impl Table {
                     let end = cell.row + cell.row_span;
                     (cell.row, cell.col) != (zone.end_row, zone.end_col)
                         && (line(top) == line(top.saturating_add(1))
-                            || end > bottom && line(end) == line(bottom))
+                            || end > bottom && line(bottom) == line(bottom.saturating_add(1)))
                 });
                 // 지운 행에서 시작한 영역은 그 행을 덮던 셀의 행부터다.
                 let top = line(top.saturating_add(1)).saturating_sub(1);

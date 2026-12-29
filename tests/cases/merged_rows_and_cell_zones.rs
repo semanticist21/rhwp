@@ -985,6 +985,10 @@ fn a_zone_cut_by_an_old_merge_keeps_its_place() {
     let (core, _, _) = old_file("old-zone-half-merge.hwp");
     assert_eq!((grid(&core).0, grid(&core).2), ((2, 2), vec![]));
     assert_saves(&core, "old-zone-half-merge.hwp");
+    // 합친 셀 안의 끝 자리가 지우는 행 사이에 있으면 남은 줄까지 번지므로 없앤다.
+    let (core, _, _) = old_file("old-zone-end-between-rows.hwp");
+    assert_eq!((grid(&core).0, grid(&core).2), ((4, 2), vec![]));
+    assert_saves(&core, "old-zone-end-between-rows.hwp");
 }
 
 /// 아무렇게나 겹친 범위와 합치기에서도 셀이 없는 행이 없고, 합친 칸을 품지 못한 범위만 사라지며,
