@@ -66,3 +66,17 @@ fn final_square_picture_host_line_moves_to_new_page() {
         "4쪽은 문단 34 의 그림 하나만 담는다: {fourth:?}"
     );
 }
+
+#[test]
+fn an_edit_elsewhere_keeps_the_final_host_line_on_its_page() {
+    let mut core = DocumentCore::from_bytes(include_bytes!(
+        "../../samples/fullpage-square-picture-host/final-host-line.hwp"
+    ))
+    .unwrap();
+    let first = (core.document().sections[0].paragraphs.iter())
+        .position(|para| para.text.chars().count() > 3)
+        .unwrap();
+    core.insert_text_native(0, first, 0, "가나").unwrap();
+    let saved = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+    assert_eq!([core.page_count(), saved.page_count()], [4; 2]);
+}

@@ -254,8 +254,9 @@ impl TypesetEngine {
             let mut formatted = formatted?;
             // HWP5 컨테이너는 파서의 raw 출처 봉인으로 편집 여부를 확인할 수 있다.
             // HWPX/원본 HWP3는 같은 출처 봉인이 없으므로 이 저장 증언 경로에 넣지 않는다.
-            // 편집 중 복제한 줄을 정상 저장 원점으로 믿지 않고 기존 소유자에 남긴다.
-            if let Some(plan) = (st.profile.hwp5_container() && !st.profile.session_edited())
+            // 편집한 문단과 복제해 자리가 이어지지 않는 줄은 계획이 스스로 거른다. 다른 문단을 고쳤다고 이 규칙을
+            // 끄면 인쇄와 같던 마지막 쪽이 화면에서 사라진다.
+            if let Some(plan) = (st.profile.hwp5_container())
                 .then(|| {
                     crate::renderer::inline_flow::plan_stored_empty_square_host(
                         para,
