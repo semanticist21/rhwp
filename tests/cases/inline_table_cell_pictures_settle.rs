@@ -225,12 +225,14 @@ fn enlarging_a_picture_in_an_inline_table_cell_grows_only_its_row() {
 /// 그림이 든 글자처럼 취급 표 아래에, 저장할 때부터 표 높이가 내용보다 낮아 행이 눌린 표가 있는 문서.
 /// 두 표의 (문단, 컨트롤)을 차례로 돌려준다.
 fn pressed_table_below() -> (DocumentCore, [(usize, usize); 2]) {
-    let (mut doc, para, control) = inline_table(&[1282; 4], 2);
-    for cell in [1, 3, 3, 5, 5] {
-        doc.split_paragraph_in_cell_native(0, para, control, cell, 0, 0, None)
+    // 세로로 합친 칸의 글은 두 행보다 길다. 행을 눌러도 그 칸의 글은 되살리므로 표 높이보다 크게 남는다.
+    let (mut doc, para, control) = inline_table(&[3000; 4], 2);
+    doc.merge_table_cells_native(0, para, control, 0, 0, 1, 0)
+        .expect("칸 합치기");
+    for _ in 0..5 {
+        doc.split_paragraph_in_cell_native(0, para, control, 0, 0, 0, None)
             .expect("칸 문단 나누기");
     }
-    insert(&mut doc, para, &[(control, 0, 0)], (9468, 6000));
     doc.split_paragraph_native(0, 0, 0, None).expect("위 문단");
     doc.create_table_ex_native(0, 0, 0, 3, 2, true, None, Some(&[1282; 3]))
         .expect("위 표");
