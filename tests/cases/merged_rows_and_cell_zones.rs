@@ -671,7 +671,7 @@ fn a_copied_merged_cell_becomes_a_one_row_table() {
 /// 행·열을 바꿔 붙인 결과의 행 수는 셀이 없는 행을 지우고 남은 줄이다.
 #[test]
 fn a_transposed_paste_reports_the_rows_it_left() {
-    let (mut core, para, path) = new_table(4, 3);
+    let (mut core, para, path) = new_table(5, 3);
     for row in 0..2 {
         merge(&mut core, para, &path, (row, 0, row, 1));
     }
@@ -690,14 +690,14 @@ fn a_transposed_paste_reports_the_rows_it_left() {
     core.restore_snapshot_native(whole).unwrap();
     core.edit_table_lines_by_path(0, para, &path, false, true, 2, false)
         .unwrap();
-    assert_eq!(grid(&core).0, (4, 2));
+    assert_eq!(grid(&core).0, (5, 2));
     let pasted = core
-        .paste_table_cells_transposed_by_path(0, para, &path, 0, 0)
+        .paste_table_cells_transposed_by_path(0, para, &path, 2, 0)
         .unwrap();
     let pasted: serde_json::Value = serde_json::from_str(&pasted).unwrap();
     assert_eq!(
         (&pasted["targetRows"], grid(&core).0),
-        (&2.into(), (3, 2)),
+        (&2.into(), (4, 2)),
         "{pasted}"
     );
 }
