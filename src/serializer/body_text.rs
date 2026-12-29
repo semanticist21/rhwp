@@ -1321,31 +1321,6 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
 
         // 글자 다음 개체까지 품은 필드는 빈 필드처럼 해당 개체를 쓴 직후 닫는다.
         let mut empty_here = empty_fields.remove(&i).unwrap_or_default();
-        // 다단락 필드의 종료 마커 — 짝 fieldBegin 이 앞 문단에 있어 `field_ranges` 가
-        // 아니라 `orphan_field_ends` 로 온다. 내지 않으면 8유닛 슬롯이 사라져 이 문단의
-        // lineseg 가 범위 밖이 되고 조판이 통째로 버려진다(01752 실측: 쪽수 1→2).
-        // `begin_ctrl_id` 가 0 이면 필드 종류를 모른다는 뜻이라 내지 않는다 — 종류를
-        // 지어내면 한글이 짝을 못 맞춘다.
-        for (index, ofe) in para
-            .orphan_field_ends
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.char_idx == i && o.begin_ctrl_id != 0)
-        {
-            let marker = FieldEndMarker {
-                ctrl_id: ofe.begin_ctrl_id,
-                memo_index: ofe.memo_index,
-                trace_index: Some(para.field_ranges.len() + index),
-            };
-            if ofe.pending_control_end(para, ctrl_idx) {
-                storage.push(&mut empty_here, (ofe.control_count - 1, marker, None))?;
-                continue;
-            }
-            trace_field_end(marker, prev_end, &mut ends);
-            try_push_field_end_ctrl(&mut code_units, marker, storage)?;
-            prev_end += 8;
-        }
-
         // ① 여기서 **끝나는** 필드의 FIELD_END — 이 자리의 무엇보다 먼저 닫는다.
         //    (그래야 같은 자리에서 시작하는 다음 필드의 BEGIN 과 뒤엉키지 않는다)
         //    아래 자리표시자 판정보다도 앞서야 한다. 필드 바로 뒤의 자동번호 공백은 이 끝
@@ -1366,6 +1341,32 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
                 try_push_field_end_ctrl(&mut code_units, marker, storage)?;
                 prev_end += 8;
             }
+        }
+
+        // 다단락 필드의 종료 마커 — 짝 fieldBegin 이 앞 문단에 있어 `field_ranges` 가
+        // 아니라 `orphan_field_ends` 로 온다. 내지 않으면 8유닛 슬롯이 사라져 이 문단의
+        // lineseg 가 범위 밖이 되고 조판이 통째로 버려진다(01752 실측: 쪽수 1→2).
+        // `begin_ctrl_id` 가 0 이면 필드 종류를 모른다는 뜻이라 내지 않는다 — 종류를
+        // 지어내면 한글이 짝을 못 맞춘다.
+        // 이 문단에서 연 필드가 안쪽이므로 같은 자리에서는 그 끝을 먼저 낸다. 문단 끝과 HWPX도 그렇다.
+        for (index, ofe) in para
+            .orphan_field_ends
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.char_idx == i && o.begin_ctrl_id != 0)
+        {
+            let marker = FieldEndMarker {
+                ctrl_id: ofe.begin_ctrl_id,
+                memo_index: ofe.memo_index,
+                trace_index: Some(para.field_ranges.len() + index),
+            };
+            if ofe.pending_control_end(para, ctrl_idx) {
+                storage.push(&mut empty_here, (ofe.control_count - 1, marker, None))?;
+                continue;
+            }
+            trace_field_end(marker, prev_end, &mut ends);
+            try_push_field_end_ctrl(&mut code_units, marker, storage)?;
+            prev_end += 8;
         }
 
         // 제목 차례 표시 — CTRL_HEADER 없는 인라인 컨트롤이라 여기서 직접 낸다.
@@ -2191,6 +2192,31 @@ mod tests {
         CharShapeRef, FieldRange, LineSeg, Paragraph, RangeTag, TitleMark,
     };
     use crate::parser::body_text::parse_body_text_section;
+
+    /// 이 문단에서 연 필드와 앞 문단에서 연 필드가 한 자리에서 닫히면 안쪽인 이 문단의 필드를 먼저 닫는다.
+    #[test]
+    fn a_field_opened_here_closes_before_one_opened_earlier() {
+        let para = Paragraph {
+            text: "가나다".into(),
+            char_offsets: vec![8, 9, 26],
+            controls: vec![Control::Field(Field {
+                field_type: FieldType::Hyperlink,
+                ctrl_id: tags::FIELD_HYPERLINK,
+                ..Default::default()
+            })],
+            field_ranges: vec![FieldRange {
+                end_char_idx: 2,
+                ..Default::default()
+            }],
+            orphan_field_ends: vec![crate::model::paragraph::OrphanFieldEnd {
+                char_idx: 2,
+                begin_ctrl_id: tags::FIELD_BOOKMARK,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(field_stream_ends(&para), [Some(10), Some(18)]);
+    }
 
     /// 간단한 텍스트 문단 라운드트립
     #[test]

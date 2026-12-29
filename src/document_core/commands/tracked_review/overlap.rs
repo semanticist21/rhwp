@@ -3,6 +3,7 @@
 //! 편집 IR은 숨은 원문을 보이는 글 사이의 조각으로 둔다. 겹친 변경의 표지는 조각 안팎을 넘나들며 짝을
 //! 이루므로, 그 변경이 닿는 조각만 문단에 펴고 표지와 글을 처리한 뒤 남은 삭제 표지대로 다시 접는다.
 use super::*;
+use crate::model::control::FieldType;
 
 /// 검토자의 결정 하나. `hidden`은 기록 번호 순서로, 글을 숨기는 기록의 종류다.
 pub(super) struct Decision {
@@ -872,6 +873,19 @@ fn erase_deleted(
     Ok(lifted)
 }
 
+/// `[from, to)`가 링크의 글 전부면 링크의 시작과 끝 표지까지 넓힌 범위. 한글은 링크 글을 모두 지우면 링크도 없앤다.
+fn whole_link(p: &Paragraph, from: u32, to: u32) -> Option<(u32, u32)> {
+    let slots = crate::serializer::body_text::control_stream_slots(p);
+    let ends = crate::serializer::body_text::field_stream_ends(p);
+    let begin = from.checked_sub(crate::model::control::CTRL_CHAR_CODE_UNITS)?;
+    let found = p.field_ranges.iter().zip(ends).any(|(range, end)| {
+        matches!(p.controls.get(range.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::Hyperlink)
+            && end == Some(to)
+            && matches!(slots.get(range.control_idx), Some(Some((at, _))) if *at == begin)
+    });
+    found.then_some((begin, to + crate::model::control::CTRL_CHAR_CODE_UNITS))
+}
+
 /// `[from, to)`의 글을 지운다. 링크처럼 나누면 되살아나지 않는 필드는 안쪽 글만 지운다.
 fn erase_span(p: &mut Paragraph, from: u32, to: u32) -> Result<(), HwpError> {
     let start = p.char_offsets.partition_point(|&at| at < from);
@@ -880,7 +894,7 @@ fn erase_span(p: &mut Paragraph, from: u32, to: u32) -> Result<(), HwpError> {
         .map(Paragraph::char_stream_len)
         .sum();
     if inside_closed_field(p, from) || inside_closed_field(p, to) {
-        // 링크 글이 하나도 남지 않는 범위는 받지 않는다.
+        // 링크 글이 하나도 남지 않는 범위는 앞에서 링크까지 넓혔다. 숨은 원문만 남는 범위는 받지 않는다.
         let within = p.field_ranges.iter().any(|r| {
             r.start_char_idx <= start
                 && stop <= r.end_char_idx
@@ -969,13 +983,20 @@ fn resolve_last(
         .iter()
         .rposition(|m| decision.begins(&m.item, pair))
         .ok_or_else(unsupported)?;
-    let (from, to) = (marks.remove(begin).pos, closing.pos);
+    let (mut from, mut to) = (marks.remove(begin).pos, closing.pos);
     let end = end - 1;
     let mut lifted = Vec::new();
     let ending = matches!(closing.item, TrackedItem::End { paraend: true, .. });
     // 지우는 삽입이 문단 끝은 두고 글만 덮으면, 그 끝을 숨기는 다른 삭제는 남아야 한다.
     let spares_end = decision.kind == tc::INSERT && !ending && meets_break && to == flat_end;
     if erase {
+        // 펴지 않은 숨은 원문이 안에 남으면 링크도 남아야 한다.
+        let hidden = |e: Option<&TrackedAt>, pos: u32| matches!(e, Some(e) if e.pos == pos && key(&e.item).is_none());
+        if let Some(link) = whole_link(p, from, to).filter(|_| {
+            !hidden(items.last(), from) && !hidden(tail.first(), to.wrapping_sub(shift))
+        }) {
+            (from, to) = link;
+        }
         if from < to && decision.kind == tc::DELETE {
             lifted = erase_deleted(p, from, to, loose_ends)?;
         } else if from < to {

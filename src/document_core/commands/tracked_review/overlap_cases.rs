@@ -288,6 +288,13 @@ fn decided(case: &Case, state: &State, id: usize, accept: bool) -> State {
         Cell::End(f) => whole.iter().any(|c| c.cell == Cell::Begin(f)),
         _ => true,
     });
+    // 한글은 글을 모두 지운 링크를 없앤다.
+    while let Some(at) = left.windows(2).position(|pair| {
+        matches!((pair[0].cell, pair[1].cell), (Cell::Begin(f), Cell::End(g))
+            if f == g && case.fields[f] == FieldType::Hyperlink)
+    }) {
+        left.drain(at..at + 2);
+    }
     left
 }
 
@@ -581,6 +588,50 @@ fn a_deletion_over_only_the_start_of_a_field_leaves_no_loose_end() {
         // 링크의 한쪽 끝에만 걸친 삭제는 아직 받지 않는다.
         found.retain(|why| field != FieldType::Hyperlink || !why.ends_with("Refused"));
         assert!(found.is_empty(), "{field:?}\n{}", found.join("\n"));
+    }
+}
+
+/// 앞 필드가 닫힌 자리에서 시작 표지가 숨은 필드가 닫히면, 두 끝 표지를 저장 순서대로 내야 숨은 시작과 짝이 맞는다.
+#[test]
+fn a_field_whose_start_is_hidden_closes_after_the_field_before_it() {
+    for field in [FieldType::Bookmark, FieldType::Hyperlink] {
+        for text in ["가<나다>(라<마)>바", "가<나다>[(라<마바)>사]아"] {
+            let deletion = usize::from(text.contains('['));
+            all_right(text, field, &[&[(deletion, false)]]);
+        }
+        all_right(
+            "가<나다>{(라<[마]바[)>]사}",
+            field,
+            &[&[(0, true), (1, false)], &[(1, false), (0, false)]],
+        );
+    }
+}
+
+/// 글을 모두 지운 책갈피와 메모는 빈 채로 남고, 링크는 한글처럼 함께 없어진다.
+#[test]
+fn a_change_over_the_whole_text_of_a_field_is_decided() {
+    let both = |id| [[(id, true)], [(id, false)]];
+    for field in FIELDS {
+        for text in [
+            "가<[나다]>라",
+            "<[나다]>",
+            "[가]<{나다}>[라]",
+            "가<[나]>¶라",
+        ] {
+            let steps = both(usize::from(text.contains('{')));
+            all_right(text, field, &[&steps[0], &steps[1]]);
+        }
+        // 안쪽 글을 지우거나 넣은 다른 변경은 바깥 삽입과 어떤 차례로 결정해도 된다.
+        let orders: Vec<[(usize, bool); 2]> = (0..8)
+            .map(|n| {
+                let [first, second] = [n & 1, (n & 1) ^ 1];
+                [(first, n & 2 != 0), (second, n & 4 != 0)]
+            })
+            .collect();
+        let orders: Vec<&[(usize, bool)]> = orders.iter().map(|o| &o[..]).collect();
+        for text in ["가<[나]{다}>라", "가<[나{다}라]>마", "[가<{나다}>라]"] {
+            all_right(text, field, &orders);
+        }
     }
 }
 
