@@ -85,6 +85,20 @@ impl DocumentCore {
             if let Some(shape) = self.joined_shape_change(section, parent, path, id)? {
                 self.decide_change(shape, false, true)?;
             }
+        } else if let Some(date) = tc::change_records(&self.document.doc_info)
+            .nth(id as usize - 1)
+            .and_then(|r| tc::change_attrs_from_record(&r.data))
+            .map(|attrs| attrs.date)
+        {
+            // 지운 문단 끝을 지닌 뒤 문단은 이어도 제 마지막 저장 문단의 모양으로 보인다.
+            let front_shape = self
+                .code_paragraph_mut(section, parent, path)?
+                .para_shape_id;
+            let (next_parent, next_path) = following(parent, path)?;
+            let next = self.code_paragraph_mut(section, next_parent, &next_path);
+            if next.is_ok_and(|p| joined_first_shape(p).is_some()) {
+                self.show_shape(section, next_parent, &next_path, front_shape, author, &date)?;
+            }
         }
         self.decide_change(id, false, true)?;
         Ok(true)
@@ -153,13 +167,7 @@ impl DocumentCore {
         {
             return Err(unsupported());
         }
-        let mut next_path = path.to_vec();
-        let next_parent = if let Some((_, _, index)) = next_path.last_mut() {
-            *index = index.checked_add(1).ok_or_else(unsupported)?;
-            parent
-        } else {
-            parent.checked_add(1).ok_or_else(unsupported)?
-        };
+        let (next_parent, next_path) = following(parent, path)?;
         let front_shape = self
             .code_paragraph_mut(section, parent, path)?
             .para_shape_id;
@@ -174,24 +182,36 @@ impl DocumentCore {
         }
         // 이은 문단은 살아남은 마지막 문단 끝의 모양으로 보인다. 앞 문단의 모양을 지키려고 한컴처럼 마지막 문단을 앞
         // 문단의 모양에 맞추고 문단 모양 변경으로 남긴다. 거절하면 그 문단의 제 모양이 돌아온다.
-        let own_shape = next.para_shape_id;
-        let aligned = own_shape != front_shape;
-        if aligned {
-            next.set_visible_shape(front_shape);
-        }
+        next.set_visible_shape(front_shape);
         let mut meta = next.capture_meta();
         // 뒤 문단도 숨은 경계로 이은 문단이면 이 경계가 여는 것은 그 첫 저장 문단이다.
         (meta.para_shape_id, meta.style_id) = next.stored_format(None);
         self.record_paragraph_boundary(section, parent, path, offset, Some(meta), author, date)?;
-        if aligned {
-            let info = &mut self.document.doc_info;
-            let author = author_record(info, author.trim())?;
-            next.record_visible_shape(|| {
-                record_with_shape(info, tc::PARA_SHAPE, author, date, Some(own_shape.into()))
-            });
-            self.finish_recorded_text(section, next_parent, &next_path, next)?;
+        self.show_shape(section, next_parent, &next_path, front_shape, author, date)
+    }
+
+    /// 문단을 `shape` 모양으로 보이고 문단 모양 변경으로 남긴다. 이미 그 모양이면 아무것도 하지 않는다.
+    fn show_shape(
+        &mut self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        shape: u16,
+        author: &str,
+        date: &str,
+    ) -> Result<(), HwpError> {
+        let mut p = self.code_paragraph_mut(section, parent, path)?.clone();
+        let own = p.para_shape_id;
+        if own == shape {
+            return Ok(());
         }
-        Ok(())
+        p.set_visible_shape(shape);
+        let info = &mut self.document.doc_info;
+        let author = author_record(info, author.trim())?;
+        p.record_visible_shape(|| {
+            record_with_shape(info, tc::PARA_SHAPE, author, date, Some(own.into()))
+        });
+        self.finish_recorded_text(section, parent, path, p)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -205,6 +225,7 @@ impl DocumentCore {
         author: &str,
         date: &str,
     ) -> Result<(), HwpError> {
+        let inserted = removed.is_none();
         let author = author.trim();
         if self.document.header.distribution
             || author.is_empty()
@@ -274,8 +295,41 @@ impl DocumentCore {
             p.join_stored_format(index + 2, format);
         }
         info.raw_stream_dirty = true;
-        self.finish_recorded_text(section, parent, path, p)
+        let split = p.split_tail.map(|tail| tail.own.0);
+        self.finish_recorded_text(section, parent, path, p)?;
+        if inserted {
+            // 붙인 문단이 지운 문단 끝을 지닌 글과 이어졌으면 첫 저장 문단만 붙인 모양이다. 기록하지 않을 때처럼 이은
+            // 문단이 그 모양으로 보이게 한다. 그런 문단을 가운데서 나눈 뒤쪽은 보이던 모양을 그대로 쓴다.
+            let (next_parent, next_path) = following(parent, path)?;
+            let pasted = (self.code_paragraph_mut(section, next_parent, &next_path))
+                .ok()
+                .and_then(|next| joined_first_shape(next))
+                .filter(|&shape| split != Some(shape));
+            if let Some(shape) = pasted {
+                self.show_shape(section, next_parent, &next_path, shape, author, date)?;
+            }
+        }
+        Ok(())
     }
+}
+
+/// 바로 뒤 문단의 자리.
+#[allow(clippy::type_complexity)]
+fn following(
+    parent: usize,
+    path: &[(usize, usize, usize)],
+) -> Result<(usize, Vec<(usize, usize, usize)>), HwpError> {
+    let mut path = path.to_vec();
+    let Some((_, _, index)) = path.last_mut() else {
+        return Ok((parent.checked_add(1).ok_or_else(unsupported)?, path));
+    };
+    *index = index.checked_add(1).ok_or_else(unsupported)?;
+    Ok((parent, path))
+}
+
+/// 숨은 문단 끝으로 이은 문단의 첫 저장 문단이 지닌 문단 모양. 보이는 모양은 마지막 저장 문단의 것이다.
+fn joined_first_shape(p: &Paragraph) -> Option<u16> {
+    Some(p.tracking.as_ref()?.first_format?.0)
 }
 
 #[cfg(test)]

@@ -207,3 +207,82 @@ fn restoring_the_deleted_paragraph_end_restores_its_format() {
         }
     }
 }
+
+fn aligns(core: &DocumentCore, place: &Place) -> Vec<String> {
+    (place.look(core).into_iter().map(|(_, align)| align)).collect()
+}
+
+/// 저장했다 다시 열어 모두 거절하면 문단마다 `original` 정렬이 돌아온다.
+fn check_rejected(core: &DocumentCore, place: &Place, original: &[&str], what: &str) {
+    let shown = place.look(core);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        for last_first in [false, true] {
+            let mut saved = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(place.look(&saved), shown, "{what}: 다시 열기");
+            decide_all(&mut saved, false, last_first);
+            assert_eq!(aligns(&saved, place), original, "{what}: 거절");
+        }
+    }
+}
+
+/// 지운 문단 끝이 있는 자리에 여러 문단을 붙이면 붙인 마지막 문단의 정렬로 보인다.
+#[test]
+fn paragraphs_pasted_at_a_deleted_end_keep_their_own_format() {
+    for in_cell in [false, true] {
+        for second in ["center", "justify"] {
+            let (mut core, place) = document(in_cell);
+            let props = format!(r#"{{"alignment":"{second}"}}"#);
+            match place.cell {
+                Some(control) => {
+                    core.apply_para_format_in_cell_native(0, place.para, control, 0, 1, &props)
+                }
+                None => core.apply_para_format_native(0, 1, &props),
+            }
+            .unwrap();
+            let original = aligns(&core, &place);
+            delete_across(&mut core, &place, 0, 2, 2);
+            let (para, path) = place.at(0);
+            let html = r#"<p>앞</p><p style="text-align:right">뒤</p>"#;
+            if place.cell.is_some() {
+                core.paste_html_in_cell_by_path_native(0, para, &path, 2, html)
+            } else {
+                core.paste_html_native(0, para, 2, html)
+            }
+            .unwrap();
+            core.record_paragraph_boundary(0, para, &path, 3, None, AUTHOR, DATE)
+                .unwrap();
+            let what = format!("칸 {in_cell}, 둘째 문단 {second}");
+            assert_eq!(
+                place.look(&core)[..2],
+                look(&[("ab앞", "Justify"), ("뒤 글", "Right")]),
+                "{what}"
+            );
+            let original: Vec<&str> = original.iter().map(String::as_str).collect();
+            check_rejected(&core, &place, &original, &what);
+        }
+    }
+}
+
+/// 넣은 문단 끝을 도로 지워 지운 끝을 지닌 문단과 이어도 앞 문단의 정렬로 보인다.
+#[test]
+fn removing_an_inserted_end_before_a_joined_paragraph_keeps_the_front_format() {
+    let (mut core, place) = document(false);
+    core.split_paragraph_native(0, 0, 2, None).unwrap();
+    core.record_paragraph_boundary(0, 0, &[], 2, None, AUTHOR, DATE)
+        .unwrap();
+    core.apply_para_format_native(0, 0, r#"{"alignment":"right"}"#)
+        .unwrap();
+    delete_across(&mut core, &place, 1, 2, 2);
+    assert_eq!(aligns(&core, &place), ["Right", "Justify", "Right"]);
+    assert!(core
+        .reverse_own_paragraph_boundary(0, 0, &[], 2, true, AUTHOR)
+        .unwrap());
+    assert_eq!(
+        place.look(&core),
+        look(&[("abcd 글", "Right"), ("셋째", "Right")])
+    );
+    check_rejected(&core, &place, &["Right", "Center", "Right"], "넣은 끝");
+}
