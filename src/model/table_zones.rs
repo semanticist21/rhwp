@@ -4,7 +4,7 @@
 //! 셀이 없는 영역을 열 때 말없이 버린다. 그래서 편집은 영역을 격자 경계로 옮긴 뒤 끝을 덮는 셀의
 //! 주소로 되돌려 적는다. 합치기·나누기·줄·칸 편집에서 영역이 옮는 자리는 한글 2024 실측과 같다.
 //!
-//! 이전 판이 저장한 파일에는 합친 셀의 가운데에서 끝나는 영역이 있다. 끝을 그 셀의 주소로 고치면 색이 셀 전체로
+//! 이전 판이 저장한 파일에는 합친 셀의 가운데에서 시작하거나 끝나는 영역이 있다. 그 셀의 주소로 고치면 색이 셀 전체로
 //! 번지므로 파일에 적힌 자리를 그대로 둔다. 셀이 없는 행을 지워 그 자리가 없어질 때만 한컴처럼 영역을 버린다.
 use super::{Cell, Table, TableZone};
 
@@ -31,7 +31,7 @@ impl Table {
         self.zones.iter().map(|zone| self.zone_area(zone)).collect()
     }
 
-    /// 자리 `area`를 덮는 영역. 끝은 거기서 함께 끝나는 셀의 주소로 적고, 빈 자리나 표 밖이면 없다.
+    /// 자리 `area`를 덮는 영역. 자리 안에서 시작해 함께 끝나는 셀이 있으면 끝을 그 셀의 주소로 적고, 빈 자리나 표 밖이면 없다.
     pub(crate) fn zone_over(&self, area: ZoneArea, border_fill_id: u16) -> Option<TableZone> {
         let [top, left, bottom, right] = area;
         let (bottom, right) = (bottom.min(self.row_count), right.min(self.col_count));
@@ -43,11 +43,13 @@ impl Table {
             .filter(|cell| {
                 cell.row.saturating_add(cell.row_span) == bottom
                     && cell.col.saturating_add(cell.col_span) == right
+                    && cell.row >= top
+                    && cell.col >= left
             })
             .map_or((bottom - 1, right - 1), |cell| (cell.row, cell.col));
         Some(TableZone {
-            start_row: top.min(end_row),
-            start_col: left.min(end_col),
+            start_row: top,
+            start_col: left,
             end_row,
             end_col,
             border_fill_id,

@@ -208,7 +208,7 @@ fn tokenize_with_spans(input: &str) -> Vec<(Token, Range<usize>)> {
 
 /// 표에서 셀이 시작하지 않는 행을 지울 때 식의 셀 주소가 같은 셀을 가리키게 고친 식. 고칠 것이 없으면 없다.
 /// `ctx`는 지우기 전의 표와 식이 든 셀이고, `above`는 경계 번호마다 그 위에 남는 행의 수다. 지운 행에는 값이
-/// 없었으므로 범위는 남은 행으로 좁히고, 지운 행만 가리키던 주소는 0으로 쓴다. 빈 셀을 세지 않는 함수(AVG·MIN 등)의
+/// 없었으므로 범위는 남은 행으로 좁히고, 지운 행만 가리키던 주소는 0으로 쓴다. 인수를 여럿 받아 빈 셀을 건너뛰는 함수(SUM·AVG 등)의
 /// 인수면 그 인수를 뺀다. 표 밖 주소처럼 읽을 수 없던 식은 그대로 두어, 다시 계산한 값과 오류가 모두 그대로다.
 pub(crate) fn formula_after_row_removal(
     formula: &str,
@@ -317,7 +317,7 @@ pub(crate) fn formula_after_row_removal(
 }
 
 /// 토큰 `address`(셀 주소나 범위)가 빈 셀을 건너뛰는 함수의 인수 하나를 통째로 이루면 (함수 이름 토큰, 인수들,
-/// 그 인수 번호). SUM은 0을 더해도 같으므로 넣지 않는다. 식은 읽을 수 있는 식이어야 한다.
+/// 그 인수 번호). 식은 읽을 수 있는 식이어야 한다.
 fn skipping_call(
     tokens: &[(Token, Range<usize>)],
     address: Range<usize>,
@@ -357,7 +357,7 @@ fn skipping_call(
     };
     if !matches!(
         function.as_str(),
-        "AVERAGE" | "AVG" | "PRODUCT" | "MIN" | "MAX" | "COUNT"
+        "SUM" | "AVERAGE" | "AVG" | "PRODUCT" | "MIN" | "MAX" | "COUNT"
     ) {
         return None;
     }
@@ -495,7 +495,9 @@ mod tests {
             ("=avg(B3, A2, A5, C6)", Some("=avg(B2, C4)")),
             ("=COUNT(B1,A2)*2", Some("=COUNT(B1)*2")),
             ("=MAX((A2),+A5,-A2,B4)", Some("=MAX(-0,B3)")),
-            ("=MIN(A2+1,SUM(A5,A3))", Some("=MIN(0+1,SUM(0,A2))")),
+            ("=MIN(A2+1,SUM(A5,A3))", Some("=MIN(0+1,SUM(A2))")),
+            ("=SUM(A2:A2,B3)", Some("=SUM(B2)")),
+            ("=SUM(A2,A5:C5)", Some("=0")),
             ("=MIN(A2, A5)+MAX(A2)", Some("=MIN()+MAX()")),
             ("=COUNT(A2)+AVG(A2:C2)+PRODUCT(A5,A2)", Some("=0+0+1")),
         ] {

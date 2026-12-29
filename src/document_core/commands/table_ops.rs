@@ -126,7 +126,8 @@ fn range_area(
 ) -> [u16; 4] {
     let (end_row, end_col) =
         (table.cell_at(end_row, end_col)).map_or((end_row, end_col), |cell| (cell.row, cell.col));
-    table.zone_area(&zone_of((start_row, start_col, end_row, end_col), 0))
+    let start = (start_row.min(end_row), start_col.min(end_col));
+    table.zone_area(&zone_of((start.0, start.1, end_row, end_col), 0))
 }
 
 /// (시작 행, 시작 열, 끝 행, 끝 열) 범위와 같은 자리를 덮는 셀 영역의 번호.

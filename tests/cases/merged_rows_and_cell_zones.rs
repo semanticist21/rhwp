@@ -975,6 +975,12 @@ fn a_zone_cut_by_an_old_merge_keeps_its_place() {
         assert_eq!(grid(&core).2, [(1, 0, 2, 2)], "{name}: 윗줄 넣기");
         assert_saves(&core, name);
     }
+    // 합친 셀(0~3행) 안의 1~3행만 칠했다. 끝은 셀의 끝과 같지만 시작은 셀의 가운데다.
+    for name in ["old-zone-inside-merge.hwp", "old-zone-inside-merge.hwpx"] {
+        let (core, _, _) = old_file(name);
+        assert_eq!(grid(&core).2, [(1, 0, 3, 0)], "{name}");
+        assert_saves(&core, name);
+    }
 }
 
 /// 아무렇게나 겹친 범위와 합치기에서도 셀이 없는 행이 없고, 합친 칸을 품지 못한 범위만 사라지며,
