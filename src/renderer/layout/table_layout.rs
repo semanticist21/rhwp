@@ -7222,6 +7222,7 @@ impl LayoutEngine {
                         table,
                         row_heights,
                         residual,
+                        self.dpi,
                     )
                 {
                     return;

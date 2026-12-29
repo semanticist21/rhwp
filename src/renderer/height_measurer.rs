@@ -6958,6 +6958,10 @@ let body_height=match nested_body_heights
             raw_table_height
         } else if table.common.treat_as_char
             && !self.session_edited
+            // HWPX와 새 문서는 편집해도 `session_edited`가 서지 않는다. 고친 칸이 있는 표의 선언
+            // 높이는 고치기 전 값이라 누를 근거가 아니다. 세로로 합친 칸의 성장분은 아래 행별
+            // 하한에도 잡히지 않아 통째로 사라진다.
+            && !table.has_edited_cell_lines()
             && !reflowed_cell_rows
             && common_h > 0.0
             && raw_table_height > common_h + shrink_threshold
@@ -7205,6 +7209,7 @@ let body_height=match nested_body_heights
                 table,
                 &mut row_heights,
                 common_h - raw_table_height,
+                self.dpi,
             ) {
                 let scale = common_h / raw_table_height;
                 for h in &mut row_heights {

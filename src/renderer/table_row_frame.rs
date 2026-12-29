@@ -21,6 +21,7 @@ pub(crate) fn fit_staggered_rowspan_height(
     table: &Table,
     row_heights: &mut [f64],
     residual: f64,
+    dpi: f64,
 ) -> bool {
     if table.common.treat_as_char
         || table.common.height_criterion != SizeCriterion::Absolute
@@ -29,10 +30,18 @@ pub(crate) fn fit_staggered_rowspan_height(
     {
         return false;
     }
-    let Some(row) = row_heights.iter().position(|&height| height == 0.0) else {
+    let mut undetermined = (0..row_heights.len()).filter(|&row| {
+        crate::renderer::layout::LayoutEngine::row_height_is_undetermined(
+            table,
+            row,
+            row_heights[row],
+            dpi,
+        )
+    });
+    let (Some(row), None) = (undetermined.next(), undetermined.next()) else {
         return false;
     };
-    if row == 0 || row + 1 == row_heights.len() || row_heights[row + 1..].contains(&0.0) {
+    if row == 0 || row + 1 == row_heights.len() {
         return false;
     }
 
@@ -46,7 +55,7 @@ pub(crate) fn fit_staggered_rowspan_height(
     if !starts_at_top || !ends_at_bottom {
         return false;
     }
-    row_heights[row] = residual;
+    row_heights[row] += residual;
     true
 }
 
