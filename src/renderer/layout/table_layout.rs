@@ -29476,16 +29476,14 @@ content_cell_y + pad_top + match cell.vertical_align {
             .render_normalization
             .borrow()
             .table_text_reflowed(child);
-        if parent_reflowed || child_reflowed {
+        if child_reflowed {
             // 이전 절대 좌표가 아닌 닫힌 원본의 로컬 소유 관계를 인증한다.
-            return child_reflowed.then(|| {
-                crate::renderer::float_placement::ParagraphFloatPlacement::from_reflowed_empty_ladder_host(
-                    para, cell.paragraphs.get(para_index + 1)?, child, origin,
-                    styles.para_styles.get(para.para_shape_id as usize)
-                        .map_or(0.0, |style| style.spacing_before),
-                    body_height, self.dpi,
-                )
-            }).flatten();
+            return crate::renderer::float_placement::ParagraphFloatPlacement::from_reflowed_empty_ladder_host(
+                para, cell.paragraphs.get(para_index + 1)?, child, origin,
+                styles.para_styles.get(para.para_shape_id as usize)
+                    .map_or(0.0, |style| style.spacing_before),
+                body_height, self.dpi,
+            );
         }
         crate::renderer::float_placement::stored_nested_host_frame(
             para,
@@ -29496,6 +29494,12 @@ content_cell_y + pad_top + match cell.vertical_align {
             self.dpi,
         )
         .or_else(|| {
+            // 부모 표식은 저장된 쪽 나눔 자리가 낡았다는 뜻이다. 앞뒤 문단의 저장 원점을 보는
+            // 아래 경로만 버린다. 고치지 않은 호스트 줄의 자리까지 버리면 다른 칸을 고쳤을 때
+            // 표가 한 줄 아래에 놓여 끝 줄이 칸 밖으로 잘린다.
+            if parent_reflowed {
+                return None;
+            }
             // 앞의 세 경로는 현재 호스트 줄과 제어 슬롯만으로 앵커를 인증한다.
             // 다른 문단의 편집은 그 지역 근거를 무효화하지 않는다. 앞뒤 문단의
             // 저장 원점을 역산하는 아래 경로는 기존 프레임 수용 조건을 유지한다.
