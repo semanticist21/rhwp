@@ -143,23 +143,45 @@ fn split_table_is_saved_at_the_height_of_its_first_page() {
             }
         }
         // 줄 수를 바꿔도 첫 쪽에 놓이는 줄 수는 그대로다.
-        for name in ["6-long-tac0-s0", "6-long-tac0-s850"] {
-            for edit in [
-                (|c, p, i| {
-                    c.insert_table_row_native(0, p, i, 0, true).unwrap();
-                }) as Edit,
-                |c, p, i| {
-                    c.delete_table_row_native(0, p, i, 0).unwrap();
-                },
-            ] {
-                let mut core = sample(&format!("{name}.{ext}"));
-                let before = size(&core);
-                let (para, control, _) = table(&core);
-                edit(&mut core, para, control);
-                for reopened in saved(&core) {
-                    assert_eq!(size(&reopened), before, "{name}.{ext}");
-                }
+        for edit in [
+            (|c, p, i| {
+                c.insert_table_row_native(0, p, i, 0, true).unwrap();
+            }) as Edit,
+            |c, p, i| {
+                c.delete_table_row_native(0, p, i, 0).unwrap();
+            },
+        ] {
+            let mut core = sample(&format!("6-long-tac0-s850.{ext}"));
+            let before = size(&core);
+            let (para, control, _) = table(&core);
+            edit(&mut core, para, control);
+            for reopened in saved(&core) {
+                assert_eq!(size(&reopened), before, "{ext}");
             }
+        }
+    }
+}
+
+#[test]
+fn tall_last_row_keeps_its_pages() {
+    // 첫 쪽 조각의 높이만 적은 표에서 여러 쪽에 걸친 마지막 행을 그 높이에 맞춰 줄이지 않는다.
+    for ext in ["hwp", "hwpx"] {
+        let mut core = sample(&format!("6-long-tac0-s0.{ext}"));
+        let (para, control, shown) = table(&core);
+        let (rows, columns) = (shown.row_count, usize::from(shown.col_count));
+        for row in (2..rows).rev() {
+            core.delete_table_row_native(0, para, control, row).unwrap();
+        }
+        for cell in columns..2 * columns {
+            core.set_cell_properties_native(0, para, control, cell, r#"{"height":400000}"#)
+                .unwrap();
+        }
+        let pages = core.page_count();
+        assert!(pages > 5, "{ext}: {pages}");
+        spacing(&mut core, para, control, 850);
+        assert!(core.page_count() >= pages, "{ext}");
+        for reopened in saved(&core) {
+            assert_eq!(reopened.page_count(), core.page_count(), "{ext}");
         }
     }
 }

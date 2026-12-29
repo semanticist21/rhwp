@@ -276,10 +276,11 @@ impl DocumentCore {
             (section_idx, parent_para_idx, control_idx),
             before.filter(|_| edited),
         );
-        // 여러 쪽에 걸친 표의 높이는 첫 쪽 조각이다. 줄 수가 바뀌어도 첫 쪽이 차 있으면 그대로다.
+        // 여러 쪽에 걸친 표의 높이는 첫 쪽 조각이다. 줄 수가 바뀌어도 첫 쪽이 차 있으면 그대로다. 간격이 없는 표는 다시
+        // 열 때 조각 높이로 칸을 낮추므로 전체 높이를 적는다.
         let first_page = {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-            table.holds_first_page_height()
+            table.spaced_first_page_height()
         } && matches!(
             self.document.sections[section_idx].paragraphs[parent_para_idx].controls.get(control_idx),
             Some(Control::Table(table))
