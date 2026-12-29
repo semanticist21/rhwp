@@ -344,6 +344,52 @@ impl Paragraph {
         }
     }
 
+    /// 보이는 문단 모양을 그 주인인 저장 문단과 함께 바꾼다.
+    pub(crate) fn set_visible_shape(&mut self, shape: u16) {
+        self.set_stored_format(self.format_owner(), (shape, self.style_id));
+    }
+
+    /// 보이는 모양의 주인인 저장 문단에 문단 모양 변경을 남긴다. 이미 기록이 있으면 처음 모양을 지키려고 그대로 둔다.
+    pub(crate) fn record_visible_shape(&mut self, change: impl FnOnce() -> u32) {
+        let owner = self.format_owner();
+        let end = self.stream_len();
+        let items = &mut self.tracking.get_or_insert_with(Default::default).items;
+        let is_break = |t: &TrackedAt| matches!(t.item, TrackedItem::Break(_));
+        let first = owner.map_or(0, |at| at + 1);
+        let last = (items[first..].iter().position(is_break)).map_or(items.len(), |at| first + at);
+        let recorded = (items[first..last].iter())
+            .any(|t| matches!(t.item, TrackedItem::Begin { kind, .. } if kind == PARA_SHAPE));
+        if recorded {
+            return;
+        }
+        let from = owner.map_or(0, |at| items[at].pos);
+        let to = items.get(last).map_or(end, |t| t.pos);
+        let change = change();
+        items.insert(
+            last,
+            TrackedAt {
+                pos: to,
+                item: TrackedItem::End {
+                    kind: PARA_SHAPE,
+                    change,
+                    mark: 0,
+                    paraend: true,
+                },
+            },
+        );
+        items.insert(
+            first,
+            TrackedAt {
+                pos: from,
+                item: TrackedItem::Begin {
+                    kind: PARA_SHAPE,
+                    change,
+                    mark: 0,
+                },
+            },
+        );
+    }
+
     /// 방금 `at`에 둔 숨은 경계로 이은 문단이 살아남은 끝의 서식 `format`을 쓰게 한다. 저장하고 다시 연 모습과 같다.
     pub(crate) fn join_stored_format(&mut self, at: usize, format: (u16, u8)) {
         let visible = (self.para_shape_id, self.style_id);

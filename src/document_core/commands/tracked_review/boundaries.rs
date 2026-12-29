@@ -32,23 +32,6 @@ impl DocumentCore {
                 == offset
         };
         let kind = if inserted { tc::INSERT } else { tc::DELETE };
-        if inserted
-            && history.items.iter().any(|entry| {
-                at_caret(entry.pos)
-                    && matches!(
-                        entry.item,
-                        TrackedItem::End {
-                            kind: tc::CHAR_SHAPE | tc::PARA_SHAPE,
-                            paraend: true,
-                            ..
-                        }
-                    )
-            })
-        {
-            return Err(HwpError::RenderError(
-                "이 문단 끝의 서식 변경을 먼저 검토해 주세요.".into(),
-            ));
-        }
         let ids = history.items.iter().enumerate().filter_map(|(i, entry)| {
             if !at_caret(entry.pos) {
                 return None;
@@ -70,6 +53,23 @@ impl DocumentCore {
         if ids.is_empty() {
             return Ok(false);
         }
+        if inserted
+            && history.items.iter().any(|entry| {
+                at_caret(entry.pos)
+                    && matches!(
+                        entry.item,
+                        TrackedItem::End {
+                            kind: tc::CHAR_SHAPE | tc::PARA_SHAPE,
+                            paraend: true,
+                            ..
+                        }
+                    )
+            })
+        {
+            return Err(HwpError::RenderError(
+                "이 문단 끝의 서식 변경을 먼저 검토해 주세요.".into(),
+            ));
+        }
         let kind = if inserted { "Insert" } else { "Delete" };
         let info = &self.document.doc_info;
         let Some(id) = ids
@@ -81,8 +81,57 @@ impl DocumentCore {
                 "이 문단 끝의 변경을 검토 창에서 먼저 수락하거나 거절해 주세요.".into(),
             ));
         };
+        if !inserted {
+            if let Some(shape) = self.joined_shape_change(section, parent, path, id)? {
+                self.decide_change(shape, false, true)?;
+            }
+        }
         self.decide_change(id, false, true)?;
         Ok(true)
+    }
+
+    /// 문단 끝 삭제(`id`)가 뒤 문단을 앞 문단의 모양에 맞추며 함께 남긴 문단 모양 기록의 번호. 같은 사람이 같은 때
+    /// 바로 이어 남긴다.
+    fn joined_shape_change(
+        &mut self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        id: u32,
+    ) -> Result<Option<u32>, HwpError> {
+        let attrs = [id, id + 1].map(|id| {
+            tc::change_records(&self.document.doc_info)
+                .nth(id as usize - 1)
+                .and_then(|r| tc::change_attrs_from_record(&r.data))
+        });
+        let [Some(deletion), Some(shape)] = attrs else {
+            return Ok(None);
+        };
+        if shape.kind != "ParaShape"
+            || (shape.author_id, &shape.date) != (deletion.author_id, &deletion.date)
+        {
+            return Ok(None);
+        }
+        let p = self.code_paragraph_mut(section, parent, path)?;
+        let items = p.tracking.as_ref().map_or(&[][..], |t| &t.items);
+        let has = |t: &TrackedAt, id: u32| match &t.item {
+            TrackedItem::Hidden(inner) => has_target(inner, id),
+            item => target(item, id),
+        };
+        // 저장 문단마다 여는 경계에서 끊는다. 지운 끝은 앞 저장 문단에, 기록은 그 뒤 저장 문단 하나에 있다.
+        let stored: Vec<&[TrackedAt]> = items
+            .split_inclusive(|t| matches!(t.item, TrackedItem::Break(_)))
+            .collect();
+        let holders = |id: u32| -> Vec<usize> {
+            (0..stored.len())
+                .filter(|&at| stored[at].iter().any(|t| has(t, id)))
+                .collect()
+        };
+        let paired = matches!(
+            (holders(id).as_slice(), holders(id + 1).as_slice()),
+            ([.., front], [behind]) if front < behind
+        );
+        Ok(paired.then_some(id + 1))
     }
 
     /// 뒤 문단의 같은 자리에 붙은 삭제 원문보다 앞에 문단 끝 기록을 놓는다.
@@ -111,8 +160,11 @@ impl DocumentCore {
         } else {
             parent.checked_add(1).ok_or_else(unsupported)?
         };
-        let next = self.code_paragraph_mut(section, next_parent, &next_path)?;
-        if !paragraph_edge(next, 0)
+        let front_shape = self
+            .code_paragraph_mut(section, parent, path)?
+            .para_shape_id;
+        let mut next = (self.code_paragraph_mut(section, next_parent, &next_path)?).clone();
+        if !paragraph_edge(&next, 0)
             || next
                 .controls
                 .iter()
@@ -120,10 +172,26 @@ impl DocumentCore {
         {
             return Err(unsupported());
         }
+        // 이은 문단은 살아남은 마지막 문단 끝의 모양으로 보인다. 앞 문단의 모양을 지키려고 한컴처럼 마지막 문단을 앞
+        // 문단의 모양에 맞추고 문단 모양 변경으로 남긴다. 거절하면 그 문단의 제 모양이 돌아온다.
+        let own_shape = next.para_shape_id;
+        let aligned = own_shape != front_shape;
+        if aligned {
+            next.set_visible_shape(front_shape);
+        }
         let mut meta = next.capture_meta();
         // 뒤 문단도 숨은 경계로 이은 문단이면 이 경계가 여는 것은 그 첫 저장 문단이다.
         (meta.para_shape_id, meta.style_id) = next.stored_format(None);
-        self.record_paragraph_boundary(section, parent, path, offset, Some(meta), author, date)
+        self.record_paragraph_boundary(section, parent, path, offset, Some(meta), author, date)?;
+        if aligned {
+            let info = &mut self.document.doc_info;
+            let author = author_record(info, author.trim())?;
+            next.record_visible_shape(|| {
+                record_with_shape(info, tc::PARA_SHAPE, author, date, Some(own_shape.into()))
+            });
+            self.finish_recorded_text(section, next_parent, &next_path, next)?;
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
