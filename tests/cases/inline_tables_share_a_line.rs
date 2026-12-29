@@ -469,3 +469,34 @@ fn text_after_moved_tables_keeps_its_place_with_space_above_paragraphs() {
         "{live:?} {saved:?}"
     );
 }
+
+#[test]
+fn a_table_paragraph_pushed_just_past_the_page_joins_the_tables_above_it() {
+    // 행을 넣어 앞 문단의 끝 표가 둘째 쪽으로 가면, 옮긴 자리가 쪽 끝을 조금 넘은 다음 문단도 그 쪽에 이어진다.
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "뒤 문단").unwrap();
+    for _ in 0..2 {
+        core.split_paragraph_native(0, 0, 0, None).unwrap();
+        for rows in [4, 2, 1] {
+            core.create_table_ex_native(0, 0, 0, rows, 2, true, Some(&[8000, 8000]), None)
+                .unwrap();
+        }
+    }
+    for _ in 0..4 {
+        core.split_paragraph_native(0, 0, 0, None).unwrap();
+    }
+    add_picture(&mut core, 0, "Right", 9000);
+    for _ in 0..26 {
+        core.split_paragraph_native(0, 0, 0, None).unwrap();
+    }
+    let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    let (para, control) = table_at(&core, 0);
+    for _ in 0..8 {
+        core.insert_table_row_native(0, para, control, 0, true)
+            .unwrap();
+    }
+    check(&core, "행 ×8");
+    let pages: Vec<usize> = boxes(&core).iter().map(Vec::len).collect();
+    assert_eq!(pages, [2, 4, 0]);
+}

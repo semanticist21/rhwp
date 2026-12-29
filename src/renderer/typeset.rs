@@ -2953,6 +2953,10 @@ pub(in crate::renderer::typeset) fn stored_vpos_overflow_defers_paragraph(
     body_bottom_px: f64,
     dpi: f64,
 ) -> bool {
+    // 앞 표가 자라 엔진이 옮긴 자리는 한컴이 적은 쪽 경계가 아니다.
+    if para.stored_flow_shifted {
+        return false;
+    }
     let first_stored = |p: &Paragraph| {
         p.line_segs
             .iter()
