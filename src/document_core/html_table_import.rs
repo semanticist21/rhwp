@@ -511,13 +511,10 @@ impl DocumentCore {
 
         // --- 3. 셀 크기 계산 ---
         // 한컴 2024·12.30은 다른 앱에서 온 표를 문단에 띄우고 바깥 여백 0.5mm를 준다. 글상자에 붙인 표는
-        // 확인한 기록이 없어 글자처럼 둔다. 앱에서 복사한 표는 아래에서 원래 배치와 여백을 되살린다.
-        let inline = self.html_tables_inline;
-        let outer_margin: i16 = if inline || html_common.is_some() {
-            283
-        } else {
-            141
-        };
+        // 확인한 기록이 없어 글자처럼 둔다. 앱에서 복사한 표(exact)는 아래에서 원래 배치와 여백을 되살리고, 배치를
+        // 싣지 않은 옛 사본은 글자처럼 둔다.
+        let inline = self.html_tables_inline || exact_geometry || html_common.is_some();
+        let outer_margin: i16 = if inline { 283 } else { 141 };
         let outer_width = common_outer
             .map(|margin| i64::from(margin.left.max(0)) + i64::from(margin.right.max(0)))
             .unwrap_or(0)

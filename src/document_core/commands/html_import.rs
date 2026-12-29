@@ -1394,13 +1394,18 @@ impl DocumentCore {
                                     let parsed_count = paragraphs.len();
                                     let para_shape_id = para.para_shape_id;
                                     paragraphs.push(para);
-                                    self.parse_table_html_at_depth(
+                                    // 앱이 글줄에 든 표로 적은 것이다. 배치 속성이 없어도 글자처럼 둔다.
+                                    let inline =
+                                        std::mem::replace(&mut self.html_tables_inline, true);
+                                    let parsed = self.parse_table_html_at_depth(
                                         &mut paragraphs,
                                         &run,
                                         width,
                                         depth,
                                         Some(para_shape_id),
-                                    )?;
+                                    );
+                                    self.html_tables_inline = inline;
+                                    parsed?;
                                     if paragraphs.len() != parsed_count + 2 {
                                         return Err(HwpError::RenderError(
                                             "문단 안 표의 내용이 올바르지 않습니다".to_string(),
