@@ -319,6 +319,11 @@ impl DocumentCore {
                     .reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)))
             })
             .ok()???;
+        // 쪽 본문보다 긴 조각은 나누지 못해 넘친 상자다. 한 쪽에 들어가는 조각의 높이가 아니므로 적지 않는다.
+        let mut pages = self.pagination.iter().flat_map(|result| &result.pages);
+        if cells.1 - cells.0 > pages.nth(page)?.layout.body_area.height {
+            return None;
+        }
         let rows = ((cells.1 - cells.0) * HWPUNIT_PER_INCH / self.dpi).round() as i64;
         u32::try_from(rows + i64::from(table.outer_cell_spacing_hu())).ok()
     }
