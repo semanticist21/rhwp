@@ -510,7 +510,14 @@ impl DocumentCore {
         let table_para_shape_id = parent_para_shape_id.unwrap_or(0);
 
         // --- 3. 셀 크기 계산 ---
-        let outer_margin: i16 = 283;
+        // 한컴 2024·12.30은 다른 앱에서 온 표를 문단에 띄우고 바깥 여백 0.5mm를 준다. 글상자에 붙인 표는
+        // 확인한 기록이 없어 글자처럼 둔다. 앱에서 복사한 표는 아래에서 원래 배치와 여백을 되살린다.
+        let inline = self.html_tables_inline;
+        let outer_margin: i16 = if inline || html_common.is_some() {
+            283
+        } else {
+            141
+        };
         let outer_width = common_outer
             .map(|margin| i64::from(margin.left.max(0)) + i64::from(margin.right.max(0)))
             .unwrap_or(0)
@@ -999,15 +1006,28 @@ impl DocumentCore {
             zones: Vec::new(),
             cells,
             cell_grid: Vec::new(),
-            page_break: TablePageBreak::None,
-            repeat_header: has_header_row,
+            // 쪽 경계에서 나눔(HWPX CELL). 표가 쪽보다 길어도 뒷줄이 다음 쪽으로 이어진다.
+            page_break: if inline {
+                TablePageBreak::None
+            } else {
+                TablePageBreak::RowBreak
+            },
+            repeat_header: !inline || has_header_row,
             caption: None,
-            // 본문에 붙이는 표는 편집기 삽입과 같은 인라인 배치를 쓴다.
-            // 아래에서 이 값으로 HWP 헤더 비트를 만들어 두 형식이 같은 배치를 읽는다.
+            // 세로 기준을 비워 두면 종이 위끝에 놓인다. 문단 기준을 적고, 아래에서 이 값으로 HWP 헤더 비트를
+            // 만들어 두 형식이 같은 배치를 읽는다.
             common: crate::model::shape::CommonObjAttr {
-                treat_as_char: true,
+                treat_as_char: inline,
+                flow_with_text: true,
+                numbering_type: crate::model::shape::ObjectNumberingType::Table,
+                margin: crate::model::Padding {
+                    left: outer_margin,
+                    right: outer_margin,
+                    top: outer_margin,
+                    bottom: outer_margin,
+                },
                 text_wrap: crate::model::shape::TextWrap::TopAndBottom,
-                vert_rel_to: crate::model::shape::VertRelTo::Page,
+                vert_rel_to: crate::model::shape::VertRelTo::Para,
                 horz_rel_to: crate::model::shape::HorzRelTo::Para,
                 vert_align: crate::model::shape::VertAlign::Top,
                 horz_align: crate::model::shape::HorzAlign::Left,
@@ -1035,6 +1055,9 @@ impl DocumentCore {
         table.common.attr = flags;
         table.raw_ctrl_data[common_obj_offsets::FLAGS].copy_from_slice(&flags.to_le_bytes());
         if let Some(mut common) = html_common {
+            // 앱에서 복사한 표는 원래 배치와 쪽 나눔을 지킨다.
+            (table.page_break, table.repeat_header) =
+                html_page_break(table_tag).unwrap_or((TablePageBreak::None, has_header_row));
             common.ctrl_id = HTML_COMMON_CTRL_MARKER;
             if common.treat_as_char {
                 common.width = total_width;
@@ -1821,6 +1844,33 @@ fn parse_floating_outer_margin(
         top: *top,
         bottom: *bottom,
     })
+}
+
+/// 복사한 표에 실은 쪽 나눔과 제목 줄 반복
+pub(crate) fn page_break_html_attr(table: &crate::model::table::Table) -> String {
+    use crate::model::table::TablePageBreak;
+    format!(
+        " data-rhwp-page-break=\"{},{}\"",
+        match table.page_break {
+            TablePageBreak::None => 0,
+            TablePageBreak::CellBreak => 1,
+            TablePageBreak::RowBreak => 2,
+        },
+        u8::from(table.repeat_header)
+    )
+}
+
+fn html_page_break(tag: &str) -> Option<(crate::model::table::TablePageBreak, bool)> {
+    use crate::model::table::TablePageBreak;
+    let value = extract_html_attr(tag, "data-rhwp-page-break")?;
+    let (page_break, repeat) = value.split_once(',')?;
+    let page_break = match page_break {
+        "0" => TablePageBreak::None,
+        "1" => TablePageBreak::CellBreak,
+        "2" => TablePageBreak::RowBreak,
+        _ => return None,
+    };
+    Some((page_break, repeat == "1"))
 }
 
 /// 태그에서 속성 문자열을 그대로 뽑는다(따옴표 양쪽 지원).

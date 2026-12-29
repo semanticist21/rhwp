@@ -1079,7 +1079,17 @@ impl DocumentCore {
                     .ok(),
                 path[path.len() - 1].1,
             );
-            let mut parsed = self.parse_html_to_paragraphs(html, width)?;
+            self.html_tables_inline =
+                self.document
+                    .sections
+                    .get(section_idx)
+                    .is_some_and(|section| {
+                        Self::cell_path_terminates_at_textbox(section, parent_para_idx, path)
+                            .is_ok_and(|text_box| text_box)
+                    });
+            let parsed = self.parse_html_to_paragraphs(html, width);
+            self.html_tables_inline = false;
+            let mut parsed = parsed?;
             super::clipboard::place_floats_for_note(&mut parsed);
             parsed
         };

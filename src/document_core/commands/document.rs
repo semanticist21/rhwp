@@ -651,6 +651,7 @@ impl DocumentCore {
             structure_heights: Default::default(),
             split_when_loaded: Default::default(),
             paste_before_object: false,
+            html_tables_inline: false,
             paste_keeps_header_footer: false,
             removed_changes: Vec::new(),
             dirty_paragraphs: Vec::new(),
