@@ -642,7 +642,8 @@ impl ParagraphTracking {
             t.pos -= at;
         }
         let open = open_ranges(&self.items);
-        for &(kind, change, mark) in &open {
+        // 안쪽 영역부터 닫아야 범위가 같아진 삽입의 안팎이 HWP에 남고, 다시 이을 때 짝이 맞는다.
+        for &(kind, change, mark) in open.iter().rev() {
             self.items.push(TrackedAt {
                 pos: at,
                 item: TrackedItem::End {
@@ -742,20 +743,26 @@ fn rename_end(items: &mut [TrackedAt], own: (u8, u32, u32), to: u32) -> bool {
     })
 }
 
-/// 열린 채 남은 영역 (종류, 기록 번호, 표지 번호).
-fn open_ranges(items: &[TrackedAt]) -> Vec<(u8, u32, u32)> {
-    let mut open: Vec<(u8, u32, u32)> = Vec::new();
-    for t in items {
-        match t.item {
-            TrackedItem::Begin { kind, change, mark } => open.push((kind, change, mark)),
-            TrackedItem::End { kind, change, .. } => {
-                if let Some(i) = open.iter().rposition(|&(k, c, _)| k == kind && c == change) {
-                    open.remove(i);
+/// 열린 채 남은 영역 (종류, 기록 번호, 표지 번호). 한쪽 끝을 지운 영역의 표지는 숨은 조각 안에 있다.
+pub(crate) fn open_ranges(items: &[TrackedAt]) -> Vec<(u8, u32, u32)> {
+    fn walk(items: &[TrackedAt], open: &mut Vec<(u8, u32, u32)>) {
+        for t in items {
+            match &t.item {
+                &TrackedItem::Begin { kind, change, mark } => open.push((kind, change, mark)),
+                &TrackedItem::End { kind, change, .. } => {
+                    if let Some(i) = open.iter().rposition(|&(k, c, _)| k == kind && c == change) {
+                        open.remove(i);
+                    }
                 }
+                TrackedItem::Hidden(hidden) => {
+                    walk(hidden.tracking.as_ref().map_or(&[], |t| &t.items), open)
+                }
+                TrackedItem::Break(_) => {}
             }
-            _ => {}
         }
     }
+    let mut open = Vec::new();
+    walk(items, &mut open);
     open
 }
 

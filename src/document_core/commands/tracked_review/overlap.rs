@@ -564,6 +564,15 @@ pub(super) fn resolve(
     decision: &Decision,
 ) -> Result<usize, HwpError> {
     let erase = (decision.kind == tc::INSERT) != decision.accept;
+    // 다른 문단에서 닫히는 범위는 글을 모두 지울 수 없다. 앞 문단만 지우고 기록을 없애면 뒤 문단의 글이 본문이 된다.
+    let left_open = |p: &Paragraph| {
+        let items = p.tracking.as_ref().map_or(&[][..], |t| &t.items);
+        let open = tc::open_ranges(items);
+        (open.iter()).any(|&(kind, change, _)| (kind, change) == (decision.kind, decision.id))
+    };
+    if erase && paragraphs.iter().any(left_open) {
+        return Err(unsupported());
+    }
     let mut count = 0;
     if decision.kind == tc::INSERT {
         for p in paragraphs.iter_mut().filter(|p| has_target(p, decision.id)) {
