@@ -3235,23 +3235,24 @@ impl HeightCursor {
             .is_some_and(|bottom| (y_offset - bottom - spacing).abs() < 0.1);
         // 그 간격만 빼면 문단이 쪽에 다 들어갈 때도 되돌리지 않는다. 마지막 줄만 새 쪽으로 밀려난다.
         let body_bottom = self.col_area_y + self.col_area_height;
-        let only_gap_overflows = (paragraphs.get(item_para))
-            .and_then(|para| para.line_segs.first().zip(para.line_segs.last()))
-            .is_some_and(|(first, last)| {
-                let lines = last.vertical_pos + last.line_height - first.vertical_pos;
-                let before = (styles.para_styles)
-                    .get(usize::from(paragraphs[item_para].para_shape_id))
-                    .map_or(0.0, |style| style.spacing_before);
-                let height = before + hwpunit_to_px(lines, self.dpi);
-                result + height > body_bottom && y_offset + height <= body_bottom
-            });
-        let trimmed = if spent || only_gap_overflows {
+        let only_gap_overflows = result >= y_offset + spacing.max(1.0) - 0.1
+            && (paragraphs.get(item_para))
+                .and_then(|para| para.line_segs.first().zip(para.line_segs.last()))
+                .is_some_and(|(first, last)| {
+                    let lines = last.vertical_pos + last.line_height - first.vertical_pos;
+                    let before = (styles.para_styles)
+                        .get(usize::from(paragraphs[item_para].para_shape_id))
+                        .map_or(0.0, |style| style.spacing_before);
+                    let height = before + hwpunit_to_px(lines, self.dpi);
+                    result + height > body_bottom && y_offset + height <= body_bottom
+                });
+        let trimmed = if spent {
             0.0
         } else {
             spacing + self.dpi / 7200.0
         };
         if self.session_edited
-            && result > y_offset + trimmed.max(8.0)
+            && (only_gap_overflows || result > y_offset + trimmed.max(8.0))
             && result > self.col_area_y + self.col_area_height * 0.85
         {
             return y_offset;
