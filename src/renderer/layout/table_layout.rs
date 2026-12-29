@@ -33950,13 +33950,14 @@ content_cell_y + pad_top + match cell.vertical_align {
                     carried,
                     styles,
                 );
+                let previous = carried.iter().find(|carry| carry.cell_index == index);
                 let units = self.cell_units(cell, table, styles).len();
                 // 쪽을 처음부터 끝까지 지나는 칸이 한 유닛도 놓지 못했으면 하나는 놓고 간다. 한/글 2024는 머리 행이
                 // 늘어 하위 표가 쪽에 다 들지 않아도 그 쪽에 그린다. 미루면 옆 행이 끝날 때까지 빈 쪽이 이어진다.
                 // ponytail: 옆 행이 글줄에서 끊겨 한 줄쯤 낮은 상자까지 온 쪽으로 본다.
                 let eu = if eu == su
                     && su < units
-                    && cell_row < start_row
+                    && (cell_row < start_row || previous.is_some())
                     && cell_end > end_row
                     && height >= page_box * 0.9
                 {
@@ -33964,7 +33965,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                 } else {
                     eu.min(units)
                 };
-                let previous = carried.iter().find(|carry| carry.cell_index == index);
                 Some(crate::renderer::pagination::StraddleCellCarry {
                     cell_index: index,
                     physical_height: previous.map_or(0.0, |carry| carry.physical_height),
