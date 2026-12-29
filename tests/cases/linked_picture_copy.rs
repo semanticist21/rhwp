@@ -157,6 +157,76 @@ fn a_loaded_link_keeps_showing_after_the_import() {
     }
 }
 
+/// 차트 파트는 레코드 없이 콘텐츠 목록에 있다. 차트가 있는 HWPX에도 연결 그림과 넣은 그림이 붙고, 그림과 차트는
+/// 저장한 뒤에도 제 자료를 가리킨다.
+#[test]
+fn pictures_are_pasted_into_a_document_with_charts() {
+    const CHART: &[u8] = include_bytes!("../fixtures/chart_blank_value/filled.hwpx");
+    let chart = |doc: &HwpDocument| doc.get_chart_data_by_index_native(0).unwrap();
+    let insert = |doc: &mut HwpDocument| {
+        let out =
+            doc.insert_picture_native(0, 0, 0, &[], PNG, 2400, 2400, 32, 32, "png", "", None, None);
+        out.unwrap();
+    };
+    // 그림마다 연결 경로와 그 그림이 보이는 바이트.
+    let shown = |doc: &HwpDocument| -> Vec<(Option<String>, Option<Vec<u8>>)> {
+        pictures(doc)
+            .into_iter()
+            .map(|(_, _, picture)| {
+                let bytes = doc.get_bin_data_image_data_native(picture.image_attr.bin_data_id);
+                let path = picture.image_attr.external_path.clone();
+                (path, bytes.ok().filter(|bytes| !bytes.is_empty()))
+            })
+            .collect()
+    };
+    let link = |bytes: Option<&[u8]>| (Some(LINK.to_string()), bytes.map(<[u8]>::to_vec));
+    let own = || (None, Some(PNG.to_vec()));
+    for (format, bytes) in SOURCES {
+        for loaded in [false, true] {
+            // 차트 문서에 그림을 먼저 넣어 두어도 같다.
+            for first in [false, true] {
+                let name = format!("{format} 읽음 {loaded} 그림 먼저 {first}");
+                let mut source = HwpDocument::from_bytes(bytes).unwrap();
+                let (_, mut linked) = copied(&mut source);
+                if loaded {
+                    let key = references(&linked)[0]["key"].as_str().unwrap().to_string();
+                    assert_eq!(linked.inject_external_image_by_key(&key, PNG, LINK), 1);
+                }
+                let mut embedded = blank();
+                insert(&mut embedded);
+                embedded.copy_selection_native(0, 0, 0, 0, 1).unwrap();
+                let embedded =
+                    HwpDocument::from_bytes(&embedded.export_clipboard_native().unwrap()).unwrap();
+
+                let mut target = HwpDocument::from_bytes(CHART).unwrap();
+                let values = chart(&target);
+                if first {
+                    insert(&mut target);
+                }
+                for fragment in [&linked, &embedded] {
+                    target.import_clipboard_native(fragment.document()).unwrap();
+                    let out = target.paste_internal_native(0, 0, 0).unwrap();
+                    assert!(out.contains("\"ok\":true"), "{name}: {out}");
+                }
+                let mut want = vec![own(), link(loaded.then_some(PNG))];
+                want.extend(first.then(own));
+                assert_eq!(shown(&target), want, "{name}");
+                assert_eq!(references(&target)[0]["loaded"], loaded, "{name}");
+                assert_eq!(chart(&target), values, "{name}");
+                want[1] = link(None);
+                for (step, saved) in [
+                    ("HWP", target.export_hwp_with_adapter_snapshot().unwrap()),
+                    ("HWPX", target.export_hwpx_native().unwrap()),
+                ] {
+                    let reopened = HwpDocument::from_bytes(&saved).unwrap();
+                    assert_eq!(shown(&reopened), want, "{name} {step}");
+                    assert_eq!(chart(&reopened), values, "{name} {step}");
+                }
+            }
+        }
+    }
+}
+
 /// 한컴처럼 HWP의 연결 그림을 HWPX로 저장하면 그림 종류를 경로에서 얻는다.
 #[test]
 fn a_link_from_hwp_is_saved_with_its_picture_type() {

@@ -589,6 +589,39 @@ impl BinData {
     }
 }
 
+/// 새 자료를 실을 자리(0 기준).
+///
+/// HWPX 차트 파트(60000+N)는 레코드 없이 목록 끝에 있고 순번이 아닌 id 로 찾는다. 새 자료를 그 앞에 실어야
+/// 콘텐츠와 레코드의 순번이 맞고, 순번으로 레코드를 찾는 연결 그림도 읽힌다.
+pub(crate) fn append_index(contents: &[BinDataContent], records: &[BinData]) -> usize {
+    let is_chart_part = |content: &&BinDataContent| {
+        content.extension == "ooxml_chart" && !records.iter().any(|r| r.storage_id == content.id)
+    };
+    contents.len() - contents.iter().rev().take_while(is_chart_part).count()
+}
+
+/// 자료 하나를 콘텐츠와 레코드 목록에 싣고 개체가 가리킬 순번(1 기준)을 준다.
+pub(crate) fn append_bin_data(
+    document: &mut super::document::Document,
+    content: BinDataContent,
+    record: BinData,
+) -> u16 {
+    let records = &mut document.doc_info.bin_data_list;
+    let at = append_index(&document.bin_data_content, records);
+    document.bin_data_content.insert(at, content);
+    records.push(record);
+    at as u16 + 1
+}
+
+/// 레코드 목록을 되돌린 뒤, `count`개이던 때부터 실은 콘텐츠를 뺀다.
+pub(crate) fn remove_appended(document: &mut super::document::Document, count: usize) {
+    let end = append_index(&document.bin_data_content, &document.doc_info.bin_data_list);
+    let added = document.bin_data_content.len().saturating_sub(count);
+    document
+        .bin_data_content
+        .drain(end.saturating_sub(added)..end);
+}
+
 /// Register embedded bytes using the shared content-position/storage-id contract.
 /// Callers that accept external batches must validate counts before registration.
 pub(crate) fn register_embedded_bin_data(
@@ -596,16 +629,15 @@ pub(crate) fn register_embedded_bin_data(
     image_data: impl Into<std::sync::Arc<[u8]>>,
     extension: &str,
 ) -> u16 {
-    let position_id = document.bin_data_content.len() as u16 + 1;
     let storage_id = document.next_bin_data_storage_id();
-    document.bin_data_content.push(BinDataContent {
+    let content = BinDataContent {
         id: storage_id,
         data: BinDataBytes::from_shared(image_data),
         extension: extension.to_string(),
-    });
+    };
     // attr: bits 0-3=1(Embedding), bits 4-5=0(Default), bits 8-9=1(Success)
     let bin_attr: u16 = 0x0101;
-    document.doc_info.bin_data_list.push(BinData {
+    let record = BinData {
         raw_data: None,
         attr: bin_attr,
         data_type: BinDataType::Embedding,
@@ -615,7 +647,8 @@ pub(crate) fn register_embedded_bin_data(
         rel_path: None,
         storage_id,
         extension: Some(extension.to_string()),
-    });
+    };
+    let position_id = append_bin_data(document, content, record);
     document.doc_info.raw_stream = None; // DocInfo 재직렬화
                                          // [#3315] 여기서 bin_data_epoch 를 올리지 않는다 — 새 id 를 덧붙일 뿐 기존
                                          // id→바이트는 그대로다. 올리면 무관한 그림의 소비자 캐시까지 함께 버려진다.

@@ -3,8 +3,8 @@ use crate::{
     error::HwpError,
     model::{
         bin_data::{
-            link_content_matches_record, link_slot, BinData, BinDataBytes, BinDataContent,
-            BinDataType,
+            append_index, link_content_matches_record, link_slot, BinData, BinDataBytes,
+            BinDataContent, BinDataType,
         },
         document::Document,
     },
@@ -26,6 +26,7 @@ pub(super) fn prepare(
         source,
         target,
         meter,
+        base: append_index(&target.bin_data_content, &target.doc_info.bin_data_list),
         remaining: byte_limit,
         source_map: BTreeMap::new(),
         target_bytes: BTreeMap::new(),
@@ -59,6 +60,8 @@ struct Pool<'a> {
     source: &'a Document,
     target: &'a Document,
     meter: &'a mut Meter,
+    /// 새로 덧붙일 자료의 첫 자리.
+    base: usize,
     remaining: usize,
     source_map: BTreeMap<usize, (u16, u16)>,
     target_bytes: BTreeMap<usize, Arc<[u8]>>,
@@ -110,10 +113,10 @@ impl Pool<'_> {
     /// 새로 덧붙일 자료의 순번. 저장 번호로도 쓴다.
     fn next_ordinal(&mut self, result: &Resources) -> Result<u16, HwpError> {
         // Appending both lists preserves every old ordinal; do not repair or reorder target entries.
-        if self.target.bin_data_content.len() != self.target.doc_info.bin_data_list.len() {
+        if self.base != self.target.doc_info.bin_data_list.len() {
             return Err(invalid("target BinData lists are not aligned for append"));
         }
-        let ordinal = u16::try_from(self.target.bin_data_content.len() + result.binaries.len() + 1)
+        let ordinal = u16::try_from(self.base + result.binaries.len() + 1)
             .map_err(|_| invalid("image ordinal exceeds u16"))?;
         for id in self
             .target
@@ -240,7 +243,7 @@ impl Pool<'_> {
                     && candidate.data.load_limited_shared(bytes.len()).as_deref()
                         == Some(bytes.as_ref())
                 {
-                    matched = Some((self.target.bin_data_content.len() + i, candidate.id));
+                    matched = Some((self.base + i, candidate.id));
                     break;
                 }
             }
