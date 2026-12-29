@@ -850,8 +850,14 @@ struct SplitText {
 }
 
 impl SplitText {
-    /// `edit`는 1번이 지운 글자 범위이거나, 빈 범위면 그 자리에 `XY`를 넣는다.
     fn new(in_cell: bool, edit: std::ops::Range<usize>) -> Self {
+        let mut text = Self::typed(in_cell);
+        text.edit(edit);
+        text
+    }
+
+    /// 0번이 `가나다라` 안에 `ABCDEF`를 넣은 문서.
+    fn typed(in_cell: bool) -> Self {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
         let cell = in_cell.then(|| {
@@ -868,23 +874,51 @@ impl SplitText {
         .unwrap();
         let mut letters: Vec<Typed> = "가나ABCDEF다라".chars().map(|c| (c, None, None)).collect();
         letters[2..8].iter_mut().for_each(|c| c.1 = Some(0));
-        let mut record = |from: usize, to: usize, text: &str, who: &str| {
-            core.record_text_edit(0, para, &path, from, to, text, who, WHEN, true)
-                .unwrap();
-        };
-        record(2, 2, "ABCDEF", "사람0");
-        if edit.is_empty() {
-            record(edit.start, edit.start, "XY", "사람1");
-            letters.splice(edit.clone(), ['X', 'Y'].map(|c| (c, Some(1), None)));
-        } else {
-            record(edit.start, edit.end, "", "사람1");
-            letters[edit].iter_mut().for_each(|c| c.2 = Some(1));
-        }
-        Self {
+        let mut text = Self {
             core,
             letters,
             cell,
+        };
+        text.record(0, 2..2, "ABCDEF", 0).unwrap();
+        text
+    }
+
+    fn record(
+        &mut self,
+        line: usize,
+        at: std::ops::Range<usize>,
+        text: &str,
+        who: usize,
+    ) -> Result<(), HwpError> {
+        let (para, path) = place(self.cell, line);
+        let who = format!("사람{who}");
+        (self.core).record_text_edit(0, para, &path, at.start, at.end, text, &who, WHEN, true)
+    }
+
+    /// `edit`는 1번이 지운 글자 범위이거나, 빈 범위면 그 자리에 `XY`를 넣는다.
+    fn edit(&mut self, edit: std::ops::Range<usize>) {
+        if edit.is_empty() {
+            self.record(0, edit.clone(), "XY", 1).unwrap();
+            (self.letters).splice(edit, ['X', 'Y'].map(|c| (c, Some(1), None)));
+        } else {
+            self.record(0, edit.clone(), "", 1).unwrap();
+            self.letters[edit].iter_mut().for_each(|c| c.2 = Some(1));
         }
+    }
+
+    /// 다른 사람의 표지가 없는 0번의 글 `at`을 0번이 지운다. 그 글만 흔적 없이 사라져야 한다.
+    fn erase(&mut self, line: usize, at: std::ops::Range<usize>) -> Result<(), HwpError> {
+        self.record(line, at.clone(), "", 0)?;
+        let (mut row, mut shown) = (0, 0);
+        self.letters.retain(|c| {
+            let gone = row == line && c.0 != '¶' && c.2.is_none() && {
+                shown += 1;
+                at.contains(&(shown - 1))
+            };
+            row += usize::from(c.0 == '¶');
+            !gone
+        });
+        Ok(())
     }
 
     /// `line`번째 문단의 보이는 글자 `at` 앞에서 나눈다. 그 자리에 숨은 글은 어느 문단에 있어도 된다.
@@ -900,15 +934,16 @@ impl SplitText {
         self.letters.insert(next, ('¶', None, None));
     }
 
-    /// 2번이 첫 문단의 `at`에서 나눈 것을 기록한다.
-    fn enter(&mut self, at: usize) {
-        self.split(0, at);
-        let (para, path) = place(self.cell, 0);
+    /// `who`가 `line`번째 문단의 `at`에서 나눈 것을 기록한다.
+    fn enter(&mut self, line: usize, at: usize, who: usize) {
+        self.split(line, at);
+        let (para, path) = place(self.cell, line);
+        let name = format!("사람{who}");
         (self.core)
-            .record_paragraph_boundary(0, para, &path, at, None, "사람2", WHEN)
+            .record_paragraph_boundary(0, para, &path, at, None, &name, WHEN)
             .unwrap();
-        let end = self.letters.iter_mut().find(|c| c.0 == '¶').unwrap();
-        end.1 = Some(2);
+        let mut ends = self.letters.iter_mut().filter(|c| c.0 == '¶');
+        ends.nth(line).unwrap().1 = Some(who);
     }
 
     fn join(&mut self, line: usize) {
@@ -1132,7 +1167,7 @@ fn entered_everywhere(index: usize, mut text: SplitText) -> Vec<String> {
     let letters = text.letters.clone();
     let undo = text.core.save_snapshot_native();
     for at in 1..letters.iter().filter(|c| c.2.is_none()).count() {
-        text.enter(at);
+        text.enter(0, at, 2);
         text.check(&format!("{index}번 기록한 자리 {at}"), THREE, &mut found);
         text.core.restore_snapshot_native(undo).unwrap();
         text.letters.clone_from(&letters);
@@ -1144,7 +1179,7 @@ fn entered_everywhere(index: usize, mut text: SplitText) -> Vec<String> {
 #[test]
 fn an_insertion_left_open_across_paragraphs_is_not_half_rejected() {
     let mut text = SplitText::new(false, 2..3);
-    text.enter(5);
+    text.enter(0, 5, 2);
     let paragraphs = &mut text.core.document.sections[0].paragraphs;
     let [front, back] = [0, 1].map(|at| paragraphs[at].tracking.clone().unwrap());
     let mark = |entry: &TrackedAt, begin: bool| match entry.item {
@@ -1165,4 +1200,175 @@ fn an_insertion_left_open_across_paragraphs_is_not_half_rejected() {
     }
     // HWP는 이어진 범위를 문단마다 나누어 적는다.
     assert_eq!(text.decide(opened(&hwp), &[(0, false), (1, false)]), None);
+}
+
+/// 나눈 문단들에 걸친 자기 삽입에서 한 문단의 글을 모두 지우면 그 글만 사라지고 다른 문단의 글은 삽입으로 남아야 한다.
+#[test]
+fn deleting_one_piece_of_an_own_insertion_keeps_the_others() {
+    let steps: &[&[(usize, bool)]] = &[
+        &[(0, false), (1, false), (2, false), (3, false)],
+        &[(2, false), (3, true), (1, true), (0, false)],
+        &[(3, false), (0, true), (2, false), (1, false)],
+    ];
+    // 조각마다 (문단, 보이는 글자 범위)
+    type Piece = (usize, std::ops::Range<usize>);
+    let mut texts: Vec<(String, SplitText, Vec<Piece>)> = Vec::new();
+    for in_cell in [false, true] {
+        for enter in [false, true] {
+            let name = format!("칸 {in_cell} 엔터 기록 {enter}");
+            let cut = |text: &mut SplitText, line, at, who| match enter {
+                true => text.enter(line, at, who),
+                false => text.split(line, at),
+            };
+            let mut two = SplitText::typed(in_cell);
+            cut(&mut two, 0, 5, 2);
+            texts.push((format!("{name} 둘"), two, vec![(0, 2..5), (1, 0..3)]));
+            let mut three = SplitText::typed(in_cell);
+            cut(&mut three, 0, 4, 2);
+            cut(&mut three, 1, 2, 3);
+            let pieces = vec![(0, 2..4), (1, 0..2), (2, 0..2)];
+            texts.push((format!("{name} 셋"), three, pieces));
+            // 앞 조각 안에 다른 사람의 삭제나 삽입이 있다.
+            let mut deleted = SplitText::new(in_cell, 3..4);
+            cut(&mut deleted, 0, 4, 2);
+            texts.push((format!("{name} 앞 조각에 삭제"), deleted, vec![(1, 0..3)]));
+            let mut nested = SplitText::new(in_cell, 4..4);
+            cut(&mut nested, 0, 7, 2);
+            texts.push((format!("{name} 앞 조각에 삽입"), nested, vec![(1, 0..3)]));
+        }
+        // 안쪽 삽입을 수락하면 한 문단에서 두 조각이 된다.
+        let mut same = SplitText::new(in_cell, 5..5);
+        let inner = number(&same.core.document, 1).unwrap();
+        same.core.decide_text_change(inner, true).unwrap();
+        same.letters
+            .iter_mut()
+            .for_each(|c| c.1 = c.1.filter(|&by| by == 0));
+        texts.push((
+            format!("칸 {in_cell} 한 문단"),
+            same,
+            vec![(0, 2..5), (0, 7..10)],
+        ));
+    }
+    let found = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for (name, text, pieces) in texts {
+            let found = &found;
+            let work = move || {
+                let documents = saved(&text.core.document).map(|bytes| opened(&bytes));
+                let [hwp, hwpx] = documents;
+                let mut wrong = Vec::new();
+                for (form, document) in [
+                    ("열린", text.core.document.clone()),
+                    ("HWP", hwp),
+                    ("HWPX", hwpx),
+                ] {
+                    let mut core = DocumentCore::new_empty();
+                    core.set_document(document);
+                    let text = SplitText {
+                        core,
+                        letters: text.letters.clone(),
+                        cell: text.cell,
+                    };
+                    wrong.extend(erase_pieces(
+                        &format!("{name} {form}"),
+                        text,
+                        &pieces,
+                        steps,
+                    ));
+                }
+                found.lock().unwrap().extend(wrong);
+            };
+            let builder = std::thread::Builder::new().stack_size(64 << 20);
+            builder.spawn_scoped(scope, work).unwrap();
+        }
+    });
+    let found = found.into_inner().unwrap();
+    let shown = &found[..found.len().min(200)];
+    assert!(found.is_empty(), "{}\n{}", found.len(), shown.join("\n"));
+}
+
+/// 조각마다 한꺼번에, 뒤에서부터, 앞에서부터 한 글자씩 지우고 되돌린 뒤 다시 지운다. 마지막에는 모든 조각을 지운다.
+fn erase_pieces(
+    name: &str,
+    mut text: SplitText,
+    pieces: &[(usize, std::ops::Range<usize>)],
+    steps: &[&[(usize, bool)]],
+) -> Vec<String> {
+    let mut found = Vec::new();
+    let letters = text.letters.clone();
+    let whole = text.history();
+    let undo = text.core.save_snapshot_native();
+    for (line, at) in pieces {
+        let back: Vec<_> = at.clone().rev().map(|i| i..i + 1).collect();
+        let front = vec![at.start..at.start + 1; at.len()];
+        let mut left = Vec::new();
+        for (way, cuts) in [
+            ("한꺼번에", vec![at.clone()]),
+            ("뒤에서", back),
+            ("앞에서", front),
+        ] {
+            let name = format!("{name} {line}째 {at:?} {way}");
+            let erased = (cuts.into_iter()).try_for_each(|cut| text.erase(*line, cut));
+            if let Err(why) = erased {
+                found.push(format!("{name} {why}"));
+            }
+            text.check(&name, steps, &mut found);
+            left.push(text.history());
+            text.core.restore_snapshot_native(undo).unwrap();
+            text.letters.clone_from(&letters);
+            if text.history() != whole {
+                found.push(format!("{name} 되돌린 기록"));
+            }
+        }
+        if left.iter().any(|history| *history != left[0]) {
+            found.push(format!(
+                "{name} {line}째 지운 방법마다 기록이 다르다 {left:?}"
+            ));
+        }
+    }
+    for (line, at) in pieces.iter().rev() {
+        if let Err(why) = text.erase(*line, at.clone()) {
+            found.push(format!("{name} 모두 {why}"));
+        }
+    }
+    text.check(&format!("{name} 모두"), steps, &mut found);
+    let own = |c: &Typed| c.1 == Some(0);
+    if text.letters.iter().any(own) != number(&text.core.document, 0).is_some() {
+        found.push(format!("{name} 모두 지운 뒤 남은 기록 {}", text.history()));
+    }
+    found
+}
+
+/// 0번이 다시 나눈 문단에서 엔터까지 0번의 것이거나, 지우는 조각 안에 다른 사람의 표지가 있어도 앞 문단의 글이 남는다.
+#[test]
+fn deleting_a_piece_never_touches_the_paragraph_before_it() {
+    for in_cell in [false, true] {
+        // 표지가 없는 것, 1번이 E를 지운 것, 1번이 D 뒤에 `XY`를 넣은 것
+        for edit in [None, Some(6..7), Some(6..6)] {
+            let mut text = SplitText::typed(in_cell);
+            if let Some(edit) = edit.clone() {
+                text.edit(edit);
+            }
+            text.enter(0, 5, 0);
+            let visible = |text: &SplitText, document: &Document| -> Vec<String> {
+                let lines = lines(document, text.cell.is_some()).iter();
+                lines.map(|p| p.text.clone()).collect()
+            };
+            let mut line = visible(&text, &text.core.document)[1].clone();
+            let undo = text.core.save_snapshot_native();
+            let before = text.history();
+            while let Some(at) = line.chars().position(|c| c.is_ascii_uppercase()) {
+                text.record(1, at..at + 1, "", 0).unwrap();
+                line.remove(line.char_indices().nth(at).unwrap().0);
+                let want = ["가나ABC".to_string(), line.clone()];
+                let document = &text.core.document;
+                assert_eq!(visible(&text, document), want, "{in_cell} {edit:?}");
+                for bytes in saved(document) {
+                    assert_eq!(visible(&text, &opened(&bytes)), want, "{in_cell} {edit:?}");
+                }
+            }
+            text.core.restore_snapshot_native(undo).unwrap();
+            assert_eq!(text.history(), before);
+        }
+    }
 }
