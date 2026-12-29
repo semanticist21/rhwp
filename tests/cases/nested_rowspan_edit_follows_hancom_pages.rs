@@ -29,6 +29,8 @@
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::paint::{LayerNode, LayerNodeKind, PaintOp, RenderProfile};
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::wasm_api::HwpDocument;
 
 const TYPED: (usize, usize) = (39, 3);
@@ -451,6 +453,35 @@ fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+#[test]
+fn every_child_row_is_drawn_once_after_typing_and_reopening() {
+    // 조각마다 병합 칸의 몫을 따로 어림해 다시 연 문서가 하위 표를 두 쪽에 그리거나 빠뜨렸다.
+    for (cell, repeat) in [(36, 12), (37, 1), (41, 1), (41, 4)] {
+        let mut doc = open("cell-spacing-0");
+        doc.insert_text_in_cell_by_path(
+            0,
+            1,
+            &[(0, 2, 0), (1, cell, 0)],
+            0,
+            &SENTENCE.repeat(repeat),
+        )
+        .expect("입력");
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+            for text in ["A0", "A1", "B0", "B1"] {
+                let pages = pages_drawing(doc, text);
+                assert_eq!(
+                    pages.len(),
+                    1,
+                    "칸 {cell} ×{repeat} {case} {text}: {pages:?}"
+                );
+            }
+        }
+    }
+}
+
 /// 칸 하나의 첫 문단 앞에 문장을 `repeat`번 넣은 칸 간격 150HU 문서.
 fn wide_spacing_typed(cell: usize, repeat: usize) -> HwpDocument {
     // 편집하지 않아도 글자가 겹쳐 그려지는 문서라 `samples`의 글자 겹침 검사에서 뺀다.
@@ -470,13 +501,10 @@ fn wide_spacing_typed(cell: usize, repeat: usize) -> HwpDocument {
 }
 
 #[test]
-#[ignore = "병합 칸의 낡은 저장 쪽 원점을 가리지 못해 하위 표를 2쪽에 둔다"]
 fn child_table_moves_to_the_page_with_room_when_cell_spacing_grew() {
     // 저장 뒤 칸 간격만 넓힌 문서라 병합 칸의 저장 쪽 원점이 낡았다. 한/글 12.30은 옆 칸에 글을
-    // 넣어도 하위 표 두 행(A0·A1)을 3쪽에 둔다. `kept_page_origin_beside_grown_cell`이 원점 앞의
-    // 내용을 2쪽에 남긴다. 칸 간격 0의 칸 40은 첫 조각 상자(68.3px)가 같은데도 2쪽이 맞아 상자
-    // 높이로는 가를 수 없다. 표 높이가 칸 간격을 담지 못한다는 저장 증거를 입력 뒤에 견주는 시도는
-    // 결과를 바꾸지 못했다. 그 쪽에 남은 높이를 조각 컷까지 넘겨야 한다.
+    // 넣어도 하위 표 두 행(A0·A1)을 3쪽에 둔다. 칸 간격 0의 칸 40은 첫 조각 상자(68.3px)가 같은데도
+    // 2쪽이 맞다. 둘을 가르는 것은 병합 칸 위끝에서 쪽 끝까지 남은 높이다.
     for (cell, repeat) in [
         (40, 1),
         (40, 2),
@@ -494,7 +522,147 @@ fn child_table_moves_to_the_page_with_room_when_cell_spacing_grew() {
 }
 
 #[test]
-#[ignore = "편집하지 않았거나 다시 연 문서는 다른 배치 경로가 하위 표를 2·3쪽에 겹쳐 그리거나 빠뜨린다"]
+fn a_grown_row_beside_a_row_span_cell_splits_at_its_lines() {
+    // 병합 칸이 시작하는 행의 옆 칸(칸 40)이 네 줄 넘게 자라도 한/글 12.30은 3쪽이다. 종전에는 그 행을
+    // 통째로 3쪽에 넘겨 마지막 행이 4쪽으로 밀렸다.
+    let doc = wide_spacing_typed(40, 4);
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    let hwpx = HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+    for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+        assert_eq!(doc.page_count(), 3, "{case}");
+        for text in ["A0", "A1", "B0", "B1"] {
+            assert_eq!(pages_drawing(doc, text), [2], "{case} {text}");
+        }
+    }
+}
+
+/// 칸이나 종이의 아래쪽 밖에 놓여 보이지 않는 글.
+fn hidden_text(doc: &HwpDocument) -> Vec<(u32, String)> {
+    fn walk(node: &RenderNode, bottom: f64, page: u32, hidden: &mut Vec<(u32, String)>) {
+        let bbox = &node.bbox;
+        let bottom = match &node.node_type {
+            RenderNodeType::TableCell(cell) if cell.clip => bottom.min(bbox.y + bbox.height),
+            RenderNodeType::TextRun(run) => {
+                if !run.text.trim().is_empty() && bbox.y + bbox.height / 2.0 > bottom + 0.5 {
+                    hidden.push((page, run.text.to_string()));
+                }
+                bottom
+            }
+            _ => bottom,
+        };
+        for child in &node.children {
+            walk(child, bottom, page, hidden);
+        }
+    }
+    let mut hidden = Vec::new();
+    for page in 0..doc.page_count() {
+        let tree = doc.build_page_render_tree(page).expect("렌더 트리");
+        let paper = &tree.root.bbox;
+        walk(&tree.root, paper.y + paper.height, page, &mut hidden);
+    }
+    hidden
+}
+
+#[test]
+fn the_last_line_of_a_split_row_span_cell_stays_visible() {
+    // 저장한 한 줄이 이 글꼴에서 두 줄로 접히면 병합 칸의 첫 조각이 저장 높이보다 길어진다. 행
+    // 상자에서 자르면 마지막 줄이 어느 쪽에도 보이지 않는다.
+    for (cell, repeat) in [(40, 0), (56, 2)] {
+        let doc = wide_spacing_typed(cell, repeat);
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp)] {
+            let hidden = hidden_text(doc);
+            assert!(hidden.is_empty(), "칸 {cell} ×{repeat} {case}: {hidden:?}");
+        }
+    }
+}
+
+#[test]
+fn a_merged_cell_cut_between_its_lines_draws_the_rest_on_the_next_page() {
+    // 중첩 표의 병합 칸(산림병해/충 방제)이 두 줄 사이에서 나뉘는 쪽을 빈 블록 컷으로 보고 건너뛰면,
+    // 다음 쪽이 앞쪽에서 그린 줄을 몰라 남은 줄이 어느 쪽에도 나오지 않았다.
+    let mut doc = HwpDocument::new(&std::fs::read("samples/docs1094/82846.hwpx").expect("표본"))
+        .expect("열기");
+    let lines = |doc: &HwpDocument| -> usize {
+        (0..doc.page_count())
+            .map(|page| {
+                let tree = doc.build_page_render_tree(page).expect("렌더 트리");
+                count_text(&tree.root, "충 방제")
+            })
+            .sum()
+    };
+    let before = lines(&doc);
+    assert!(before > 0, "표본에 병합 칸의 둘째 줄이 있다");
+    doc.insert_text_in_cell_by_path(0, 15, &[(0, 2, 53), (0, 7, 0)], 0, &SENTENCE.repeat(9))
+        .expect("입력");
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    let hwpx = HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+    for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+        assert_eq!(lines(doc), before, "{case}");
+    }
+}
+
+/// `text`로 그린 글 조각의 수.
+fn count_text(node: &RenderNode, text: &str) -> usize {
+    let own = matches!(&node.node_type, RenderNodeType::TextRun(run) if run.text.trim() == text);
+    usize::from(own)
+        + node
+            .children
+            .iter()
+            .map(|child| count_text(child, text))
+            .sum::<usize>()
+}
+
+#[test]
+fn a_guide_text_does_not_push_the_last_line_out_of_a_grown_row_span_cell() {
+    // 누름틀 안내문은 화면에서만 한 줄을 더 차지한다. 병합 칸의 작은 표가 자라 행에 남는 자리가 없을 때
+    // 그 줄만큼 뒤 문단을 밀면 마지막 줄(가능성)이 칸 아래로 잘린다.
+    for file in [
+        "samples/nested-rowspan-edit/cell-spacing-0.hwp",
+        "tests/fixtures/nested-rowspan-edit/cell-spacing-150.hwp",
+        "samples/nested-rowspan-edit/cell-spacing-600.hwp",
+    ] {
+        for (para, cell) in [(2, 0), (4, 1)] {
+            let mut doc = HwpDocument::new(&std::fs::read(file).expect("표본")).expect("열기");
+            let path = [(0, 2, 0), (1, 39, para), (0, cell, 0)];
+            doc.insert_text_in_cell_by_path(0, 1, &path, 0, &SENTENCE.repeat(2))
+                .expect("입력");
+            let hwp =
+                HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+            for (case, doc) in [("편집 중", &doc), ("hwp", &hwp)] {
+                let hidden = hidden_text(doc);
+                assert!(hidden.is_empty(), "{file} {path:?} {case}: {hidden:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_taller_than_the_page_is_split_after_typing_and_after_reopening() {
+    // 병합 칸이 시작하는 행이 쪽보다 길게 자라면 종전에는 2588px 상자 하나로 그려 넘친 글이 종이
+    // 밖으로 나갔다. 편집 중에는 글줄에서 나누고, 저장본은 적어 둔 쪽 시작마다 나눈다. 다시 연 행이
+    // 한 쪽에 들어가면(×2) 되감긴 줄까지 센 높이로 가운데 정렬해 끝 줄이 칸 밖으로 밀리지 않는다.
+    let policy = "samples/issue9040/1371000-policy-research-application.hwp";
+    let review = "samples/task2097/21217935_simsa_jipyo.hwp";
+    for (file, para, path, repeat) in [
+        (policy, 107, [(0, 11, 42), (0, 61, 0)], 9),
+        (review, 3, [(0, 24, 4), (0, 2, 0)], 2),
+        (review, 3, [(0, 24, 4), (0, 2, 0)], 9),
+    ] {
+        let mut doc = HwpDocument::new(&std::fs::read(file).expect("표본")).expect("열기");
+        doc.insert_text_in_cell_by_path(0, para, &path, 0, &SENTENCE.repeat(repeat))
+            .expect("입력");
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+            let hidden = hidden_text(doc);
+            assert!(hidden.is_empty(), "{file} ×{repeat} {case}: {hidden:?}");
+        }
+    }
+}
+
+#[test]
 fn child_table_is_drawn_once_when_cell_spacing_grew_and_nothing_was_edited() {
     for (cell, repeat) in [(40, 0), (40, 1), (42, 1), (43, 4)] {
         let doc = wide_spacing_typed(cell, repeat);
@@ -508,5 +676,205 @@ fn child_table_is_drawn_once_when_cell_spacing_grew_and_nothing_was_edited() {
                 );
             }
         }
+    }
+}
+
+/// 인쇄한 쪽에서 칸 39 문단마다 첫 글자의 위끝. 하위 표는 첫 칸 글로 읽는다. 화면 배치에는 인쇄하지
+/// 않는 누름틀 안내문 줄이 더 있어 한/글 인쇄와 견줄 수 없다.
+fn row_span_cell_tops(doc: &HwpDocument, page: u32) -> [Option<f64>; 4] {
+    fn walk(node: &LayerNode, tops: &mut [Option<f64>; 4]) {
+        let ops = match &node.kind {
+            LayerNodeKind::Group { children, .. } => {
+                children.iter().for_each(|child| walk(child, tops));
+                return;
+            }
+            LayerNodeKind::ClipPath { child, .. } | LayerNodeKind::ClipRect { child, .. } => {
+                return walk(child, tops);
+            }
+            LayerNodeKind::Leaf { ops } => ops,
+        };
+        for op in ops {
+            let PaintOp::TextRun { bbox, run, .. } = op else {
+                continue;
+            };
+            let path = run.cell_context.as_ref().map_or(&[][..], |ctx| &ctx.path);
+            if path.len() < 2 || path[1].cell_index != TYPED.0 || run.text.trim().is_empty() {
+                continue;
+            }
+            let slot = match (path.len(), path[1].cell_para_index, run.text.trim()) {
+                (_, _, "A0") => 0,
+                (2, 3, _) => 1,
+                (_, _, "B0") => 2,
+                (2, 4, _) => 3,
+                _ => continue,
+            };
+            tops[slot].get_or_insert(bbox.y);
+        }
+    }
+    let mut tops = [None; 4];
+    let page = doc.build_page_layer_tree_with_profile(page, RenderProfile::Print);
+    walk(&page.expect("쪽").root, &mut tops);
+    tops
+}
+
+#[test]
+fn a_continued_row_span_cell_keeps_the_order_and_place_of_its_paragraphs() {
+    // 저장 뒤 칸 간격만 넓혀 병합 칸의 저장 줄 위치가 낡은 두 문서다. 한/글 12.30 인쇄에서 이어진
+    // 조각은 A0 표, "같음", B0 표, "가능성" 차례로 25.6px, 25.6px, 16px 간격이고 칸 가운데에 놓인다
+    // (칸 간격 150의 A0는 202px). 종전에는 표 B0을 "가능성" 아래에 그리고 조각을 칸 위끝에 붙였다.
+    let bytes = std::fs::read("tests/fixtures/nested-rowspan-edit/cell-spacing-150.hwp");
+    let wide = HwpDocument::new(&bytes.expect("표본")).expect("열기");
+    let wider = open("cell-spacing-600");
+    for (case, doc) in [("150", &wide), ("600", &wider)] {
+        let [Some(a), Some(same), Some(b), Some(possible)] = row_span_cell_tops(doc, 2) else {
+            panic!("{case}: 네 문단이 3쪽에 놓인다");
+        };
+        for (gap, hancom) in [(same - a, 25.6), (b - same, 25.6), (possible - b, 16.0)] {
+            assert!(
+                (gap - hancom).abs() < 1.0,
+                "{case}: {a} {same} {b} {possible}"
+            );
+        }
+    }
+    let a = row_span_cell_tops(&wide, 2)[0].expect("A0");
+    assert!((a - 201.8).abs() < 4.0, "칸 간격 150 A0 {a}");
+
+    // 넷째 문단에 글을 길게 넣어 다음 쪽이 그 문단의 가운데 줄에서 시작해도 B0은 "가능성" 위에 있다.
+    for (case, mut doc) in [("150", wide), ("600", wider)] {
+        type_long_text(&mut doc);
+        let tops = (3..doc.page_count())
+            .map(|page| row_span_cell_tops(&doc, page))
+            .find(|tops| tops[2].is_some());
+        let Some([_, _, Some(b), Some(possible)]) = tops else {
+            panic!("{case}: 표 B와 그 문단의 글이 한 쪽에 놓인다");
+        };
+        assert!((possible - b - 16.0).abs() < 1.0, "{case}: {b} {possible}");
+    }
+}
+
+/// 병합 칸 옆이나 아래 행을 고쳐도 병합 칸의 조각은 저장하고 다시 연 문서와 같은 자리에 놓인다.
+#[test]
+fn a_continued_row_span_cell_keeps_its_place_while_another_cell_is_edited() {
+    for (cell, repeat) in [(40, 1), (40, 2), (45, 2), (47, 4), (51, 1)] {
+        let live = wide_spacing_typed(cell, repeat);
+        let saved = HwpDocument::new(&live.export_hwp_native().expect("저장")).expect("열기");
+        let [live, saved] = [&live, &saved].map(|doc| row_span_cell_tops(doc, 2));
+        for (live, saved) in live.iter().zip(saved) {
+            let (live, saved) = (live.expect("3쪽"), saved.expect("3쪽"));
+            assert!(
+                (live - saved).abs() < 3.0,
+                "칸 {cell} {repeat}번: {live} {saved}"
+            );
+        }
+    }
+}
+
+#[test]
+fn editing_one_cell_keeps_an_untouched_nested_table_on_its_page() {
+    // 칸 하나에만 글을 넣어도 문서 전체가 편집된 것으로 보아, 고치지 않은 다른 칸의 중첩 표를 저장
+    // 줄과 표 높이로 두 번 세었다. 1쪽에서 끝난 표가 2쪽에 높이 0으로 한 번 더 놓이고 한 쪽이 늘었다.
+    let file = std::fs::read("samples/task2097/21217935_simsa_jipyo.hwp").expect("표본");
+    let mut doc = HwpDocument::new(&file).expect("열기");
+    let path = [(0, 24, 4), (0, 0, 0)];
+    doc.insert_text_in_cell_by_path(0, 3, &path, 0, &SENTENCE.repeat(2))
+        .expect("입력");
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    for (case, doc) in [("편집 중", &doc), ("hwp", &hwp)] {
+        assert_eq!(doc.page_count(), 8, "{case}");
+        // 고치지 않은 문서와 같다. 다른 항목이 5쪽에서 같은 글을 쓴다.
+        assert_eq!(pages_drawing(doc, "행정처분 이력 없음"), [0, 4], "{case}");
+    }
+}
+
+#[test]
+fn a_row_added_to_a_nested_table_keeps_the_table_below_its_text() {
+    // 21217935: 표 높이만 바뀐 호스트 문단을 편집한 줄로 표시해, 표가 한 줄(14.7px) 아래에 그려지고
+    // 표의 끝 줄 "(지자체에서 미통보 및…"이 칸 밖으로 잘렸다.
+    let file = std::fs::read("samples/task2097/21217935_simsa_jipyo.hwp").expect("표본");
+    let mut doc = HwpDocument::new(&file).expect("열기");
+    let path = [(0, 5, 2), (0, 0, 2), (0, 0, 0)];
+    doc.insert_table_row_by_path_native(0, 3, &path, 0, true)
+        .expect("줄 추가");
+    let saved = HwpDocument::new(&doc.export_hwp_native().expect("저장")).expect("다시 열기");
+    fn last_line_top(node: &RenderNode) -> Option<f64> {
+        match &node.node_type {
+            RenderNodeType::TextRun(run) if run.text.contains("지자체에서 미통보") => {
+                Some(node.bbox.y)
+            }
+            _ => node.children.iter().find_map(last_line_top),
+        }
+    }
+    let top = |doc: &HwpDocument| {
+        last_line_top(&doc.build_page_render_tree(0).expect("렌더 트리").root).expect("끝 줄")
+    };
+    assert_eq!(doc.page_count(), saved.page_count());
+    assert!((top(&doc) - top(&saved)).abs() < 1.0);
+}
+
+#[test]
+fn the_line_above_a_nested_table_stays_on_its_page_after_reopening() {
+    // 21217935: 표가 자라 다음 쪽에서 시작하면 저장본은 그 자리를 되감아 적는다. 종전에는 다시 열 때
+    // 그 앞 문단을 고아 줄로 보고 한 줄만 다음 쪽에 넘겨 한 쪽이 늘었다.
+    let file = std::fs::read("samples/task2097/21217935_simsa_jipyo.hwp").expect("표본");
+    let mut doc = HwpDocument::new(&file).expect("열기");
+    let path = [(0, 5, 2), (0, 0, 2), (0, 0, 0)];
+    doc.insert_text_in_cell_by_path(0, 3, &path, 0, &SENTENCE.repeat(9))
+        .expect("입력");
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    let hwpx = HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+    for (case, saved) in [("hwp", &hwp), ("hwpx", &hwpx)] {
+        assert_eq!(saved.page_count(), doc.page_count(), "{case}");
+    }
+}
+
+/// 문서의 첫 표를 가진 본문 문단.
+fn first_table_paragraph(doc: &HwpDocument) -> usize {
+    let is_table = |control: &Control| matches!(control, Control::Table(_));
+    doc.document().sections[0]
+        .paragraphs
+        .iter()
+        .position(|para| para.controls.iter().any(is_table))
+        .expect("표")
+}
+
+#[test]
+fn a_grown_row_that_starts_low_on_a_page_reopens_on_the_same_pages() {
+    // 무작위로 만든 두 문서다. 저장 줄이 없어 되감김도 적을 수 없다. 종전에는 병합 칸이 시작하는 행을
+    // 편집 중에만 글줄에서 나눠, 다시 연 행이 통째로 다음 쪽에 놓이고 넘친 글이 가려졌다.
+    for (name, path, repeat) in [
+        ("grown-row-low-on-page", [(0, 0, 5), (0, 9, 0)], 9),
+        ("grown-row-over-three-pages", [(0, 0, 1), (0, 14, 0)], 30),
+    ] {
+        let file = std::fs::read(format!("tests/fixtures/nested-rowspan-edit/{name}.hwpx"));
+        let mut doc = HwpDocument::new(&file.expect("표본")).expect("열기");
+        let untouched = hidden_text(&doc).len();
+        let para = first_table_paragraph(&doc);
+        doc.insert_text_in_cell_by_path(0, para, &path, 0, &SENTENCE.repeat(repeat))
+            .expect("입력");
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, saved) in [("hwp", &hwp), ("hwpx", &hwpx)] {
+            assert_eq!(saved.page_count(), doc.page_count(), "{name} {case}");
+        }
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+            assert_eq!(hidden_text(doc).len(), untouched, "{name} {case}");
+        }
+    }
+}
+
+#[test]
+fn a_merged_cell_that_runs_past_the_page_keeps_its_text_on_the_page() {
+    // 무작위로 만든 문서다. 이어진 병합 칸의 상자가 쪽 아래로 길게 넘친다. 그 상자의 아래쪽에 맞추면
+    // 쪽 안에 들어가는 글(글83~글99)까지 종이 밖에 놓인다.
+    let file =
+        std::fs::read("tests/fixtures/nested-rowspan-edit/merged-cell-past-page-bottom.hwpx");
+    let doc = HwpDocument::new(&file.expect("표본")).expect("열기");
+    let hidden = hidden_text(&doc);
+    for text in ["83 ", "85 ", "91 ", "97 ", "99"] {
+        assert!(
+            hidden.iter().all(|(page, run)| *page != 1 || run != text),
+            "{text}: {hidden:?}"
+        );
     }
 }

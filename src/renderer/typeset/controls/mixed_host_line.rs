@@ -227,6 +227,7 @@ pub(in crate::renderer::typeset) fn prepare(
             resolved_x: true,
             advance_end: Some(table_flow_end),
             stored_horizontal_pen: None,
+            flow_origin: None,
             stored_column_frame: None,
         },
         table_end,

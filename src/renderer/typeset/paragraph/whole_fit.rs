@@ -89,12 +89,14 @@ pub(super) fn inspect(
     // The final-view forms in #7587 retain this line even when its bottom
     // extends slightly into the lower margin. Require the preceding whole
     // table and both saved rows to meet at the actual occupied flow end.
+    // 이 문서에서 고친 표가 밀어 내린 줄은 그 쪽에 저장된 줄이 아니다.
     let saved_table_tail_note = page.col_count == 1
         && page.profile.hwp5_stored_pagination_layout()
         && !page.profile.session_edited()
         && !strict_after_empty_host_float
         && forced_page_break_line.is_none()
         && para.controls.is_empty()
+        && !para.stored_flow_shifted
         && para_has_visible_text(para)
         && !para.stored_text_partition_is_dirty()
         && para.line_segs.len() == 1
