@@ -5,6 +5,7 @@
 //!
 //! 새로 만든 표의 높이는 만들 때 글자 크기로 어림한 값이다. 글자가 작아지면 실제 행보다 커지므로
 //! 이 표만 줄어든 높이도 적는다.
+use crate::document_core::tac_host_rows::px_to_rounded_hu;
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -252,7 +253,8 @@ impl DocumentCore {
         Some(before + page)
     }
 
-    /// 첫 쪽에 그린 표 조각의 높이.
+    /// 첫 쪽에 그린 표 조각의 높이. 한컴처럼 행 높이와 칸 간격만 더한다(55행 × 1150 = 63250). 그린 상자에는 바깥
+    /// 선의 굵기도 들어 있어, 그대로 적으면 다시 열 때 첫 행이 그만큼 늘어난다.
     fn first_page_height(
         &self,
         section_idx: usize,
@@ -260,10 +262,10 @@ impl DocumentCore {
         control_idx: usize,
     ) -> Option<u32> {
         let page = self.first_split_page(section_idx, para_idx, control_idx)?;
-        let bounds = self
-            .find_top_level_table_bounds(section_idx, para_idx, control_idx, page as u32)
+        let rows = self
+            .top_level_table_rows_height(section_idx, para_idx, control_idx, page as u32)
             .ok()??;
-        u32::try_from(px_to_hwpunit(bounds.height, self.dpi)).ok()
+        u32::try_from(px_to_rounded_hu(rows, self.dpi)).ok()
     }
 
     /// 저장할 때 적을 표 하나의 넘친 높이(`grown_table_heights`와 같은 규칙). 세션은 표 높이(sz)를

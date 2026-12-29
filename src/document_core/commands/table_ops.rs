@@ -278,6 +278,7 @@ impl DocumentCore {
         );
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let declared = i64::from(table.common.height);
+        let block_float = crate::renderer::float_placement::is_para_topbottom_float(&table.common);
         let held_rows = declared >= i64::from(table.edited_row_height_sum(&[]));
         // 수식·각주처럼 표가 아닌 개체와 함께 쓰는 줄은 표 높이만으로 다시 정하지 못한다.
         let line_shared_with_object = {
@@ -290,13 +291,26 @@ impl DocumentCore {
                     && control_line_seg_index(host, index) == line
             })
         };
+        // 여러 쪽에 걸친 자리차지 표의 높이는 첫 쪽 조각이다. 한컴 2024는 행을 넣거나 지워도 표가 그보다 길면
+        // 그대로 두고(70행 63726 → 71행·69행 63726), 한 쪽에 들어가면 표 전체를 적는다(40행 59280).
+        let holds_piece = block_float
+            && before.is_some_and(|content| content > declared + 10)
+            && self.document.sections[section_idx].paragraphs[parent_para_idx]
+                .controls
+                .get(control_idx)
+                .is_some_and(|control| {
+                    matches!(control, Control::Table(table)
+                        if self.body_table_is_split(section_idx, parent_para_idx, control_idx, table))
+                });
         let counts =
             self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
         // 행 높이가 고르지 않은 표에서도 바뀐 행 내용만큼 선언 높이를 고친다.
         let after = self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer);
         if let (Some(before), Some(after)) = (before, after) {
             let delta = after - before;
-            let height = if delta.abs() <= 10 {
+            let height = if holds_piece {
+                declared.min(after)
+            } else if delta.abs() <= 10 {
                 declared
             } else {
                 declared + delta
@@ -5632,14 +5646,50 @@ impl DocumentCore {
         control_idx: usize,
         page: u32,
     ) -> Result<Option<crate::renderer::render_tree::BoundingBox>, HwpError> {
-        use crate::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
+        self.read_top_level_table_node(section_idx, parent_para_idx, control_idx, page, |node| {
+            node.bbox
+        })
+    }
 
-        fn find_table_bbox(
-            node: &RenderNode,
-            sec: usize,
-            ppi: usize,
-            ci: usize,
-        ) -> Option<BoundingBox> {
+    /// `page`에 그린 본문 표 조각의 높이(화소). 행과 칸 간격만 세고 바깥 선의 굵기는 뺀다.
+    pub(crate) fn top_level_table_rows_height(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        page: u32,
+    ) -> Result<Option<f64>, HwpError> {
+        use crate::renderer::render_tree::RenderNodeType;
+
+        let spacing = self.document.sections[section_idx].paragraphs[parent_para_idx]
+            .controls
+            .get(control_idx)
+            .map_or(0, |control| match control {
+                Control::Table(table) => i32::from(table.cell_spacing.max(0)),
+                _ => 0,
+            });
+        let spacing = crate::renderer::hwpunit_to_px(spacing, self.dpi);
+        self.read_top_level_table_node(section_idx, parent_para_idx, control_idx, page, |node| {
+            let cells = (node.children.iter())
+                .filter(|child| matches!(child.node_type, RenderNodeType::TableCell(_)));
+            let bottom = cells
+                .map(|cell| cell.bbox.y + cell.bbox.height)
+                .fold(node.bbox.y, f64::max);
+            (bottom + spacing - node.bbox.y).min(node.bbox.height)
+        })
+    }
+
+    fn read_top_level_table_node<T>(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        page: u32,
+        read: impl Fn(&crate::renderer::render_tree::RenderNode) -> T,
+    ) -> Result<Option<T>, HwpError> {
+        use crate::renderer::render_tree::{RenderNode, RenderNodeType};
+
+        fn find_table(node: &RenderNode, sec: usize, ppi: usize, ci: usize) -> Option<&RenderNode> {
             if node.node_type.is_page_area() {
                 return None;
             }
@@ -5649,21 +5699,16 @@ impl DocumentCore {
                     && tn.control_index == Some(ci)
                     && tn.cell_context.is_none()
                 {
-                    return Some(node.bbox);
+                    return Some(node);
                 }
             }
             node.children
                 .iter()
-                .find_map(|child| find_table_bbox(child, sec, ppi, ci))
+                .find_map(|child| find_table(child, sec, ppi, ci))
         }
 
         self.with_page_tree_cached(page, |tree| {
-            Ok(find_table_bbox(
-                &tree.root,
-                section_idx,
-                parent_para_idx,
-                control_idx,
-            ))
+            Ok(find_table(&tree.root, section_idx, parent_para_idx, control_idx).map(&read))
         })
     }
 

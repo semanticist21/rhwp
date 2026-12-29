@@ -54,12 +54,16 @@ pub(crate) fn wrapper_owns_paint_or_horizontal_frame(
 const BLANK_BODY_HEIGHT: i32 = 65_762;
 
 /// 한 쪽을 넘는 한 행짜리 나눔 표인가. 행 사이에는 나눌 자리가 없으므로 그 행의 글줄에서 나눈다.
+/// 글줄 위치를 저장한 표와 편집으로 다시 짠 표는 저장 위치와 재조판 컷이 나눌 자리를 정한다.
 /// ponytail: 본문 높이는 [`inline_child_exceeds_page`]와 같이 A4 세로로 본다.
 pub(crate) fn one_row_table_exceeds_page(table: &Table) -> bool {
     !table.common.treat_as_char
         && table.row_count == 1
         && table.layout_page_break() == TablePageBreak::RowBreak
         && signed_hwpunit(table.common.height) > BLANK_BODY_HEIGHT
+        && (table.cells.iter())
+            .flat_map(|cell| &cell.paragraphs)
+            .all(crate::renderer::para_has_no_stored_line_segs)
 }
 
 /// 글자 취급 자식 하나가 한 쪽을 넘는지. 프레임 경로는 그런 자식을 행에서 자르지 못해 뒷줄이 종이 밖으로 나가므로,

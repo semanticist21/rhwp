@@ -790,12 +790,83 @@ fn long_pasted_table_saves_the_height_of_its_first_page() {
         let expected = first * (row + spacing * 75) + spacing * 75;
         for (format, reopened) in reopened(&core) {
             let saved = body_tables(&reopened)[0].common.height;
-            // 화소에서 되돌린 값이라 행마다 1 HU까지 어긋날 수 있다.
-            assert!(
-                saved.abs_diff(expected) <= first,
-                "{format} 간격 {spacing}: {saved} {expected}"
-            );
+            assert_eq!(saved, expected, "{format} 간격 {spacing}");
             assert_eq!(pages(&reopened), live, "{format} 간격 {spacing}");
+        }
+    }
+}
+
+/// 한컴 2024 `7-split-square/i7-tb-*`: 첫 쪽에 43행이 놓인 70행 표에 행을 넣거나 지워도 높이는 43행(63726)
+/// 그대로이고, 30행을 지워 한 쪽에 들어가면 남은 40행 전체(59280)다.
+#[test]
+fn row_edits_keep_the_first_page_height_of_a_split_table() {
+    let mut core = blank();
+    core.paste_html_native(0, 0, 0, &long(70)).expect("paste");
+    let [_, (_, source)] = reopened(&core);
+    let row = body_tables(&source)[0].cells[0].height;
+    let piece = body_tables(&source)[0].common.height;
+    assert!(piece < row * 69, "첫 쪽 조각의 높이");
+    let first = piece / row;
+    let bytes = source.export_hwpx_native().expect("HWPX");
+    type Edit = fn(&mut DocumentCore, usize, usize);
+    let edits: [(&str, Edit, u32); 5] = [
+        (
+            "2행 아래 삽입",
+            |core, para, control| {
+                core.insert_table_row_native(0, para, control, 1, true)
+                    .expect("insert");
+            },
+            piece,
+        ),
+        (
+            "60행 아래 삽입",
+            |core, para, control| {
+                core.insert_table_row_native(0, para, control, 59, true)
+                    .expect("insert");
+            },
+            piece,
+        ),
+        (
+            "2행 삭제",
+            |core, para, control| {
+                core.delete_table_row_native(0, para, control, 1)
+                    .expect("delete");
+            },
+            piece,
+        ),
+        (
+            "60행 삭제",
+            |core, para, control| {
+                core.delete_table_row_native(0, para, control, 59)
+                    .expect("delete");
+            },
+            piece,
+        ),
+        (
+            "30행 삭제",
+            |core, para, control| {
+                for _ in 0..30 {
+                    core.delete_table_row_native(0, para, control, 1)
+                        .expect("delete");
+                }
+            },
+            row * 40,
+        ),
+    ];
+    assert!(first > 40 && first < 69);
+    for (name, edit, height) in edits {
+        let mut core = DocumentCore::from_bytes(&bytes).expect("open");
+        let (para, control) = table_control(&core);
+        edit(&mut core, para, control);
+        let live = pages(&core);
+        assert_eq!(body_tables(&core)[0].common.height, height, "{name}");
+        for (format, reopened) in reopened(&core) {
+            assert_eq!(
+                body_tables(&reopened)[0].common.height,
+                height,
+                "{name} {format}"
+            );
+            assert_eq!(pages(&reopened), live, "{name} {format}");
         }
     }
 }

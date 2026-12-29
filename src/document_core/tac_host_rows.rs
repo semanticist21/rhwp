@@ -820,7 +820,7 @@ impl DocumentCore {
 }
 
 /// 잰 행 높이 합(px)을 HWPUNIT으로 되돌린다. 행마다 HWPUNIT에서 바꾼 px를 더한 값이라 버리면 1씩 모자란다.
-fn px_to_rounded_hu(px: f64, dpi: f64) -> i64 {
+pub(crate) fn px_to_rounded_hu(px: f64, dpi: f64) -> i64 {
     (px * crate::renderer::HWPUNIT_PER_INCH / dpi).round() as i64
 }
 

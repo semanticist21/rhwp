@@ -6651,7 +6651,10 @@ cell_y + pad_top + match cell.vertical_align {
                                             // 호스트 글줄만 더하고 아래 여백을 다시 소비하지 않는다.
                                             // 행 컷의 전진량은 위 바깥 여백부터 센다. 저장 프레임의 원점은 여백 아래다.
                                             let opened = stored_float_frame
-                                                .filter(|frame| nested_cursor_split.is_some() && frame.table_top == nested_y)
+                                                .filter(|frame| {
+                                                    (nested_cursor_split.is_some() || nested_cut_rows.is_some())
+                                                        && frame.table_top == nested_y
+                                                })
                                                 .map_or(0.0, |_| hwpunit_to_px(i32::from(nested_table.outer_margin_top), self.dpi));
                                             nested_y - opened + visible_table_h + trailing_host.map_or(0.0, |h| {
                                                 hwpunit_to_px(h, self.dpi)
