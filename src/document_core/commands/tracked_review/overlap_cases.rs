@@ -496,8 +496,11 @@ fn decide(
     let next = decided(case, state, id, accept);
     let covers = |c: &Left| c.insert == Some(id) || c.deletes.contains(&id);
     let Some(current) = number(document, id) else {
-        // 덮은 글이 모두 사라진 변경은 기록도 없다.
-        return match state.iter().any(covers) {
+        // 덮은 글이 모두 사라진 변경은 기록도 없다. 글을 모두 잃어 없어졌을 수 있는 링크의 표지는 세지 않는다.
+        let spare = empty_links(case, state);
+        let marks =
+            |c: &Left| matches!(c.cell, Cell::Begin(f) | Cell::End(f) if spare.contains(&f));
+        return match state.iter().any(|c| covers(c) && !marks(c)) {
             true => Outcome::Wrong(format!("사람{id}의 기록이 없다")),
             false => Outcome::Right,
         };
@@ -665,6 +668,13 @@ fn a_change_over_the_whole_text_of_a_field_is_decided() {
             all_right(text, field, &orders);
         }
     }
+    // 삭제가 링크의 끝 표지에 걸쳐 있을 때 링크 글을 넣은 삽입을 거절한다.
+    all_right("가<[나다](>라)마", FieldType::Hyperlink, &[&[(0, false)]]);
+    all_right(
+        "가<[나(다]>)라",
+        FieldType::Hyperlink,
+        &[&[(0, false), (1, true)], &[(0, false), (1, false)]],
+    );
 }
 
 /// 문단 끝에 있는 필드의 글을 모두 지우고 HWPX로 저장해도 숨은 글은 필드 안에 남아야 한다.
