@@ -2821,9 +2821,31 @@ impl Table {
         // 열폭/행높이 합산 (원본 값 보존: 0은 fallback 없이 그대로 유지)
         let col_widths = self.get_column_widths();
         let raw_row_heights = self.get_raw_row_heights();
-        let new_width: HwpUnit = (start_col..=end_col)
+        let column_width_sum: HwpUnit = (start_col..=end_col)
             .map(|c| col_widths.get(c as usize).copied().unwrap_or(0))
             .sum();
+        // 홀로 선 셀이 없는 열의 폭은 추측한 값이므로, 행마다 셀을 이어 놓은 폭을 쓴다.
+        let new_width = if (start_col..=end_col).all(|c| {
+            self.cells
+                .iter()
+                .any(|cell| cell.col == c && cell.col_span == 1)
+        }) {
+            column_width_sum
+        } else {
+            (start_row..=end_row)
+                .map(|r| {
+                    self.cells
+                        .iter()
+                        .filter(|cell| {
+                            (start_col..=end_col).contains(&cell.col)
+                                && cell.row <= r
+                                && r - cell.row < cell.row_span
+                        })
+                        .fold(0, |sum: HwpUnit, cell| sum.saturating_add(cell.width))
+                })
+                .max()
+                .unwrap_or(column_width_sum)
+        };
         let row_height_sum: HwpUnit = (start_row..=end_row)
             .map(|r| raw_row_heights.get(r as usize).copied().unwrap_or(0))
             .sum();
