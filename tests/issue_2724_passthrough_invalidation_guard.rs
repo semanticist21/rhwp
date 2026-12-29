@@ -114,7 +114,9 @@ const INVALIDATION_LEDGER: &[(&str, usize)] = &[
     ("../model/bin_data.rs", 1),
     ("../model/document_link.rs", 1),
     ("commands/object_ops/shape.rs", 7),
-    ("commands/object_ops/table.rs", 7),
+    // 표 만들기 두 갈래의 새 BorderFill 무효화는 공용 등록 함수(cell_background_image.rs)가 맡는다.
+    ("commands/object_ops/table.rs", 6),
+    ("commands/cell_background_image.rs", 3),
     ("commands/table_ops.rs", 19),
     ("commands/text_editing.rs", 21),
     ("converters/hwpx_to_hwp.rs", 3),
