@@ -318,6 +318,11 @@ fn absent_section_is_named_and_the_rest_still_saves() {
     assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
     assert_eq!(parsed.missing_parts, [MASTER]);
     assert!(parsed.partially_read);
+    // 목록이 다른 파일을 가리켜 이름을 몰라도 header.xml이 센 구역 수로 알린다.
+    let parsed = base.clone().without(&[S1]).href(S1, "Contents/body.xml");
+    let parsed = parsed.open("모르는 이름");
+    assert_eq!(body(&parsed), ["첫 구역"]);
+    assert_eq!(parsed.missing_parts, [S1]);
     // 본문이 하나도 없으면 빈 문서로 열지 않고 없는 파일을 말한다.
     let error = parse_document_with_metadata(&base.without(&[S0, S1]).bytes())
         .err()
@@ -382,7 +387,7 @@ fn two_entries_that_match_equally_are_never_guessed() {
 
 #[test]
 fn listed_paths_never_leave_the_package() {
-    let secret = std::env::temp_dir().join("rhwp-hwpx-missing-parts-outside.xml");
+    let secret = std::env::temp_dir().join("rhwp-outside-section.xml");
     std::fs::write(&secret, Package::new().text(S0)).unwrap();
     let outside = secret.to_str().unwrap().replace('\\', "/");
     let up = format!("{}{}", "../".repeat(40), outside.trim_start_matches('/'));

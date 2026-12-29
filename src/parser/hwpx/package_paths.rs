@@ -207,7 +207,7 @@ impl Entries {
                 }
             }
         }
-        if !missing.is_empty() || (listed.len() < expected && !unlisted.is_empty()) {
+        if !missing.is_empty() || listed.len() < expected {
             let mut spare_groups = spare_groups.into_iter();
             for name in unlisted.values().flatten() {
                 files.push((name, spare_groups.next().unwrap_or_default()));
@@ -224,7 +224,7 @@ impl Entries {
                     missing.push(part(number));
                 }
             }
-            // 목록도 없이 개수만 모자라면 비어 있는 번호로 알린다. `secCnt`는 믿을 수 없어 100개까지만 적는다.
+            // 적힌 이름 없이 개수만 모자라면 비어 있는 번호로 알린다. `secCnt`는 믿을 수 없어 100개까지만 적는다.
             let lost = expected.saturating_sub(files.len()).min(100);
             let empty = (0..).filter(|n| !unlisted.contains_key(n) && !used_numbers.contains(n));
             for number in empty.take(lost) {

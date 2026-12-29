@@ -957,13 +957,13 @@ fn parse_hwpx_package(
     let _hwp3_origin_guard =
         section::Hwp3OriginSourceGuard::set(has_hwp3_origin && !has_hwp5_origin);
     let mut unread = None;
+    // 구역을 하나도 적지 않고 담지도 않은 패키지는 구역 없는 문서로 열고 없는 파일만 알린다.
+    let listed = !package_info.section_files.is_empty();
     for part in entries.match_sections(&mut package_info, declared_section_count) {
         super::partial_read::mark_missing(&part, &"파일 안에 없다");
-        unread.get_or_insert(HwpxError::MissingFile(part));
-    }
-    if package_info.section_files.is_empty() {
-        // 본문이 없는 파일을 빈 문서로 열면 사용자는 내용이 사라진 줄 안다.
-        return Err(unread.unwrap_or(HwpxError::MissingFile("Contents/section0.xml".into())));
+        if listed {
+            unread.get_or_insert(HwpxError::MissingFile(part));
+        }
     }
     if header_missing {
         let master_pages = package_info.master_page_items.iter().map(|item| &item.href);
