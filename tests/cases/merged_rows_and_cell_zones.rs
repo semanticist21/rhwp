@@ -772,6 +772,139 @@ fn formulas_read_the_same_cells_after_empty_rows_are_dropped() {
     }
 }
 
+/// 이전 판(7d1355720a)은 셀이 없는 행을 본문에서 빼고 편집하던 행 번호를 따로 적어 HWPX를 저장했다. 그 파일을 열면
+/// 행은 빠진 채로, PDF에서 가져온 테두리 그림은 셀의 테두리로 남아 ‘없음’으로 바꾸면 사라진다.
+#[test]
+fn files_with_the_old_row_record_keep_imported_borders_editable() {
+    const RECORD: &str = "META-INF/rhwp-table-row-grids.json";
+    const NONE: &str = r##"{"borderLeft":{"type":0,"width":0,"color":"#000000"},"borderRight":{"type":0,"width":0,"color":"#000000"},"borderTop":{"type":0,"width":0,"color":"#000000"},"borderBottom":{"type":0,"width":0,"color":"#000000"}}"##;
+    let read = |name: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/table_row_records")
+            .join(name);
+        std::fs::read(path).unwrap()
+    };
+    let has_record = |bytes: &[u8]| {
+        let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let found = archive.file_names().any(|name| name == RECORD);
+        found
+    };
+    let owned_in = |cell: &rhwp::model::table::Cell| {
+        (cell.paragraphs.iter().flat_map(|p| &p.controls))
+            .filter(|control| match control {
+                Control::Shape(shape) => shape.common().cell_border_paint.is_some(),
+                Control::Picture(picture) => picture.common.cell_border_paint.is_some(),
+                _ => false,
+            })
+            .count()
+    };
+    // 셀 밖에 그린 바깥 변까지 센 소유 기록의 수.
+    let owned = |core: &DocumentCore| {
+        rhwp::model::border_paint::encode(core.document())
+            .unwrap()
+            .map_or(0, |b| u32::from_le_bytes(b[8..12].try_into().unwrap()))
+    };
+    let state = |core: &DocumentCore| {
+        let mut found = Vec::new();
+        tables(&core.document().sections[0].paragraphs, &mut found);
+        let last = *found.last().unwrap();
+        let cells: Vec<_> = last.cells.iter().map(owned_in).collect();
+        ((last.row_count, last.col_count), cells, owned(core))
+    };
+    for (name, size, cells, count) in [
+        ("rowspan-merge.hwpx", (1, 2), vec![0, 0], 1),
+        ("retained-merge.hwpx", (1, 2), vec![4, 4], 14),
+        ("retained-delcol.hwpx", (1, 1), vec![4], 8),
+        ("nested-dash-image.hwpx", (1, 2), vec![6, 6], 32),
+    ] {
+        let bytes = read(name);
+        assert!(has_record(&bytes), "{name}");
+        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+        let want = (size, cells, count);
+        assert_eq!(state(&core), want, "{name}: 열기");
+        let saved = core.export_hwpx_native().unwrap();
+        assert!(!has_record(&saved), "{name}: 기록을 다시 쓰지 않는다");
+        let hwp = core.export_hwp_with_adapter_snapshot().unwrap();
+        for bytes in [&saved, &hwp] {
+            let again = DocumentCore::from_bytes(bytes).unwrap();
+            assert_eq!(state(&again), want, "{name}: 다시 열기");
+        }
+        if want.1[0] == 0 {
+            continue;
+        }
+        let table_in = |paragraphs: &[Paragraph]| {
+            paragraphs
+                .iter()
+                .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+                .map(|at| {
+                    let controls = &paragraphs[at].controls;
+                    let control = controls.iter().position(|c| matches!(c, Control::Table(_)));
+                    (at, control.unwrap())
+                })
+        };
+        let body = &core.document().sections[0].paragraphs;
+        let (para, control) = table_in(body).unwrap();
+        let Control::Table(outer) = &body[para].controls[control] else {
+            unreachable!()
+        };
+        let mut path = vec![(control, 0, 0)];
+        let inner = (outer.cells.iter().enumerate())
+            .find_map(|(index, cell)| table_in(&cell.paragraphs).map(|at| (index, at)));
+        if let Some((index, (cell_para, inner))) = inner {
+            path = vec![(control, index, cell_para), (inner, 0, 0)];
+        }
+        core.set_cell_properties_by_cell_path_native(0, para, &path, 0, NONE)
+            .unwrap();
+        let hwpx = core.export_hwpx_native().unwrap();
+        let hwp = core.export_hwp_with_adapter_snapshot().unwrap();
+        assert_eq!(state(&core).1[0], 0, "{name}: 테두리 없음");
+        for bytes in [hwpx, hwp] {
+            let again = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(state(&again), state(&core), "{name}: 테두리를 없앤 뒤 저장");
+        }
+    }
+
+    // 계산식은 편집하던 행 번호로 적혀 있다.
+    let mut core = DocumentCore::from_bytes(&read("formulas.hwpx")).unwrap();
+    let formulas = |core: &DocumentCore| -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        tables(&core.document().sections[0].paragraphs, &mut found);
+        (found[0].cells.iter())
+            .flat_map(|cell| &cell.paragraphs)
+            .flat_map(|p| p.controls.iter().map(move |control| (control, &p.text)))
+            .filter_map(|(control, text)| match control {
+                Control::Field(field) => {
+                    let formula = field.command.split_once("??").unwrap().0;
+                    Some((formula.to_string(), text.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let want = [
+        ("=A3+B3", "30"),
+        ("=SUM(A3:C3)", "60"),
+        ("=SUM(A1:C4)", "66"),
+        ("=0+B3", "20"),
+        ("=SUM(A2:B3)", "30"),
+    ]
+    .map(|(formula, text)| (formula.to_string(), text.to_string()));
+    assert_eq!(grid(&core).0, (6, 3));
+    assert_eq!(formulas(&core), want);
+    let (para, control) = (core.document().sections[0].paragraphs.iter().enumerate())
+        .find_map(|(para, p)| {
+            let control = p
+                .controls
+                .iter()
+                .position(|c| matches!(c, Control::Table(_)))?;
+            Some((para, control))
+        })
+        .unwrap();
+    core.recalculate_table_formulas(0, para, control, None, true)
+        .unwrap();
+    assert_eq!(formulas(&core), want, "다시 계산");
+}
+
 /// 아무렇게나 겹친 범위와 합치기에서도 셀이 없는 행이 없고, 합친 칸을 품지 못한 범위만 사라지며,
 /// 되돌리기·다시 실행과 두 형식의 저장이 같은 표를 준다. 칸마다 다른 글이 칸의 원래 자리를 알려 준다.
 #[test]
