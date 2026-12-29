@@ -314,7 +314,8 @@ fn absent_section_is_named_and_the_rest_still_saves() {
         assert!(parsed.partially_read, "{name}");
         assert_saves(&package, name);
     }
-    let parsed = base.clone().without(&[MASTER]).open("바탕쪽");
+    // settings.xml에는 본문이 없어 목록에만 있어도 알리지 않는다.
+    let parsed = (base.clone().without(&[MASTER, "settings.xml"])).open("바탕쪽");
     assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
     assert_eq!(parsed.missing_parts, [MASTER]);
     assert!(parsed.partially_read);
