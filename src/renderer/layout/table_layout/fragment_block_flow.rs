@@ -17,7 +17,8 @@ pub(in crate::renderer::layout) struct FragmentBlockFlow {
     flow: ReflowBlockCellFlow,
     /// 문단마다 차지하기 시작하는 자리와 표를 가졌는지. 표가 글줄을 밀면 표의 윗변에서 시작한다.
     paragraphs: Vec<(f64, bool)>,
-    /// 화면에만 있는 안내문 줄이 뒤 문단을 민 거리.
+    /// 화면에만 있는 안내문 줄이 뒤 문단을 민 거리. 칸에 남은 자리만큼만 민다. 행 높이는 인쇄하지
+    /// 않는 안내문을 세지 않으므로 더 밀면 실제 글이 칸 밖으로 잘린다.
     guide_shift: f64,
     /// 쪽 경계가 문단 안을 지나지 않았다. 이런 조각은 온전한 칸처럼 제 띠 안에서 정렬한다.
     pub(in crate::renderer::layout) whole_paragraphs: bool,
@@ -30,17 +31,18 @@ impl FragmentBlockFlow {
         self.flow.bottom
     }
 
-    /// 앞 문단이 `y`에서 끝난 뒤 이 문단의 첫 글줄이 놓이는 자리.
+    /// 앞 문단이 `y`에서 끝난 뒤 이 문단의 첫 글줄이 놓이는 자리. `bottom`은 칸 안쪽 아래다.
     pub(in crate::renderer::layout) fn line_top(
         &mut self,
         para_index: usize,
         y: f64,
-        text_top: f64,
+        (text_top, bottom): (f64, f64),
     ) -> Option<f64> {
         let index = para_index.checked_sub(self.first_para)?;
         let (top, _) = *self.paragraphs.get(index)?;
         if index > 0 && !self.paragraphs[index - 1].1 {
-            self.guide_shift = self.guide_shift.max(y - text_top - top);
+            let room = (bottom - text_top - self.flow.bottom).max(0.0);
+            self.guide_shift = self.guide_shift.max((y - text_top - top).min(room));
         }
         Some(text_top + self.guide_shift + self.flow.paragraph_origins[index])
     }

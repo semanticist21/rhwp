@@ -578,6 +578,30 @@ fn the_last_line_of_a_split_row_span_cell_stays_visible() {
 }
 
 #[test]
+fn a_guide_text_does_not_push_the_last_line_out_of_a_grown_row_span_cell() {
+    // 누름틀 안내문은 화면에서만 한 줄을 더 차지한다. 병합 칸의 작은 표가 자라 행에 남는 자리가 없을 때
+    // 그 줄만큼 뒤 문단을 밀면 마지막 줄(가능성)이 칸 아래로 잘린다.
+    for file in [
+        "samples/nested-rowspan-edit/cell-spacing-0.hwp",
+        "tests/fixtures/nested-rowspan-edit/cell-spacing-150.hwp",
+        "samples/nested-rowspan-edit/cell-spacing-600.hwp",
+    ] {
+        for (para, cell) in [(2, 0), (2, 1), (4, 0), (4, 1)] {
+            let mut doc = HwpDocument::new(&std::fs::read(file).expect("표본")).expect("열기");
+            let path = [(0, 2, 0), (1, 39, para), (0, cell, 0)];
+            doc.insert_text_in_cell_by_path(0, 1, &path, 0, &SENTENCE.repeat(2))
+                .expect("입력");
+            let hwp =
+                HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+            for (case, doc) in [("편집 중", &doc), ("hwp", &hwp)] {
+                let hidden = hidden_text(doc);
+                assert!(hidden.is_empty(), "{file} {path:?} {case}: {hidden:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_row_taller_than_the_page_is_split_after_typing_and_after_reopening() {
     // 병합 칸이 시작하는 행이 쪽보다 길게 자라면 종전에는 2588px 상자 하나로 그려 넘친 글이 종이
     // 밖으로 나갔다. 편집 중에는 글줄에서 나누고, 저장본은 적어 둔 쪽 시작마다 나눈다. 다시 연 행이

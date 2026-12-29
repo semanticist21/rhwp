@@ -3634,10 +3634,10 @@ impl LayoutEngine {
                     }
                 }
 
-                if let Some(line_top) = fragment_flow
-                    .as_mut()
-                    .and_then(|flow| flow.line_top(cp_idx, unsnapped_flow_y, text_y_start))
-                {
+                if let Some(line_top) = fragment_flow.as_mut().and_then(|flow| {
+                    let bottom = cell_y + pad_top + align_inner_height;
+                    flow.line_top(cp_idx, unsnapped_flow_y, (text_y_start, bottom))
+                }) {
                     // 글줄 배치가 앞 간격을 다시 더한다.
                     let before = styles
                         .para_styles
