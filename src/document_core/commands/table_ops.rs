@@ -123,7 +123,7 @@ pub(super) fn collapse_merged_grid(
 fn range_area(
     table: &crate::model::table::Table,
     (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
-) -> crate::model::table::ZoneArea {
+) -> [u16; 4] {
     let (end_row, end_col) =
         (table.cell_at(end_row, end_col)).map_or((end_row, end_col), |cell| (cell.row, cell.col));
     table.zone_area(&zone_of((start_row, start_col, end_row, end_col), 0))

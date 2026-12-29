@@ -87,7 +87,7 @@ impl Table {
         })
     }
 
-    pub(super) fn cell_covering(&self, row: u16, col: u16) -> Option<&Cell> {
+    pub(crate) fn cell_covering(&self, row: u16, col: u16) -> Option<&Cell> {
         let covers = |cell: &&Cell| {
             (cell.row..cell.row.saturating_add(cell.row_span)).contains(&row)
                 && (cell.col..cell.col.saturating_add(cell.col_span)).contains(&col)
