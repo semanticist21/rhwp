@@ -1,6 +1,6 @@
 //! 한컴 한글 2024(13.0.0.4132)는 셀 간격 s인 표의 크기를 칸 너비 합 + (칸 수 + 1) × s, 줄 높이 합 + (줄 수 + 1) × s로 적는다.
 //! 기준 파일은 9000 × 3000 셀 4줄 3칸 표를 한컴에서 만들고, 파일 이름의 편집을 한 뒤 HWP와 HWPX로 저장한 것이다.
-//! 같은 편집을 엔진에서 하고 HWP와 HWPX로 저장해 다시 연 표 크기를 한컴이 적은 크기와 견준다.
+//! 같은 편집을 엔진에서 하고 저장하기 전과 HWP·HWPX로 저장해 다시 연 뒤의 표 크기를 한컴이 적은 크기와 견준다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
@@ -96,6 +96,27 @@ const EDITS: &[(&str, &str, Edit)] = &[
     ("7-typed-s850", "7-typed-s850-to-400", |c, p, i| {
         spacing(c, p, i, 400)
     }),
+    // 칸마다 두 줄을 합치면 한컴은 셀이 없어진 줄을 지운다. 간격은 남은 줄 수를 따르고 합친 셀은 그대로다.
+    ("8-rows-s0", "8-merged-s0", |c, p, i| {
+        for col in 0..3 {
+            c.merge_table_cells_native(0, p, i, 1, col, 2, col).unwrap();
+        }
+    }),
+    ("8-merged-s0", "8-merged-s850", |c, p, i| {
+        spacing(c, p, i, 850)
+    }),
+    ("8-merged-s850", "8-merged-s283", |c, p, i| {
+        spacing(c, p, i, 283)
+    }),
+    ("8-merged-s283", "8-merged-s0", |c, p, i| {
+        spacing(c, p, i, 0)
+    }),
+    // 합친 셀에 여덟 줄을 넣어 내용이 셀보다 높다.
+    ("8-tall-s0", "8-tall-s850", |c, p, i| spacing(c, p, i, 850)),
+    ("8-tall-s850", "8-tall-s283", |c, p, i| {
+        spacing(c, p, i, 283)
+    }),
+    ("8-tall-s283", "8-tall-s0", |c, p, i| spacing(c, p, i, 0)),
 ];
 
 #[test]
@@ -107,7 +128,8 @@ fn edited_spaced_table_is_saved_at_the_size_hancom_writes() {
             let (para, control, _) = table(&core);
             edit(&mut core, para, control);
             let hancom = sample(&format!("{to}.{ext}"));
-            for (kind, reopened) in ["hwp", "hwpx"].iter().zip(saved(&core)) {
+            let [hwp, hwpx] = saved(&core);
+            for (kind, reopened) in [("저장 전", core), ("hwp", hwp), ("hwpx", hwpx)] {
                 if (size(&reopened), cells(&reopened)) != (size(&hancom), cells(&hancom)) {
                     wrong.push(format!(
                         "{from}.{ext} -> {to}, {kind}: {:?}, 한컴 {:?}\n  {:?}\n  {:?}",
