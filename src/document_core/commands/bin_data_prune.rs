@@ -401,13 +401,31 @@ fn live_positions(
     referenced
 }
 
+/// 본문의 구역 정의 컨트롤이 든 구역 바탕쪽의 사본. 같은 개체를 두 번 세지 않으려면 빼야 한다.
+fn master_page_mirrors(
+    doc: &mut Document,
+) -> impl Iterator<Item = &mut Vec<crate::model::header_footer::MasterPage>> {
+    (doc.sections.iter_mut())
+        .filter(|section| !section.section_def.master_pages.is_empty())
+        .flat_map(|section| &mut section.paragraphs)
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .filter_map(|control| match control {
+            Control::SectionDef(def) => Some(&mut def.master_pages),
+            _ => None,
+        })
+}
+
 /// `bin_data_content[index]` 칸을 가리키는 참조 수를 센다. 값은 바꾸지 않는다.
 ///
 /// [#9895] 참조값은 순번일 수도 storage id 일 수도 있어 렌더러와 같은
 /// `content_index` 규칙으로 칸을 찾는다.
 pub(crate) fn count_slot_refs(doc: &mut Document, index: usize) -> usize {
+    let mirrors: Vec<_> = master_page_mirrors(doc).map(std::mem::take).collect();
     let mut ids = Vec::new();
     visit_bin_data_refs(doc, &mut |id, _| ids.push(*id));
+    for (pages, mirror) in master_page_mirrors(doc).zip(mirrors) {
+        *pages = mirror;
+    }
     ids.into_iter()
         .filter(|&id| {
             crate::model::bin_data::content_index(&doc.bin_data_content, id) == Some(index)

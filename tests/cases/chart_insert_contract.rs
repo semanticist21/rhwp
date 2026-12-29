@@ -403,6 +403,54 @@ fn insert_chart_by_path_in_table_cell_and_footnote() {
     }
 }
 
+/// 바탕쪽 차트도 데이터를 고친다. 다른 차트와 자료 칸을 같이 쓰면 고친 차트만 새 칸으로 옮긴다.
+#[test]
+fn master_page_chart_data_is_edited_alone() {
+    let root = rhwp::document_core::MASTER_PAGE_ROOT_PARA;
+    let titles = |core: &DocumentCore| {
+        let titles: Vec<_> = (0..charts(core).len())
+            .map(|i| data(core, i)["title"].as_str().unwrap().to_string())
+            .collect();
+        titles
+    };
+    let mut core = blank();
+    core.create_master_page_native(0, r#"{"applyTo":0}"#)
+        .unwrap();
+    core.insert_chart_by_path_native(0, root, &[(0, 0, 0)], 0, "bar", "", "")
+        .unwrap();
+    let edit = |core: &mut DocumentCore, index: usize, title: &str| {
+        let series: Vec<_> = data(core, index)["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| serde_json::json!({ "values": s["values"].clone() }))
+            .collect();
+        let edits = serde_json::json!({ "series": series, "title": title }).to_string();
+        let wrote = json(&core.set_chart_data_by_index_native(index, &edits).unwrap());
+        assert_eq!(wrote["ok"], true, "{wrote}");
+    };
+    let slots = core.document().bin_data_content.len();
+    edit(&mut core, 0, "매출");
+    // 구역 정의 컨트롤의 바탕쪽 사본은 다른 차트가 아니므로 칸을 나누지 않는다.
+    assert_eq!(core.document().bin_data_content.len(), slots);
+    for core in [&core, &reopen_hwp(&core), &reopen_hwpx(&core)] {
+        assert_eq!(titles(core), ["매출"]);
+    }
+
+    for mut core in [reopen_hwp(&core), reopen_hwpx(&core)] {
+        let control = charts(&core)[0]["control"].as_u64().unwrap() as usize;
+        core.copy_control_native(0, root, &[(0, 0, 0)], control)
+            .unwrap();
+        core.paste_internal_native(0, 0, 0).unwrap();
+        // 본문 차트가 앞, 바탕쪽 차트가 뒤다.
+        assert_eq!(titles(&core), ["매출", "매출"]);
+        edit(&mut core, 1, "비용");
+        for core in [&core, &reopen_hwp(&core), &reopen_hwpx(&core)] {
+            assert_eq!(titles(core), ["매출", "비용"]);
+        }
+    }
+}
+
 /// 주석 안 차트는 쪽 개체 목록에 본문 문단을 뿌리로 한 주석 경로로 나와야 두 번 눌러 고칠 차트를
 /// 하나로 정할 수 있다. 주석 문단 주소(문단 0·컨트롤 0)만 내면 두 각주의 차트가 같은 주소가 되고,
 /// 미주 차트는 미주 글줄의 가상 문단 번호로 나와 문서의 어느 차트와도 맞지 않는다.

@@ -1900,6 +1900,16 @@ impl DocumentCore {
             self.document.bin_data_content[nested_idx].data = nested_new.into();
         }
         wrote.push("nestedCopy");
+        if (new_part.is_some() || shared_ole)
+            && chart
+                .container
+                .first()
+                .is_some_and(|step| step.kind == "master")
+        {
+            // 참조 번호가 바뀐 바탕쪽은 원본 레코드와 구역 정의 사본도 맞춰야 저장본이 새 칸을 가리킨다.
+            self.sync_master_object_properties(chart.section)
+                .expect("검증한 차트 참조");
+        }
 
         // [#4100] `bin_data_epoch` 는 `sourceImageKey`(ImageNode)의 "id→바이트 세션 안정"
         // 전제를 지키는 키다. 이 편집이 **기존 id 의 바이트를 제자리에서 바꾸는 첫
@@ -1996,12 +2006,19 @@ fn chart_ole_mut<'a>(
     use crate::model::control::Control;
     use crate::model::shape::ShapeObject;
 
-    let mut para = doc
-        .sections
-        .get_mut(chart.section)?
-        .paragraphs
-        .get_mut(chart.paragraph)?;
-    for step in &chart.container {
+    let section = doc.sections.get_mut(chart.section)?;
+    // 바탕쪽 차트의 첫 컨테이너는 컨트롤이 아니라 (바탕쪽 번호, 바탕쪽 문단)이다.
+    let (mut para, steps) = match chart.container.split_first() {
+        Some((master, steps)) if master.kind == "master" => {
+            let master_page = section.section_def.master_pages.get_mut(master.control)?;
+            (master_page.paragraphs.get_mut(master.paragraph)?, steps)
+        }
+        _ => (
+            section.paragraphs.get_mut(chart.paragraph)?,
+            chart.container.as_slice(),
+        ),
+    };
+    for step in steps {
         let control = para.controls.get_mut(step.control)?;
         let paragraphs = match (step.kind, control) {
             ("textbox", Control::Shape(shape)) => {
