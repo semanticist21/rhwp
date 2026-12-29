@@ -15407,12 +15407,32 @@ content_cell_y + pad_top + match cell.vertical_align {
     /// A paragraph-relative TopAndBottom table starting at its anchor line
     /// owns the space before that line. Earlier host lines keep their order.
     fn edited_host_orders_nested_lines(cell: &crate::model::table::Cell, first: usize) -> bool {
+        let host = &cell.paragraphs[first];
+        Self::nested_table_anchor_line(cell, first, host.line_segs.len())
+            .is_some_and(|line| line > 0 || crate::renderer::para_has_no_stored_line_segs(host))
+    }
+
+    /// 칸 유닛에서 표 조각이 바로 앞에 서는 호스트 글줄. 저장 위치가 이어진 첫 줄은 표를 쪽에서 나눌 수
+    /// 있을 때만 표 뒤로 보낸다. 통째로 옮기는 표는 종전 유닛 차례를 지킨다.
+    fn nested_table_anchor_line(
+        cell: &crate::model::table::Cell,
+        index: usize,
+        line_count: usize,
+    ) -> Option<usize> {
+        let host = &cell.paragraphs[index];
         crate::renderer::float_placement::block_table_anchor_line(
             &cell.paragraphs,
-            first,
-            cell.paragraphs[first].line_segs.len(),
+            index,
+            line_count,
         )
-        .is_some()
+        .filter(|&line| {
+            line > 0
+                || crate::renderer::para_has_no_stored_line_segs(host)
+                || matches!(host.controls.as_slice(), [Control::Table(table)]
+                    if table.layout_page_break() == TablePageBreak::RowBreak
+                        && (table.row_count > 1
+                            || crate::renderer::height_measurer::one_row_table_exceeds_page(table)))
+        })
     }
 
     pub(super) fn host_lines_following_projected_nested_table(
@@ -15423,11 +15443,7 @@ content_cell_y + pad_top + match cell.vertical_align {
         para_idx: usize,
         line_count: usize,
     ) -> Option<usize> {
-        crate::renderer::float_placement::block_table_anchor_line(
-            &cell.paragraphs,
-            para_idx,
-            line_count,
-        )?;
+        Self::nested_table_anchor_line(cell, para_idx, line_count)?;
         let units = self.cell_units(cell, table, styles);
         let last_table = units
             .iter()
@@ -15464,8 +15480,10 @@ content_cell_y + pad_top + match cell.vertical_align {
                 .flat_map(|cell| &cell.paragraphs)
                 .all(crate::renderer::para_has_no_stored_line_segs);
         if nt.common.treat_as_char
-            // 앵커 줄 위에 놓이는 표는 행이 하나여도 그 행의 글줄에서, 걸친 칸이 있어도 행마다 나눈다.
-            || (nt.row_count < 2 && !before_anchor_line)
+            // 앵커 줄 위에 놓이는 표는 걸친 칸이 있어도 행마다 나눈다. 한 행짜리는 한 쪽을 넘을 때만 글줄에서 나눈다.
+            || (nt.row_count < 2
+                && !unstored
+                && !crate::renderer::height_measurer::one_row_table_exceeds_page(nt))
             || !matches!(nt.layout_page_break(), TablePageBreak::RowBreak)
             || (nt.cells.iter().any(|cell| cell.row_span != 1) && !before_anchor_line)
             || !(unstored
@@ -21144,11 +21162,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                     };
                     // 표 바깥 상자가 앵커 줄보다 먼저 자리를 차지하고 그 줄이 바로 뒤를
                     // 잇는다(한/글: 셀 글 앞·중간·끝에 붙인 표).
-                    let anchor_line = crate::renderer::float_placement::block_table_anchor_line(
-                        &cell.paragraphs,
-                        pi,
-                        line_count,
-                    );
+                    let anchor_line = Self::nested_table_anchor_line(cell, pi, line_count);
                     let target_h = if stored_before_visible_host.is_some()
                         || (!text_reflowed
                             && !self.profile.get().session_edited()

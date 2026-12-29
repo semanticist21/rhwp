@@ -1011,11 +1011,11 @@ impl DocumentCore {
             },
             repeat_header: !inline || has_header_row,
             caption: None,
-            // 세로 기준을 비워 두면 종이 위끝에 놓인다. 문단 기준을 적고, 아래에서 이 값으로 HWP 헤더 비트를
-            // 만들어 두 형식이 같은 배치를 읽는다.
+            // 띄운 표는 세로 기준을 비워 두면 종이 위끝에 놓인다. 문단 기준을 적고, 아래에서 이 값으로 HWP 헤더
+            // 비트를 만들어 두 형식이 같은 배치를 읽는다. 글자 취급 표는 종전 기준을 지킨다.
             common: crate::model::shape::CommonObjAttr {
                 treat_as_char: inline,
-                flow_with_text: true,
+                flow_with_text: !inline,
                 numbering_type: crate::model::shape::ObjectNumberingType::Table,
                 margin: crate::model::Padding {
                     left: outer_margin,
@@ -1024,7 +1024,11 @@ impl DocumentCore {
                     bottom: outer_margin,
                 },
                 text_wrap: crate::model::shape::TextWrap::TopAndBottom,
-                vert_rel_to: crate::model::shape::VertRelTo::Para,
+                vert_rel_to: if inline {
+                    crate::model::shape::VertRelTo::Page
+                } else {
+                    crate::model::shape::VertRelTo::Para
+                },
                 horz_rel_to: crate::model::shape::HorzRelTo::Para,
                 vert_align: crate::model::shape::VertAlign::Top,
                 horz_align: crate::model::shape::HorzAlign::Left,
