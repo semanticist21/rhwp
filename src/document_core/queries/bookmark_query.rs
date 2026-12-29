@@ -324,21 +324,18 @@ impl DocumentCore {
         Ok(r#"{"ok":true}"#.to_string())
     }
 
-    /// 한컴 차례 만들기 '필드로 넣기': 본문 문단 `first`부터 `last` 끝까지를 차례 필드(`%toc`,
+    /// 한컴 차례 만들기 '필드로 넣기': 주소 문단부터 같은 문단 목록의 `last` 끝까지를 차례 필드(`%toc`,
     /// HWPX `TABLEOFCONTENTS`)로 감싼다. `command`는 차례를 새로 고칠 때 다시 쓰는 만들기 선택이다.
     /// 한글 2022 저장본처럼 매개변수는 `Prop`과 `Command`다. 필드 ID를 돌려준다.
     pub fn wrap_table_of_contents_native(
         &mut self,
-        section: usize,
-        first: usize,
+        place: &BookmarkPlace,
         last: usize,
         command: &str,
     ) -> Result<u32, HwpError> {
-        let end = self
-            .document
-            .sections
-            .get(section)
-            .and_then(|s| s.paragraphs.get(last))
+        let (list, first) = self.bookmark_list_mut(place)?;
+        let end = list
+            .get(last)
             .map(|p| p.text.chars().count())
             .ok_or_else(|| invalid("문단 범위 초과"))?;
         let field_id = self.next_click_here_field_id();
@@ -363,16 +360,10 @@ impl DocumentCore {
             },
             ..Default::default()
         };
-        let place = BookmarkPlace {
-            section,
-            para: first,
-            cell_path: Vec::new(),
-            header_footer: None,
-        };
         if first == last && end == 0 {
             return Err(invalid("감쌀 차례가 비어 있습니다"));
         }
-        if !self.wrap_field(&place, 0, (last, end), false, field, ("차례는", "차례를"))? {
+        if !self.wrap_field(place, 0, (last, end), false, field, ("차례는", "차례를"))? {
             return Err(HwpError::refusal(
                 "다른 필드와 겹치는 범위는 차례로 감쌀 수 없습니다",
             ));
@@ -428,24 +419,46 @@ impl DocumentCore {
         found.collect::<Vec<_>>().into()
     }
 
-    /// 본문의 차례 필드를 문서 차례로 준다: 시작 문단·논리 자리·컨트롤, 끝 문단(같은 문단에서 닫히면 시작 문단)·논리
-    /// 자리와 만들기 선택. 시작·끝 문단에는 차례 밖의 글도 있을 수 있어 자리까지 있어야 차례만 다시 만든다.
+    /// 본문·표 칸·글상자의 차례 필드를 문서 차례로 준다. `para`는 본문 문단이고, 칸이나 글상자 안이면 `cellPath`
+    /// (`[컨트롤, 셀, 셀 문단]` 목록)가 시작 문단까지 간다. `endPara`는 시작 문단과 같은 문단 목록의 번호다.
+    /// 시작·끝 문단에는 차례 밖의 글도 있을 수 있어 논리 자리(`start`·`end`)까지 있어야 차례만 다시 만든다.
     pub fn table_of_contents_fields_native(&self) -> serde_json::Value {
-        let mut out = Vec::new();
-        for (section, s) in self.document.sections.iter().enumerate() {
-            for (para, p) in s.paragraphs.iter().enumerate() {
+        fn walk(
+            paragraphs: &[Paragraph],
+            section: usize,
+            host: Option<usize>,
+            path: &mut Vec<(usize, usize, usize)>,
+            out: &mut Vec<serde_json::Value>,
+        ) {
+            for (para, p) in paragraphs.iter().enumerate() {
+                if let Some(step) = path.last_mut() {
+                    step.2 = para;
+                }
                 for (control, c) in p.controls.iter().enumerate() {
-                    let Control::Field(field) = c else { continue };
+                    let field = match c {
+                        Control::Field(field) => field,
+                        _ => {
+                            for (cell, kind, list) in child_lists(c) {
+                                if matches!(kind, "table" | "textBox") {
+                                    path.push((control, cell, 0));
+                                    walk(list, section, host.or(Some(para)), path, out);
+                                    path.pop();
+                                }
+                            }
+                            continue;
+                        }
+                    };
                     if field.field_type != FieldType::TableOfContents {
                         continue;
                     }
-                    let anchor = field_anchor(&s.paragraphs, para, control, field, || {
+                    let anchor = field_anchor(paragraphs, para, control, field, || {
                         p.control_edit_positions()[control]
                     });
                     let Some(end) = anchor.end else { continue };
                     out.push(serde_json::json!({
                         "section": section,
-                        "para": para,
+                        "para": host.unwrap_or(para),
+                        "cellPath": path,
                         "start": anchor.start.logical,
                         "control": control,
                         "endPara": end.paragraph,
@@ -455,23 +468,20 @@ impl DocumentCore {
                 }
             }
         }
+        let mut out = Vec::new();
+        for (section, s) in self.document.sections.iter().enumerate() {
+            walk(&s.paragraphs, section, None, &mut Vec::new(), &mut out);
+        }
         serde_json::Value::Array(out)
     }
 
-    /// 본문 문단 `para`의 `control` 차례 필드를 풀고 감싼 글은 남긴다.
+    /// 주소 문단의 `control` 차례 필드를 풀고 감싼 글은 남긴다.
     pub fn unwrap_table_of_contents_native(
         &mut self,
-        section: usize,
-        para: usize,
+        place: &BookmarkPlace,
         control: usize,
     ) -> Result<(), HwpError> {
-        let place = BookmarkPlace {
-            section,
-            para,
-            cell_path: Vec::new(),
-            header_footer: None,
-        };
-        let (list, idx) = self.bookmark_list_mut(&place)?;
+        let (list, idx) = self.bookmark_list_mut(place)?;
         let paragraph = list.get(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
         let Some(Control::Field(field)) = paragraph.controls.get(control) else {
             return Err(invalid("차례 필드가 아닙니다"));
@@ -501,8 +511,8 @@ impl DocumentCore {
         if !removed {
             return Err(invalid("차례 필드의 자리를 확인할 수 없습니다"));
         }
-        self.shift_active_field(&place, control, false);
-        self.bookmark_edited(&place);
+        self.shift_active_field(place, control, false);
+        self.bookmark_edited(place);
         Ok(())
     }
 
