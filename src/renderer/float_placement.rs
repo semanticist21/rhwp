@@ -14386,8 +14386,11 @@ pub(crate) fn para_offset_consumed_by_page_break(
 /// [#8737] 셀 내용의 저장 끝(마지막 문단 마지막 줄의 vpos + 줄 높이, HWPUNIT).
 /// 한/글은 셀 세로 정렬을 이 내용 묶음(자리차지 그림 + 그에 밀린 줄 포함)에 적용한다.
 pub(crate) fn stored_cell_content_extent_hu(paragraphs: &[Paragraph]) -> Option<i32> {
-    let last = paragraphs.last()?.line_segs.last()?;
-    last.vertical_pos.checked_add(last.line_height)
+    let para = paragraphs.last()?;
+    let last = para.line_segs.last()?;
+    let end = last.vertical_pos.checked_add(last.line_height)?;
+    // 글 없는 마지막 문단의 자리차지 표는 제 줄보다 아래까지 놓인다.
+    Some(block_table_host_end(para).map_or(end, |table| table.max(end)))
 }
 
 /// 첫 줄을 수용한 가로 칸의 같은 줄 사다리가 선언한 칸 끝을 넘어가는지 확인한다.

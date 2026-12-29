@@ -4,9 +4,8 @@
 //! 위치를 적는다(표 6900 + 바깥 여백 141×2 → 줄 7182). 이 자리를 적지 않으면 다시 열 때 칸 높이가 한 줄
 //! 모자라게 재어져 바깥 표의 행이 늘어난다. 글 없는 문단의 표는 편집 때 이미 뒤 문단을 내려 두었다.
 //!
-//! 합성 표식이 남은 줄은 HWPX에 실리지 않아 문단마다 줄이 있고 없고가 갈린다. 한 쪽에 놓인 표의 칸은 자리를
-//! 모두 적고 표식을 지운다. 쪽에서 나뉜 표의 칸은 줄 자리가 쪽마다 달라, 표식이 섞였으면 모든 줄에 표식을 두어
-//! 다시 열 때 칸 전체를 같은 방법으로 조판하게 한다.
+//! 합성 표식이 남은 줄은 HWPX에 실리지 않아 문단마다 줄이 있고 없고가 갈린다. 그러면 다시 열 때 글이
+//! 표 위에 놓이므로 표식도 지운다.
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -92,7 +91,6 @@ fn has_block_table_cell(table: &Table) -> bool {
 fn write_lines(table: &mut Table, whole: bool) {
     for cell in &mut table.cells {
         let holds = holds_block_table(cell);
-        let composed = has_composed_line(cell);
         // 앞 문단을 내리면 뒤 문단의 판정이 달라지므로 먼저 모두 찾는다.
         let anchors: Vec<_> = (0..cell.paragraphs.len())
             .map(|index| anchor_line(&cell.paragraphs, index).filter(|_| whole))
@@ -109,14 +107,6 @@ fn write_lines(table: &mut Table, whole: bool) {
                 }
             }
             if !holds {
-                continue;
-            }
-            if !whole {
-                if composed {
-                    for line in &mut paragraph.line_segs {
-                        line.tag |= LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-                    }
-                }
                 continue;
             }
             for (index, line) in paragraph.line_segs.iter_mut().enumerate() {
@@ -142,8 +132,7 @@ impl DocumentCore {
                     };
                     if has_block_table_cell(table)
                         && (self.body_table_reflowed(section, paragraph, control, table)
-                            || (self.effective_layout_profile().session_edited()
-                                && has_composed_block_table_cell(table)))
+                            || has_composed_block_table_cell(table))
                     {
                         tables.push(BodyTable {
                             section,

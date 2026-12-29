@@ -5516,6 +5516,15 @@ cell_y + pad_top + match cell.vertical_align {
                                                 frame.with_cell_host_line_origin(para_y_before_lines)
                                             })
                                         })
+                                        // 글 문단의 표와 함께 쌓는 빈 문단의 표는 칸 흐름이 원점을 정한다.
+                                        .filter(|_| {
+                                            !para.text.is_empty()
+                                                || reflow_block_flow.as_ref().is_none_or(|flow| {
+                                                    flow.origins[cp_idx]
+                                                        .get(ctrl_idx)
+                                                        .is_none_or(Option::is_none)
+                                                })
+                                        })
                                         .map(|frame| {
                                             frame.with_cell_column_anchor(
                                                 nested_table,
@@ -6640,7 +6649,11 @@ cell_y + pad_top + match cell.vertical_align {
                                             .flatten();
                                             // 반환된 표 높이는 바깥여백까지 소유한다.
                                             // 호스트 글줄만 더하고 아래 여백을 다시 소비하지 않는다.
-                                            nested_y + visible_table_h + trailing_host.map_or(0.0, |h| {
+                                            // 행 컷의 전진량은 위 바깥 여백부터 센다. 저장 프레임의 원점은 여백 아래다.
+                                            let opened = stored_float_frame
+                                                .filter(|frame| nested_cursor_split.is_some() && frame.table_top == nested_y)
+                                                .map_or(0.0, |_| hwpunit_to_px(i32::from(nested_table.outer_margin_top), self.dpi));
+                                            nested_y - opened + visible_table_h + trailing_host.map_or(0.0, |h| {
                                                 hwpunit_to_px(h, self.dpi)
                                             })
                                         }, |frame| {
