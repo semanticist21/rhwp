@@ -4715,6 +4715,7 @@ pub(crate) fn column_rowbreak_caption_outer_spacing_px(
 /// 그 문단의 spacing_before는 이미 공유 경계에 반영되어 있으므로
 /// 쪽 나눔과 실제 배치가 같은 값을 재사용해 중복 예약하지 않는다
 /// (#7406, 39–40쪽; RowBreak 대조군 5쪽의 가시 본문도 같은 경계를 공유한다).
+/// 다른 곳을 고친 문서도 조각이 저장된 자리에서 끝나면 같다. 다시 더하면 쪽 끝 문단이 다음 쪽으로 밀린다.
 pub(crate) fn stored_after_partial_table_shared_spacing_px(
     stored_layout: bool,
     previous_is_partial_table: bool,

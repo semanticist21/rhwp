@@ -286,7 +286,8 @@ fn an_old_page_start_in_a_one_row_child_does_not_cut_a_moved_page() {
 
 #[test]
 fn a_small_edit_does_not_push_the_last_line_of_a_page_out() {
-    // 쪽 나눔이 덜 센 줄간격을 되돌리면 문단의 마지막 줄만 새 쪽으로 밀려났다. 저장본은 14쪽 그대로다.
+    // 나뉜 표 바로 뒤 문단의 앞 간격을 화면에서만 다시 더해, 뒤 문단이 다음 쪽으로 밀리고 그 쪽의 마지막 줄이 또
+    // 밀려났다. 저장본은 14쪽 그대로다.
     let path = "samples/issue10224/industrial_safety_education_guide.hwp";
     let mut core = open(path);
     core.insert_text_native(0, 1, 0, "가나").unwrap();
@@ -296,6 +297,10 @@ fn a_small_edit_does_not_push_the_last_line_of_a_page_out() {
     core.insert_table_column_native(at.0, at.1, at.2, 0, true)
         .unwrap();
     assert_eq!(everywhere(&core, DocumentCore::page_count), [14; 3], "칸");
+    // 마지막 문단이 본문 아래로 4.6px 나가는 쪽. 다시 연 문서처럼 끝 줄을 다음 쪽에 둔다.
+    let mut core = open("samples/HWP5-nopassword-123456.hwp");
+    core.insert_table_row_native(0, 25, 0, 0, true).unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [25; 3], "줄");
 }
 
 #[test]

@@ -1578,6 +1578,11 @@ impl DocumentCore {
         if block.row_count == 0 || block.col_count == 0 || block.cells.is_empty() {
             return Err(HwpError::RenderError("붙일 셀 블록이 없습니다".to_string()));
         }
+        // 병합한 칸 하나만 복사하면 한컴 12.30은 병합을 옮기지 않고 한 칸으로 붙인다.
+        if let [only] = block.cells.as_mut_slice() {
+            (only.row, only.col, only.row_span, only.col_span) = (0, 0, 1, 1);
+            (block.row_count, block.col_count) = (1, 1);
+        }
         block.rebuild_grid();
         let (row_count, col_count, anchor, same_table) = {
             let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;

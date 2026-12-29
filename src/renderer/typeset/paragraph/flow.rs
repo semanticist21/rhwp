@@ -90,8 +90,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     );
     let shared_spacing =
         crate::renderer::float_placement::stored_after_partial_table_shared_spacing_px(
-            (st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())
-                && !st.profile.session_edited(),
+            st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout(),
             previous_is_partial_table,
             para,
             fmt.spacing_before,

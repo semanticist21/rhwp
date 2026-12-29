@@ -116,9 +116,10 @@ fn inserting_a_wider_block_lays_the_pages_out_no_more_often() {
 }
 
 /// 끼워 붙인 병합 셀은 복사한 셀의 아래쪽·오른쪽 선을 그대로 지닌다. 그 자리에 먼저 끼운 빈칸의 선이 남지 않는다.
+/// 한컴 12.30은 병합한 셀 하나를 표의 끝까지 닿는 줄이나 칸 하나로 끼운다.
 #[test]
 fn a_pasted_merged_cell_keeps_its_own_borders() {
-    for (mode, row, col) in [("right", 0, 3), ("down", 3, 0)] {
+    for (mode, row, col, size) in [("right", 0, 3, (3, 4, 3, 1)), ("down", 3, 0, (4, 3, 1, 3))] {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
         let created: Value =
@@ -146,6 +147,18 @@ fn a_pasted_merged_cell_keeps_its_own_borders() {
             .unwrap();
         core.paste_table_cells_native(0, para, ctrl, 2, 2, mode)
             .unwrap();
+        let Control::Table(table) = &core.document().sections[0].paragraphs[para].controls[ctrl]
+        else {
+            panic!("표가 아닙니다");
+        };
+        let cell = table.cell_at(row, col).unwrap();
+        let placed = (
+            table.row_count,
+            table.col_count,
+            cell.row_span,
+            cell.col_span,
+        );
+        assert_eq!(placed, size, "{mode}");
         for bytes in [
             core.export_hwp_native().unwrap(),
             core.export_hwpx_native().unwrap(),
