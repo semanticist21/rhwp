@@ -183,8 +183,12 @@ fn after_page_top(vpos: i32, last_big_row: u16) -> Vec<(u16, f64)> {
 
 #[test]
 fn a_row_that_fits_a_fresh_page_still_splits_when_its_text_fits_the_rest() {
-    let sample = "samples/task2097/rowbreak_midpage_declared_fits.hwpx";
-    let bytes = std::fs::read(format!("{}/{sample}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    // 합성 원본과, 한/글이 고치지 않고 다시 저장한 파일(표 뒤 문단이 뒤 쪽 표 아래 자리를 적는다).
+    let samples = ["", "-hancom2024"].map(|kind| {
+        let name = format!("samples/task2097/rowbreak_midpage_declared_fits{kind}.hwpx");
+        let bytes = std::fs::read(format!("{}/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        (kind, bytes)
+    });
     type Edit = fn(&mut DocumentCore);
     fn lines(core: &mut DocumentCore, count: usize) {
         for _ in 0..count {
@@ -232,17 +236,20 @@ fn a_row_that_fits_a_fresh_page_still_splits_when_its_text_fits_the_rest() {
             vec![vec![], after_page_top(68864, 0)],
         ),
     ];
-    for (name, edit, hancom) in cases {
-        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
-        edit(&mut core);
+    for (name, edit, hancom) in &cases {
         let hancom: Vec<&[(u16, f64)]> = hancom.iter().map(Vec::as_slice).collect();
-        assert_like_hancom(&format!("{name} 편집 중"), &core, &hancom);
-        for (format, saved) in [
-            ("HWP", core.export_hwp_native().unwrap()),
-            ("HWPX", core.export_hwpx_native().unwrap()),
-        ] {
-            let reopened = DocumentCore::from_bytes(&saved).unwrap();
-            assert_like_hancom(&format!("{name} {format}"), &reopened, &hancom);
+        for (kind, bytes) in &samples {
+            let name = format!("{name}{kind}");
+            let mut core = DocumentCore::from_bytes(bytes).unwrap();
+            edit(&mut core);
+            assert_like_hancom(&format!("{name} 편집 중"), &core, &hancom);
+            for (format, saved) in [
+                ("HWP", core.export_hwp_native().unwrap()),
+                ("HWPX", core.export_hwpx_native().unwrap()),
+            ] {
+                let reopened = DocumentCore::from_bytes(&saved).unwrap();
+                assert_like_hancom(&format!("{name} {format}"), &reopened, &hancom);
+            }
         }
     }
 }

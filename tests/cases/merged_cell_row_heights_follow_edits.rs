@@ -119,8 +119,9 @@ fn shrinking_a_row_of_only_merged_cells_leaves_the_other_rows_alone() {
                         "{what}: {now:?}"
                     );
                 }
+                // 최소 높이로 줄인 중간 단계는 보지 않는다. 편집한 화면만 병합 셀만 있는 행을 100HU(1.3px)로 연다(#10425).
+                assert_same_when_reopened(&doc, at, &what);
             }
-            assert_same_when_reopened(&doc, at, &what);
         }
     }
 }

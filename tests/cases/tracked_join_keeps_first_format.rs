@@ -95,8 +95,10 @@ fn delete_across(core: &mut DocumentCore, place: &Place, line: usize, from: usiz
     let (para, path) = place.at(line);
     let (next, next_path) = place.at(line + 1);
     let end = place.lines(core)[line].text.chars().count();
-    core.record_text_edit(0, next, &next_path, 0, to, "", AUTHOR, DATE, false)
-        .unwrap();
+    if to > 0 {
+        core.record_text_edit(0, next, &next_path, 0, to, "", AUTHOR, DATE, false)
+            .unwrap();
+    }
     if from < end {
         core.record_text_edit(0, para, &path, from, end, "", AUTHOR, DATE, false)
             .unwrap();

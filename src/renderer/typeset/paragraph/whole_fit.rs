@@ -3,9 +3,9 @@
 use super::super::{
     line_seg_visible_bounds_px, page_item_para_index, para_controls_only_tac_topbottom_objects,
     para_controls_only_topbottom_floats, para_has_visible_text, paragraph_page_end_fit_height,
-    paragraph_text_looks_like_list_continuation_tail, preceding_stored_line,
-    preceding_stored_line_span, saved_bounds_fit_at_flow_tail, saved_flow_marks_page_last,
-    single_line_visible_bounds_px, stored_rewind_boundary_matches_current_flow, stored_source_vpos,
+    paragraph_text_looks_like_list_continuation_tail, preceding_stored_line_span,
+    saved_bounds_fit_at_flow_tail, saved_flow_marks_page_last, single_line_visible_bounds_px,
+    stored_rewind_boundary_matches_current_flow, stored_source_vpos,
     stored_vpos_restarts_after_topbottom_float, stored_vpos_restarts_near_body_top,
     stored_vpos_rewinds_after, VisibleFloatExclusion, STORED_VPOS_REWIND_MIN_FILL,
 };
@@ -312,10 +312,23 @@ pub(super) fn inspect(
             .iter()
             .any(|it| page_item_para_index(it) == Some(para_idx));
     // 앞 줄의 저장 vpos 는 앞 쪽 좌표일 수 있다 — 그때는 이 쪽의 흐름 위치와 비교한다.
-    // 다만 앞 줄 바로 아래를 적은 저장 줄은 그 사이의 표 높이를 담지 않은 좌표라 쪽 경계의 근거가 아니다.
-    let preceding_line = if stored_line_continues_preceding_line(paragraphs, para_idx) {
+    // 앞 쪽에서 이어진 표의 바로 뒤 문단이 쪽 위끝이 아닌 자리를 적었으면, 그 자리는 표가 끝난 쪽의 표 아래다.
+    // 편집으로 표가 다르게 나뉘어도 문단은 표 끝을 따르므로 쪽 경계의 근거가 아니다.
+    let line_left_on_earlier_page =
+        preceding_stored_line_left_on_earlier_page(paragraphs, para_idx, page.current_items);
+    let follows_continued_table = line_left_on_earlier_page
+        && matches!(page.current_items.last(),
+            Some(item) if page_item_para_index(item) == para_idx.checked_sub(1))
+        && para
+            .line_segs
+            .iter()
+            .position(|line| !super::super::is_synthetic_line_seg(line))
+            .is_some_and(|index| {
+                hwpunit_to_px(stored_source_vpos(para, index), dpi) > fmt.spacing_before + 1.0
+            });
+    let preceding_line = if follows_continued_table {
         None
-    } else if preceding_stored_line_left_on_earlier_page(paragraphs, para_idx, page.current_items) {
+    } else if line_left_on_earlier_page {
         let flow = crate::renderer::px_to_hwpunit(page.current_height, dpi);
         Some((flow, flow))
     } else {
@@ -439,22 +452,6 @@ pub(super) fn inspect(
         stored_vpos_rewind_overflow_break,
         hangul2024_rewind_override,
     }
-}
-
-/// 이 문단의 첫 저장 줄이 앞 문단 마지막 저장 줄의 바로 아래(줄 간격 안)를 적었는가.
-fn stored_line_continues_preceding_line(paragraphs: &[Paragraph], para_idx: usize) -> bool {
-    let (Some((_, bottom)), Some((_, line)), Some(index)) = (
-        preceding_stored_line_span(paragraphs, para_idx),
-        preceding_stored_line(paragraphs, para_idx),
-        paragraphs[para_idx]
-            .line_segs
-            .iter()
-            .position(|line| !super::super::is_synthetic_line_seg(line)),
-    ) else {
-        return false;
-    };
-    let next = stored_source_vpos(&paragraphs[para_idx], index);
-    (bottom..=bottom.saturating_add(line.line_spacing.max(0))).contains(&next)
 }
 
 /// 되감김 비교의 앞 값(`preceding_stored_vpos`)을 낸 문단의 줄이 이 쪽에 없는가.
