@@ -11,8 +11,19 @@ use crate::model::paragraph::Paragraph;
 use crate::model::table::{Table, TablePageBreak};
 
 /// 저장 사본에서 쪽 원점으로 되감을 칸 줄: (구역, 본문 문단, 칸까지의 경로, 칸 문단, 줄).
-/// 경로 마지막 항목의 칸 문단 번호는 쓰지 않는다.
+/// 경로 마지막 항목의 칸 문단 번호는 쓰지 않는다. 이미 원점(0)에 있는 줄이면 되감김을 풀어 앞 줄에 잇는다.
 pub(crate) type NestedRowPageStart = (usize, usize, Vec<(usize, usize, usize)>, usize, usize);
+
+/// 문단 안에서 쪽 원점으로 되감긴 줄.
+fn rewound_lines(paragraphs: &[Paragraph]) -> Vec<(usize, usize)> {
+    (paragraphs.iter().enumerate())
+        .flat_map(|(cell_para_idx, paragraph)| {
+            (1..paragraph.line_segs.len())
+                .filter(|&line| paragraph.line_segs[line].vertical_pos == 0)
+                .map(move |line| (cell_para_idx, line))
+        })
+        .collect()
+}
 
 /// 칸 줄이 위에서 아래로만 이어지는가(되감김이 이미 있는 칸은 그 원점을 그대로 둔다).
 fn continuous_lines(paragraphs: &[Paragraph]) -> bool {
@@ -30,6 +41,7 @@ fn continuous_lines(paragraphs: &[Paragraph]) -> bool {
 impl DocumentCore {
     pub(crate) fn nested_row_page_starts(&self) -> Vec<NestedRowPageStart> {
         let mut starts = Vec::new();
+        let edited = self.effective_layout_profile().session_edited();
         for (section_idx, section) in self.document.sections.iter().enumerate() {
             for (para_idx, paragraph) in section.paragraphs.iter().enumerate() {
                 for (control_idx, control) in paragraph.controls.iter().enumerate() {
@@ -37,6 +49,7 @@ impl DocumentCore {
                         self.collect_nested_row_page_starts(
                             (section_idx, para_idx),
                             table,
+                            edited,
                             &mut vec![(control_idx, 0, 0)],
                             &mut starts,
                         );
@@ -51,6 +64,7 @@ impl DocumentCore {
         &self,
         host: (usize, usize),
         table: &Table,
+        edited: bool,
         path: &mut Vec<(usize, usize, usize)>,
         starts: &mut Vec<NestedRowPageStart>,
     ) {
@@ -78,13 +92,29 @@ impl DocumentCore {
                     && continuous_lines(&cell.paragraphs[first..])
             }) {
                 self.collect_cell_page_starts(host, path, &cell.paragraphs, first, starts);
+            } else if edited && path.len() > 1 && table.row_count == 1 {
+                // 다른 곳을 고쳐 쪽이 밀리면 한 행 표의 옛 되감김은 쪽 가운데에 온다. 남겨 두면 다시 열 때 그 줄에서
+                // 쪽을 끊는다.
+                let rewound = rewound_lines(&cell.paragraphs);
+                let mut kept = Vec::new();
+                if !rewound.is_empty()
+                    && self
+                        .collect_cell_page_starts(host, path, &cell.paragraphs, 0, &mut kept)
+                        .is_some()
+                {
+                    let stale = (rewound.into_iter())
+                        .filter(|&(para, line)| !kept.iter().any(|k| (k.3, k.4) == (para, line)));
+                    starts.extend(
+                        stale.map(|(para, line)| (host.0, host.1, path.to_vec(), para, line)),
+                    );
+                }
             }
             for (cell_para_idx, paragraph) in cell.paragraphs.iter().enumerate() {
                 for (control_idx, control) in paragraph.controls.iter().enumerate() {
                     if let Control::Table(child) = control {
                         path.last_mut().expect("경로는 표마다 한 항목").2 = cell_para_idx;
                         path.push((control_idx, 0, 0));
-                        self.collect_nested_row_page_starts(host, child, path, starts);
+                        self.collect_nested_row_page_starts(host, child, edited, path, starts);
                         path.pop();
                     }
                 }
@@ -93,6 +123,7 @@ impl DocumentCore {
     }
 
     /// 칸 줄마다 놓인 쪽을 캐럿 자리로 읽어, `first` 문단부터 앞 줄보다 뒤 쪽에서 시작하는 줄을 모은다.
+    /// 자리를 읽지 못한 줄이 있으면 거기서 멈추고 None이다.
     fn collect_cell_page_starts(
         &self,
         (section_idx, para_idx): (usize, usize),
@@ -100,7 +131,7 @@ impl DocumentCore {
         paragraphs: &[Paragraph],
         first: usize,
         starts: &mut Vec<NestedRowPageStart>,
-    ) {
+    ) -> Option<()> {
         let mut previous_page = None;
         for (cell_para_idx, paragraph) in paragraphs.iter().enumerate() {
             let json = path
@@ -141,14 +172,11 @@ impl DocumentCore {
                 } else {
                     line_start
                 };
-                let Some(page) = self
+                let page = self
                     .get_cursor_rect_by_path_native(section_idx, para_idx, &json, char_offset)
                     .ok()
                     .and_then(|rect| serde_json::from_str::<serde_json::Value>(&rect).ok())
-                    .and_then(|rect| rect["pageIndex"].as_u64())
-                else {
-                    return;
-                };
+                    .and_then(|rect| rect["pageIndex"].as_u64())?;
                 if cell_para_idx >= first && previous_page.is_some_and(|previous| page > previous) {
                     starts.push((
                         section_idx,
@@ -161,6 +189,7 @@ impl DocumentCore {
                 previous_page = Some(page);
             }
         }
+        Some(())
     }
 
     /// 저장 사본에서 쪽마다 그 쪽 첫 칸 줄을 원점(0)으로 두고 다음 쪽 첫 줄 앞까지 같은 만큼 올린다.
@@ -183,12 +212,19 @@ impl DocumentCore {
                 .collect();
             if let Some(paragraphs) = cell_paragraphs_mut(document, *section_idx, *para_idx, path) {
                 let mut delta = 0;
+                let mut end = 0;
                 for (cell_para_idx, paragraph) in paragraphs.iter_mut().enumerate() {
                     for (line_idx, line) in paragraph.line_segs.iter_mut().enumerate() {
                         if cell_starts.contains(&(cell_para_idx, line_idx)) {
-                            delta = line.vertical_pos;
+                            delta = match line.vertical_pos {
+                                0 => -end,
+                                stored => stored,
+                            };
+                        } else if line.vertical_pos == 0 {
+                            delta = 0;
                         }
                         line.vertical_pos -= delta;
+                        end = line.vertical_pos + line.line_height + line.line_spacing;
                     }
                 }
             }

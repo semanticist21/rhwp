@@ -196,6 +196,41 @@ fn a_paragraph_that_does_not_fit_after_a_pushed_page_moves_on() {
 }
 
 #[test]
+fn rows_put_into_a_split_table_save_the_height_of_its_new_first_page() {
+    // 한컴 12.30은 이 문서에 줄을 하나, 둘, 넷 넣어도 표 높이를 68317로 적는다. 우리는 넣은 줄을 모두 더해
+    // 134299, 200600, 333200으로 적었다. 조각의 높이는 화소에서 되돌린 값이라 조금 다르다.
+    for rows in [1, 2, 4] {
+        let mut core = open("samples/task2097/rowbreak_midpage_declared_fits.hwpx");
+        let at = first_table(&core);
+        for _ in 0..rows {
+            core.insert_table_row_native(at.0, at.1, at.2, 0, false)
+                .unwrap();
+        }
+        let [_, saved @ ..] = everywhere(&core, |core| table(core, at).common.height);
+        assert!(
+            saved.iter().all(|height| height.abs_diff(68317) <= 75),
+            "{rows} {saved:?}"
+        );
+    }
+    // 덧셈으로 적은 높이로 다시 열면 여섯째 쪽의 줄 하나가 밀려 한 쪽이 늘었다.
+    let mut core = open("samples/table-final-blank-page/final-blank-after-table.hwpx");
+    let at = first_table(&core);
+    core.insert_table_row_native(at.0, at.1, at.2, 0, true)
+        .unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [9; 3]);
+}
+
+#[test]
+fn an_old_page_start_in_a_one_row_child_does_not_cut_a_moved_page() {
+    // 앞 표에 줄을 넣어 쪽이 밀려도 한 행 자식 표에 적힌 옛 쪽 맨 앞이 남아, 다시 열면 그 줄에서 쪽을 끊었다.
+    let mut core = open("samples/issue10914/one-cell-row-list-table.hwp");
+    let at = first_table(&core);
+    core.insert_table_row_native(at.0, at.1, at.2, 0, true)
+        .unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [10; 3]);
+}
+
+#[test]
 fn a_small_edit_does_not_push_the_last_line_of_a_page_out() {
     // 쪽 나눔이 덜 센 줄간격을 되돌리면 문단의 마지막 줄만 새 쪽으로 밀려났다. 저장본은 14쪽 그대로다.
     let path = "samples/issue10224/industrial_safety_education_guide.hwp";

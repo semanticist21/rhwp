@@ -145,11 +145,17 @@ impl DocumentCore {
         if !self.body_table_is_split(section_idx, para_idx, control_idx, table) {
             return Ok(height);
         }
-        // 불러온 때부터 여러 쪽에 걸친 표에는 한컴이 적은 조각 높이가 있다. 한컴이 새로 나눈 표에 조각 높이를 적는
-        // 것은 자리차지 표에서만 재었으므로 어울림 표 등은 적힌 높이를 그대로 둔다.
-        let split_when_loaded =
-            (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
-        if height.is_none() || split_when_loaded || !is_para_topbottom_float(&table.common) {
+        // 불러온 때부터 여러 쪽에 걸친 표에는 한컴이 적은 조각 높이가 있다. 줄을 넣거나 지우면 한컴 12.30은 새 첫
+        // 조각의 높이를 적는다(#2097 문서는 큰 줄을 하나 넣든 여덟 넣든 68317). 한컴이 조각 높이를 적는 것은
+        // 자리차지 표에서만 재었으므로 어울림 표 등은 적힌 높이를 그대로 둔다.
+        let mark = table.common.mark.get();
+        let changed = if mark.is_some_and(|mark| self.split_when_loaded.contains(&mark)) {
+            let known = mark.and_then(|mark| self.structure_heights.get(&mark));
+            known.is_some_and(|known| known.moved())
+        } else {
+            height.is_some()
+        };
+        if !changed || !is_para_topbottom_float(&table.common) {
             return Ok(None);
         }
         Ok(self

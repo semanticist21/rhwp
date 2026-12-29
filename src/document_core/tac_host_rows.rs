@@ -54,6 +54,13 @@ pub(crate) struct StructureHeight {
     settling: bool,
 }
 
+impl StructureHeight {
+    /// 줄·칸을 넣고 지운 뒤 표 높이가 처음과 달라졌는가.
+    pub(crate) fn moved(&self) -> bool {
+        self.first != self.last
+    }
+}
+
 impl DocumentCore {
     /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 표와 직전 측정 높이.
     /// 구역 전체를 다시 재는 경우(불러오기 등)는 표 명령이 고쳤다고 표시한 표(`release_row_floor`)만 넣는다.
