@@ -696,9 +696,11 @@ impl DocumentCore {
             .saturating_mul(u32::from(col_count) + 1);
         // 한컴 12.30은 선언한 표·셀 폭을 본문 폭으로 줄이지 않고 그대로 넘겨 붙인다(900pt → 90000).
         let target = if !floating && requested_width.is_finite() && requested_width > 0.0 {
-            // 선언한 표 너비에는 간격이 들어 있다. 칸은 간격을 뺀 나머지를 나눠 갖는다.
+            // 원문 치수를 실은 HTML의 표 너비에는 간격이 들어 있다. 밖에서 온 HTML은 한컴처럼 선언한 너비를 칸이 모두
+            // 나눠 갖고 간격은 그 밖에 더한다(400px, 간격 750인 2칸: 칸 15000씩, 표 32250).
+            let gaps = if exact_geometry { column_gaps } else { 0 };
             (requested_width.round().min(f64::from(u32::MAX)) as u64)
-                .saturating_sub(u64::from(column_gaps))
+                .saturating_sub(u64::from(gaps))
         } else {
             total
         };

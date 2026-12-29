@@ -497,10 +497,11 @@ fn exact_html_preserves_table_and_cell_padding_flags_spacing_alignment_and_all_b
     }
 }
 
+/// 한컴 2024 실측: 너비 400px, cellspacing 10인 2칸 표는 칸이 15000씩이고 표가 32250이다.
 #[test]
-fn declared_width_of_a_spaced_table_includes_its_gaps() {
-    // 너비 400px(30000)에서 간격 450을 칸 수 + 1번 뺀 나머지를 칸이 나눠 갖는다.
-    let html = r#"<table cellspacing="6" style="width:400px"><tr><td style="width:100px">가</td><td style="width:200px">나</td></tr><tr><td colspan="2">다</td></tr></table>"#;
+fn declared_width_of_a_spaced_table_goes_to_its_cells() {
+    let html =
+        r#"<table cellspacing="10" style="width:400px"><tr><td>가</td><td>나</td></tr></table>"#;
     let target = import(html);
     let reopened = [
         target.export_hwp_with_adapter().unwrap(),
@@ -509,12 +510,9 @@ fn declared_width_of_a_spaced_table_includes_its_gaps() {
     .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap());
     for core in std::iter::once(&target).chain(&reopened) {
         let (_, _, table) = table(core);
-        assert_eq!((table.cell_spacing, table.common.width), (450, 30000));
+        assert_eq!((table.cell_spacing, table.common.width), (750, 32250));
         let widths: Vec<u32> = table.cells.iter().map(|cell| cell.width).collect();
-        assert_eq!(widths[0] + widths[1], 30000 - 3 * 450);
-        assert!(widths[1] > widths[0], "{widths:?}");
-        // 합친 칸은 덮은 두 칸 사이의 간격을 함께 차지한다.
-        assert_eq!(widths[2], 30000 - 2 * 450);
+        assert_eq!(widths, [15000, 15000]);
     }
 }
 

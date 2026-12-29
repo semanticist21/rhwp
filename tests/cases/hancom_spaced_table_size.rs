@@ -230,13 +230,18 @@ fn drawn_pieces(core: &DocumentCore, para: usize, control: usize) -> Vec<(u64, f
 }
 
 #[test]
-fn typing_in_a_split_table_updates_its_first_page_height() {
-    let typed = |deferred: bool, ext: &str| {
+fn editing_a_split_table_updates_its_first_page_height() {
+    let edited = |edit: &str, ext: &str| {
         let mut core = sample(&format!("6-long-tac0-s850.{ext}"));
         let (para, control, _) = table(&core);
+        if edit == "줄 넣기" {
+            core.insert_table_row_native(0, para, control, 2, true)
+                .unwrap();
+            return core;
+        }
         for _ in 0..12 {
             let text = "가나다라마바사 ";
-            if deferred {
+            if edit == "미룬 입력" {
                 core.insert_text_in_cell_native_deferred_pagination(
                     0, para, control, 0, 0, 0, text,
                 )
@@ -251,24 +256,26 @@ fn typing_in_a_split_table_updates_its_first_page_height() {
     };
     for ext in ["hwp", "hwpx"] {
         let before = size(&sample(&format!("6-long-tac0-s850.{ext}")));
-        for deferred in [false, true] {
-            let core = typed(deferred, ext);
+        for edit in ["입력", "미룬 입력", "줄 넣기"] {
+            let core = edited(edit, ext);
             let (para, control, _) = table(&core);
             let pieces = drawn_pieces(&core, para, control);
-            assert_ne!(size(&core), before, "{ext} {deferred}");
+            if edit != "줄 넣기" {
+                assert_ne!(size(&core), before, "{ext} {edit}");
+            }
             // 첫 쪽에 놓인 줄에 위아래 바깥 간격을 더한 높이다.
             let first = (pieces[0].2 - pieces[0].1) * 75.0 + 2.0 * 850.0;
             assert!(
                 (f64::from(size(&core).1) - first).abs() < 20.0,
-                "{ext} {deferred}: {:?} {first}",
+                "{ext} {edit}: {:?} {first}",
                 size(&core)
             );
             for reopened in saved(&core) {
-                assert_eq!(size(&reopened), size(&core), "{ext} {deferred}");
+                assert_eq!(size(&reopened), size(&core), "{ext} {edit}");
                 assert_eq!(
                     drawn_pieces(&reopened, para, control),
                     pieces,
-                    "{ext} {deferred}"
+                    "{ext} {edit}"
                 );
             }
         }
