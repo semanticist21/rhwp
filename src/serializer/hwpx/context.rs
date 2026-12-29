@@ -432,8 +432,7 @@ impl SerializeContext {
             if bd.storage_id == 0 || ctx.bin_data_map.contains_key(&bd.storage_id) {
                 continue;
             }
-            let ext = bd.extension.as_deref().unwrap_or("");
-            let media_type = mime_from_ext(ext);
+            let media_type = mime_from_ext(record_extension(bd));
             let additional = usize::from(!ctx.bin_data_map.contains_key(&bd.storage_id));
             storage
                 .reserve_map(&mut ctx.bin_data_map, additional)
@@ -493,8 +492,7 @@ impl SerializeContext {
                         .unwrap_or_default(),
                 )
                 .map_err(context_error)?;
-            let ext = bd.extension.as_deref().unwrap_or("");
-            let media_type = mime_from_ext(ext);
+            let media_type = mime_from_ext(record_extension(bd));
             let additional = usize::from(!ctx.bin_data_map.contains_key(&link_id));
             storage
                 .reserve_map(&mut ctx.bin_data_map, additional)
@@ -1019,6 +1017,17 @@ fn register_border_fills_in_shape(
     }
 
     Ok(())
+}
+
+/// HWP 연결 레코드에는 확장자가 없다. 한컴처럼 연결 경로에서 얻는다.
+fn record_extension(bd: &crate::model::bin_data::BinData) -> &str {
+    let own = bd.extension.as_deref().filter(|ext| !ext.is_empty());
+    own.or_else(|| {
+        let mut paths = bd.abs_path.iter().chain(&bd.rel_path);
+        let (_, ext) = paths.find(|path| !path.is_empty())?.rsplit_once('.')?;
+        (!ext.contains(['/', '\\'])).then_some(ext)
+    })
+    .unwrap_or("")
 }
 
 fn bin_prefix(media_type: &str) -> &'static str {
