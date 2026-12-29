@@ -1870,13 +1870,21 @@ impl Table {
     /// 합보다 작다. 내용이 자라도 표 전체 높이로 바꾸지 않는다.
     pub(crate) fn holds_first_page_height(&self) -> bool {
         const ROUNDING_HU: u32 = 10;
-        // 간격을 빼고 견준다. 간격을 표 높이에 적지 않던 옛 저장본까지 조각으로 읽지 않는다.
-        let rows = self
-            .edited_row_height_sum(&[])
-            .saturating_sub(self.grid_cell_spacing_hu(self.row_count));
+        let rows = self.edited_row_height_sum(&[]);
+        // 간격을 표 높이에 적지 않던 옛 저장본은 줄 높이의 합만 담고 있다. 조각으로 읽지 않는다.
+        let gaps = self.grid_cell_spacing_hu(self.row_count);
+        let unspaced =
+            gaps > 0 && rows.saturating_sub(gaps).abs_diff(self.common.height) <= ROUNDING_HU;
         !self.common.treat_as_char
             && self.layout_page_break() != TablePageBreak::None
             && rows > self.common.height.saturating_add(ROUNDING_HU)
+            && !unspaced
+    }
+
+    /// 표 높이가 첫 쪽 조각임이 확실한 간격 있는 표인가. 조판은 이 높이로 표 전체가 들어가는지 정하거나 행을 줄이지
+    /// 않는다. 간격이 없는 표는 저장 줄과 행 경계로 가린다.
+    pub(crate) fn spaced_first_page_height(&self) -> bool {
+        self.cell_spacing > 0 && self.holds_first_page_height()
     }
 
     /// 행 점유와 간격의 합. `occupied`면 편집 전의 실제 점유로, 저장 높이보다 내용으로 자란 행(새 표의

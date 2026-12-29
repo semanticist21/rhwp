@@ -1023,6 +1023,7 @@ impl TypesetEngine {
             && ft.table_footnotes.is_empty()
             && signed_hwpunit(table.common.vertical_offset) <= 0
             && next_starts_new_page
+            && !table.spaced_first_page_height()
             // [#7336] 저장 object frame 은 **현재 쪽**의 소유권만 말한다. 선언
             // `common.height` 가 첫 조각만 뜻할 수 있다는 위 계약은 그대로 두되,
             // 실측 표가 본문 한 쪽에도 들어가지 않으면 그 표는 반드시 여러 조각으로

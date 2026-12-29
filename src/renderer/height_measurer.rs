@@ -1923,6 +1923,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     if fitted.row_heights.is_empty()
         || table.common.height == 0
         || table.stored_size_includes_hidden_guide()
+        || table.spaced_first_page_height()
     {
         return Ok((fitted, false));
     }
