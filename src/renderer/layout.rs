@@ -15838,7 +15838,8 @@ impl LayoutEngine {
         let inline_placement = ctx
             .inline_placements
             .get(&(para_index, control_index))
-            .filter(|_| is_tac);
+            .filter(|_| is_tac)
+            .map(|placement| placement.following_flow(para_y_for_table - col_area.y));
         let flow_placement = inline_placement.filter(|placement| placement.owns_vertical_frame());
         let mut tac_seg_applied = false;
         let mut para_float_lane_info: Option<(f64, f64, f64, f64, f64, Option<f64>)> = None;
