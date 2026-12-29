@@ -1,7 +1,6 @@
 //! 문서에 포함하지 않은(연결) 그림의 복사. 한컴 2024는 다른 문서에 붙여도 연결한 채 자리·크기·자르기를 지킨다.
 //! 표본은 한컴 2024에서 만든 것으로, 자른 그림 하나가 `C:\Users\Public\hplink\linkpic.png`에 연결돼 있다.
 #![cfg(not(target_arch = "wasm32"))]
-use rhwp::document_core::ImportParagraphBlockRequest;
 use rhwp::model::bin_data::BinDataType;
 use rhwp::model::control::Control;
 use rhwp::model::image::Picture;
@@ -72,6 +71,18 @@ fn assert_linked(doc: &HwpDocument, want: &str, count: usize, name: &str) {
     }
 }
 
+/// 그림이 든 문단을 복사한 조각과 그 그림의 모양.
+fn copied(source: &mut HwpDocument) -> (String, HwpDocument) {
+    let (para, _, picture) = pictures(source)[0];
+    let want = shape(picture);
+    assert!(picture.crop.left > 0, "자른 그림이어야 한다");
+    let paragraph = &source.document().sections[0].paragraphs[para];
+    let end = paragraph.text.chars().count();
+    source.copy_selection_native(0, para, 0, para, end).unwrap();
+    let fragment = source.export_clipboard_native().unwrap();
+    (want, HwpDocument::from_bytes(&fragment).unwrap())
+}
+
 fn blank() -> HwpDocument {
     let mut doc = HwpDocument::create_empty();
     doc.create_blank_document_native().unwrap();
@@ -82,15 +93,7 @@ fn blank() -> HwpDocument {
 fn a_linked_picture_stays_linked_in_another_document() {
     for (format, bytes) in SOURCES {
         let mut source = HwpDocument::from_bytes(bytes).unwrap();
-        let (para, _, picture) = pictures(&source)[0];
-        let want = shape(picture);
-        assert!(picture.crop.left > 0, "{format}: 자른 그림이어야 한다");
-        let end = source.document().sections[0].paragraphs[para]
-            .text
-            .chars()
-            .count();
-        source.copy_selection_native(0, para, 0, para, end).unwrap();
-        let fragment = HwpDocument::from_bytes(&source.export_clipboard_native().unwrap()).unwrap();
+        let (want, fragment) = copied(&mut source);
 
         // 같은 문서와 다른 문서에 붙인다.
         for (name, mut target, count) in [
@@ -118,50 +121,39 @@ fn a_linked_picture_stays_linked_in_another_document() {
     }
 }
 
-/// 원본이 연결 파일을 읽어 두었으면 옮긴 그림도 그 그림을 보이고, 저장본에는 경로만 남는다.
+/// 들일 조각이 연결 파일의 바이트를 가지고 있으면 붙인 그림도 그 그림을 보이고, 저장본에는 경로만 남는다.
 #[test]
 fn a_loaded_link_keeps_showing_after_the_import() {
     for (format, bytes) in SOURCES {
         let mut source = HwpDocument::from_bytes(bytes).unwrap();
-        let key = references(&source)[0]["key"].as_str().unwrap().to_string();
-        assert_eq!(source.inject_external_image_by_key(&key, PNG, LINK), 1);
-        let (para, _, picture) = pictures(&source)[0];
-        let want = shape(picture);
-        assert!(para > 0, "{format}: 구역 첫 문단은 옮기지 않는다");
-        let request = ImportParagraphBlockRequest {
-            source_section: 0,
-            source_start: para,
-            source_end: para + 1,
-            target_section: 0,
-            insert_before: 1,
-            count: 1,
-            limits: Default::default(),
-        };
+        let (want, mut fragment) = copied(&mut source);
+        let key = references(&fragment)[0]["key"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(fragment.inject_external_image_by_key(&key, PNG, LINK), 1);
         let mut target = blank();
-        target
-            .import_paragraph_block_native(source.document(), &request)
-            .unwrap();
-        assert_linked(&target, &want, 1, format);
-        assert_eq!(references(&target)[0]["loaded"], true, "{format}");
-        let (para, control, _) = pictures(&target)[0];
-        assert_eq!(
-            target
-                .get_control_image_data_native(0, para, &[], control)
-                .unwrap(),
-            PNG,
-            "{format}"
-        );
-        // 두 번째로 옮긴 그림은 같은 연결을 함께 쓴다.
-        target
-            .import_paragraph_block_native(source.document(), &request)
-            .unwrap();
-        assert_linked(&target, &want, 2, format);
-        assert_eq!(references(&target).len(), 1, "{format}");
-        // 그 뒤에 넣은 그림도 연결 그림과 섞이지 않는다.
-        let hwp = target.export_hwp_with_adapter_snapshot().unwrap();
-        let reopened = HwpDocument::from_bytes(&hwp).unwrap();
-        assert_linked(&reopened, &want, 2, format);
-        assert_eq!(references(&reopened)[0]["loaded"], false, "{format}");
+        // 두 번째로 붙인 그림은 같은 연결을 함께 쓴다.
+        for count in 1..=2 {
+            target.import_clipboard_native(fragment.document()).unwrap();
+            let out = target.paste_internal_native(0, 0, 0).unwrap();
+            assert!(out.contains("\"ok\":true"), "{format}: {out}");
+            assert_linked(&target, &want, count, format);
+            assert_eq!(references(&target).len(), 1, "{format}");
+            assert_eq!(references(&target)[0]["loaded"], true, "{format}");
+        }
+        for (para, control, _) in pictures(&target) {
+            let shown = target.get_control_image_data_native(0, para, &[], control);
+            assert_eq!(shown.unwrap(), PNG, "{format}");
+        }
+        for saved in [
+            target.export_hwp_with_adapter_snapshot().unwrap(),
+            target.export_hwpx_native().unwrap(),
+        ] {
+            let reopened = HwpDocument::from_bytes(&saved).unwrap();
+            assert_linked(&reopened, &want, 2, format);
+            assert_eq!(references(&reopened)[0]["loaded"], false, "{format}");
+        }
     }
 }
 

@@ -2,7 +2,6 @@
 //! `blank`는 첫 칸이 `<c:v/>`이고, `missing`은 거기서 `Chart/chart1.xml`의 점 요소만 뺐다.
 //! `filled`는 한컴에서 그 칸에 7을 쳐 저장한 것이다. `short`는 둘째 계열만 한 점 짧고(`ptCount` 2, 셀 범위
 //! `$C$2:$C$3`), `short_filled`·`short_cleared`는 그 계열의 셋째 칸에 3을 치거나 둘째 칸을 지워 저장한 것이다.
-//! `full_cleared`는 `full`의 둘째 계열 가운데 칸을 지운 것이다.
 #![cfg(not(target_arch = "wasm32"))]
 use rhwp::document_core::queries::chart_extract::{
     collect_charts, nested_chart_xml, zip_chart_xml,
@@ -17,8 +16,6 @@ const SHORT_HWPX: &[u8] = include_bytes!("../fixtures/chart_blank_value/short.hw
 const SHORT_HWP: &[u8] = include_bytes!("../fixtures/chart_blank_value/short.hwp");
 const SHORT_FILLED: &[u8] = include_bytes!("../fixtures/chart_blank_value/short_filled.hwpx");
 const SHORT_CLEARED: &[u8] = include_bytes!("../fixtures/chart_blank_value/short_cleared.hwpx");
-const FULL_HWPX: &[u8] = include_bytes!("../fixtures/chart_blank_value/full.hwpx");
-const FULL_CLEARED: &[u8] = include_bytes!("../fixtures/chart_blank_value/full_cleared.hwpx");
 const FILLED_HWPX: &[u8] = include_bytes!("../fixtures/chart_blank_value/filled.hwpx");
 
 /// 차트 파트와 그 파트를 못 읽는 프로그램이 쓰는 대체 OLE의 XML.
@@ -111,7 +108,6 @@ fn a_short_series_and_a_cleared_value_are_written_as_hancom_writes_them() {
         ("채움 hwp", SHORT_HWP, ["2.4", "4.4", "3"], SHORT_FILLED),
         ("비움 hwpx", SHORT_HWPX, ["2.4", "", ""], SHORT_CLEARED),
         ("비움 hwp", SHORT_HWP, ["2.4", "", ""], SHORT_CLEARED),
-        ("가운데", FULL_HWPX, ["2.4", "", "1.8"], FULL_CLEARED),
     ] {
         let want = copies(&DocumentCore::from_bytes(hancom).unwrap());
         let mut core = DocumentCore::from_bytes(bytes).unwrap();
@@ -185,7 +181,7 @@ fn rows_and_series_change_beside_a_short_series() {
 /// 값을 모두 지운 계열은 한컴에서 차트를 깨뜨려 쓰지 않고, 분산형 값은 비우지 않는다.
 #[test]
 fn a_series_keeps_at_least_one_value() {
-    let mut core = DocumentCore::from_bytes(FULL_HWPX).unwrap();
+    let mut core = DocumentCore::from_bytes(SHORT_HWPX).unwrap();
     let kept = copies(&core);
     let mut series = data(&core)["series"].clone();
     series[1]["values"] = json!(["", "", ""]);

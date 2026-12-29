@@ -820,16 +820,18 @@ impl<'a> Planner<'a> {
             return Err(PatchError::SeriesNotClonable { series: new_index });
         };
 
-        // 같은 목록의 점 증감을 반영한 행 수. 계열마다 길이가 다르면 가장 긴 계열을 따른다.
-        let mut rows = 0;
+        // 같은 목록의 점 증감을 반영한 행 수. 계열마다 길이가 다르면 그중 한 계열의 값이나 라벨 수와 같으면 된다.
+        let rows = values.len();
+        let mut known = false;
         for i in 0..len {
-            rows = rows.max(self.final_len(i, EditTarget::Value)?);
+            known |= self.final_len(i, EditTarget::Value)? == rows
+                || self.final_len(i, EditTarget::Label)? == rows;
         }
-        if values.len() != rows {
+        if !known {
             return Err(PatchError::LengthMismatch {
                 series: new_index,
-                expected: rows,
-                actual: values.len(),
+                expected: self.final_len(template_index, EditTarget::Value)?,
+                actual: rows,
             });
         }
         let has_labels = template.labels_shape.is_some() || !template.labels.is_empty();

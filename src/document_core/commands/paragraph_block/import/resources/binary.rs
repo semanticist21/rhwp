@@ -148,14 +148,18 @@ impl Pool<'_> {
         result: &mut Resources,
     ) -> Result<(u16, u16), HwpError> {
         self.meter.charge(link)?;
-        let loaded = !content.data.is_empty();
+        // 읽어 둔 바이트만 메모리에 있다. 읽지 못한 연결의 자리는 비어 있다.
+        let bytes = match &content.data {
+            BinDataBytes::Loaded(bytes) if bytes.is_empty() => None,
+            _ => Some(self.load(content)?),
+        };
         for (i, own) in self.target.doc_info.bin_data_list.iter().enumerate() {
             self.meter.tick()?;
             let ordinal = u16::try_from(i + 1).unwrap_or(0);
             if own.data_type == BinDataType::Link
                 && (&own.abs_path, &own.rel_path) == (&link.abs_path, &link.rel_path)
                 && self.target.external_image_content_index(ordinal).is_some()
-                && (!loaded || self.target.external_image_loaded(ordinal))
+                && (bytes.is_none() || self.target.external_image_loaded(ordinal))
             {
                 result.counts.binaries_reused += 1;
                 return Ok((ordinal, self.target.bin_data_content[i].id));
@@ -166,14 +170,13 @@ impl Pool<'_> {
         record.raw_data = None;
         record.storage_id = ordinal;
         result.delta.bin_data_list.push(record);
-        result.binaries.push(if loaded {
-            BinDataContent {
+        result.binaries.push(match bytes {
+            Some(bytes) => BinDataContent {
                 id: ordinal,
                 extension: content.extension.clone(),
-                data: BinDataBytes::from_shared(self.load(content)?),
-            }
-        } else {
-            link_slot()
+                data: BinDataBytes::from_shared(bytes),
+            },
+            None => link_slot(),
         });
         result.counts.binaries_added += 1;
         Ok((ordinal, ordinal))
