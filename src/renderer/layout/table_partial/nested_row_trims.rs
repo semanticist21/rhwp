@@ -245,7 +245,7 @@ impl LayoutEngine {
                 // 블록 컷은 병합 칸의 유닛도 자기 자리에 적는다. 다음 조각이 행 경계에서 시작하면
                 // 그 컷을 받지 못하므로 이어지는 병합 칸의 몫만 넘긴다.
                 Some(cut) if cut.is_block_split || cut.start_cut_is_block => {
-                    let spans = Self::block_cut_spans(child, cut, row_hi);
+                    let spans = Self::block_cut_spans(child, cut);
                     if !spans.is_empty() {
                         cuts.push(NestedRowTrim {
                             cell_index: window.cell_index,
@@ -265,7 +265,8 @@ impl LayoutEngine {
                 .find(|before| {
                     before.cell_index == window.cell_index
                         && before.para_index == window.para_index
-                        && (before.child_row == row_lo || before.child_row + 1 == row_lo)
+                        // 블록 컷은 블록의 끝 행을 적으므로 다음 조각이 그 앞 행에서 이어질 수 있다.
+                        && before.child_row + 1 >= row_lo
                         && !before.spans.is_empty()
                 })
                 .map(|before| {
@@ -342,12 +343,8 @@ impl LayoutEngine {
         cuts
     }
 
-    /// 끝 블록 컷이 `row_hi` 아래로 이어지는 병합 칸에 준 유닛 창.
-    fn block_cut_spans(
-        child: &Table,
-        cut: &NestedTableCut,
-        row_hi: usize,
-    ) -> Vec<StraddleCellCarry> {
+    /// 끝 블록 컷이 블록 안 병합 칸에 준 유닛 창.
+    fn block_cut_spans(child: &Table, cut: &NestedTableCut) -> Vec<StraddleCellCarry> {
         if !cut.is_block_split || cut.end_row == 0 {
             return Vec::new();
         }
@@ -356,10 +353,7 @@ impl LayoutEngine {
             .cells
             .iter()
             .enumerate()
-            .filter(|(_, cell)| {
-                let row = usize::from(cell.row);
-                cell.row_span > 1 && row < row_hi && row + usize::from(cell.row_span) > row_hi
-            })
+            .filter(|(_, cell)| cell.row_span > 1)
             .filter_map(|(cell_index, cell)| {
                 let slot = block_cut_index(child, first, last, cell)?;
                 Some(StraddleCellCarry {
