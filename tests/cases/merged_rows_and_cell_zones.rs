@@ -981,6 +981,10 @@ fn a_zone_cut_by_an_old_merge_keeps_its_place() {
         assert_eq!(grid(&core).2, [(1, 0, 3, 0)], "{name}");
         assert_saves(&core, name);
     }
+    // 합친 셀(1~2행, 두 칸)의 왼쪽만 칠했다. 빈 2행을 지우면 끝이 합친 셀의 주소와 같아져 셀 전체로 번지므로 없앤다.
+    let (core, _, _) = old_file("old-zone-half-merge.hwp");
+    assert_eq!((grid(&core).0, grid(&core).2), ((2, 2), vec![]));
+    assert_saves(&core, "old-zone-half-merge.hwp");
 }
 
 /// 아무렇게나 겹친 범위와 합치기에서도 셀이 없는 행이 없고, 합친 칸을 품지 못한 범위만 사라지며,

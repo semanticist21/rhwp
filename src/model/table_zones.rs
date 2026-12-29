@@ -31,7 +31,8 @@ impl Table {
         self.zones.iter().map(|zone| self.zone_area(zone)).collect()
     }
 
-    /// 자리 `area`를 덮는 영역. 자리 안에서 시작해 함께 끝나는 셀이 있으면 끝을 그 셀의 주소로 적고, 빈 자리나 표 밖이면 없다.
+    /// 자리 `area`를 덮는 영역. 자리 안에서 시작해 함께 끝나는 셀이 있으면 끝을 그 셀의 주소로 적는다.
+    /// 빈 자리나 표 밖이거나 주소로 적을 수 없는 자리면 없다.
     pub(crate) fn zone_over(&self, area: ZoneArea, border_fill_id: u16) -> Option<TableZone> {
         let [top, left, bottom, right] = area;
         let (bottom, right) = (bottom.min(self.row_count), right.min(self.col_count));
@@ -47,13 +48,17 @@ impl Table {
                     && cell.col >= left
             })
             .map_or((bottom - 1, right - 1), |cell| (cell.row, cell.col));
-        Some(TableZone {
+        let zone = TableZone {
             start_row: top,
             start_col: left,
             end_row,
             end_col,
             border_fill_id,
-        })
+        };
+        // 셀의 가운데에서 끝나는 자리가 그 셀의 주소와 같으면 셀 전체로 번진다.
+        let [_, _, end_bottom, end_right] = self.zone_area(&zone);
+        (end_bottom.min(self.row_count) == bottom && end_right.min(self.col_count) == right)
+            .then_some(zone)
     }
 
     /// 격자를 바꾼 뒤 영역을 `areas`(`zones`와 같은 순서) 자리에 다시 놓는다. 남은 자리가 없는 영역은 없앤다.
