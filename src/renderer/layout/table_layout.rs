@@ -29493,10 +29493,12 @@ content_cell_y + pad_top + match cell.vertical_align {
             body_height,
             self.dpi,
         )
+        // 이 칸의 글줄을 고치지 않았으면 호스트 줄의 자리는 부모 표식과 무관하게 남는다. 버리면
+        // 안쪽 표에 줄을 넣었을 때 표가 한 줄 아래에 놓여 끝 줄이 칸 밖으로 잘린다. 칸의 글을
+        // 고치면 저장할 때 뒤 줄의 쪽 자리를 새로 적으므로 쓰지 않는다(#7114).
+        .filter(|_| !parent_reflowed || !cell.paragraphs.iter().any(|p| p.cell_lines_edited))
         .or_else(|| {
-            // 부모 표식은 저장된 쪽 나눔 자리가 낡았다는 뜻이다. 앞뒤 문단의 저장 원점을 보는
-            // 아래 경로만 버린다. 고치지 않은 호스트 줄의 자리까지 버리면 다른 칸을 고쳤을 때
-            // 표가 한 줄 아래에 놓여 끝 줄이 칸 밖으로 잘린다.
+            // 부모 표식은 저장된 쪽 나눔 자리가 낡았다는 뜻이다. 앞뒤 문단의 저장 원점은 보지 않는다.
             if parent_reflowed {
                 return None;
             }
