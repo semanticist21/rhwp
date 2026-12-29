@@ -1193,9 +1193,12 @@ impl DocumentCore {
         let data = self.transposed_cells_to_paste()?;
         let source_rows = data.source_rows;
         let source_cols = data.source_cols;
-        let changed_cells = {
+        let (changed_cells, target_rows) = {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-            table.paste_transposed_cells(start_row, start_col, &data)?
+            let rows = table.row_count;
+            let changed = table.paste_transposed_cells(start_row, start_col, &data)?;
+            // 합쳐서 셀이 없어진 행은 지워졌다.
+            (changed, source_cols - (rows - table.row_count))
         };
         self.release_pasted_border_paint(
             section_idx,
@@ -1214,10 +1217,11 @@ impl DocumentCore {
             ctrl: control_idx,
         });
 
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
-            source_rows, source_cols, source_cols, source_rows
-        )))
+        Ok(super::table_path_ops::transpose_json(
+            source_rows,
+            source_cols,
+            target_rows,
+        ))
     }
 
     /// 행/열을 바꿔 붙일 사본. 문서에 남은 변경 기록은 빼고, 원래 셀에 남은 개체와 번호가 겹치지 않게 사본 전체에
@@ -1282,14 +1286,14 @@ impl DocumentCore {
         parent_para_idx: usize,
         control_idx: usize,
     ) -> Result<String, HwpError> {
-        let (source_rows, source_cols, changed_cells) = {
+        let (source_rows, source_cols, target_rows, changed_cells) = {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
             let source_rows = table.row_count;
             let source_cols = table.col_count;
             let changed_cells = table
                 .transpose_table_in_place()
                 .map_err(HwpError::RenderError)?;
-            (source_rows, source_cols, changed_cells)
+            (source_rows, source_cols, table.row_count, changed_cells)
         };
 
         self.document.sections[section_idx].raw_stream = None;
@@ -1301,10 +1305,11 @@ impl DocumentCore {
             ctrl: control_idx,
         });
 
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
-            source_rows, source_cols, source_cols, source_rows
-        )))
+        Ok(super::table_path_ops::transpose_json(
+            source_rows,
+            source_cols,
+            target_rows,
+        ))
     }
 
     /// 행/열 바꿈 복사 버퍼를 커서 위치에 새 표로 생성해 붙여넣는다.
@@ -1340,13 +1345,15 @@ impl DocumentCore {
             .ok_or_else(|| HwpError::RenderError("표 생성 결과 controlIdx 누락".to_string()))?
             as usize;
 
-        self.paste_table_cells_transposed_native(
+        let pasted = self.paste_table_cells_transposed_native(
             section_idx,
             table_para_idx,
             table_control_idx,
             0,
             0,
         )?;
+        let target_rows = json_u32(&pasted, "targetRows")
+            .ok_or_else(|| HwpError::RenderError("붙인 결과 targetRows 누락".to_string()))?;
 
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"paraIdx\":{},\"controlIdx\":{},\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
@@ -1424,7 +1431,7 @@ impl DocumentCore {
                 Control::Table(table) => Some(table.common.instance_id),
                 _ => None,
             });
-        let mut copied = self.clipboard_fragment().unwrap_or_default();
+        let mut copied = self.clipboard_copy().unwrap_or_default();
         super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
         let mut block: Table = match copied.as_mut_slice() {
             [para] => match para.controls.as_mut_slice() {
@@ -1655,6 +1662,8 @@ impl DocumentCore {
                 if !nested {
                     self.release_table_border_paint(section_idx, parent_para_idx, path[0].0)?;
                 }
+                // 합치면 셀이 없어진 행이 바로 지워진다. 아래에서 시작하는 것부터 합치면 남은 자리의 번호가 그대로다.
+                merges.sort_by_key(|&(row, ..)| std::cmp::Reverse(row));
                 for (r0, c0, r1, c1) in merges {
                     self.merge_table_cells_by_path(
                         section_idx,
@@ -1666,10 +1675,14 @@ impl DocumentCore {
                         c1,
                     )?;
                 }
+                let removed = row_count + if horizontal { 0 } else { count }
+                    - self
+                        .resolve_table_by_path(section_idx, parent_para_idx, path)?
+                        .row_count;
                 if horizontal {
-                    (0, at, br.min(row_count), bc)
+                    (0, at, br.min(row_count).saturating_sub(removed), bc)
                 } else {
-                    (at, 0, br, bc.min(col_count))
+                    (at, 0, br - removed, bc.min(col_count))
                 }
             }
             _ => return Err(err("셀 붙이기 방식을 확인해 주세요")),

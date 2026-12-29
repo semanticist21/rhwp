@@ -1,5 +1,7 @@
 //! 계산식 토크나이저: 문자열 → 토큰 스트림
 
+use std::ops::Range;
+
 /// 와일드카드 행을 나타내는 내부 센티널 값. 실제 행 번호(1부터 시작)와
 /// 절대 충돌하지 않도록 0이 아닌 u32::MAX를 사용한다.
 pub const WILDCARD_ROW: u32 = u32::MAX;
@@ -65,21 +67,23 @@ pub(crate) fn normalize_formula(input: &str) -> String {
 /// 계산식 문자열을 토큰 스트림으로 변환한다.
 /// 선행 '=' 또는 '@'는 제거한다.
 pub fn tokenize(input: &str) -> Vec<Token> {
+    let spans = tokenize_with_spans(input);
+    spans.into_iter().map(|(token, _)| token).collect()
+}
+
+/// 토큰과 그 토큰이 `input`에서 차지하는 글자(char) 범위.
+fn tokenize_with_spans(input: &str) -> Vec<(Token, Range<usize>)> {
     // 자유 입력은 WASM에서도 길이·토큰 수를 제한해 큰 할당과 깊은 AST를 막는다.
     if input.len() > MAX_FORMULA_BYTES {
-        return vec![Token::Invalid];
+        return vec![(Token::Invalid, 0..0)];
     }
-    let s = input.trim();
-    let s = if s.starts_with('=') || s.starts_with('@') {
-        &s[1..]
-    } else {
-        s
-    };
-
-    let chars: Vec<char> = s.chars().collect();
+    let chars: Vec<char> = input.trim_end().chars().collect();
     let len = chars.len();
     let mut tokens = Vec::new();
-    let mut i = 0;
+    let mut i = chars.iter().take_while(|ch| ch.is_whitespace()).count();
+    if matches!(chars.get(i), Some('=' | '@')) {
+        i += 1;
+    }
 
     while i < len {
         let ch = chars[i];
@@ -90,7 +94,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             continue;
         }
         if tokens.len() >= 1024 {
-            return vec![Token::Invalid];
+            return vec![(Token::Invalid, 0..0)];
         }
 
         // 숫자 (정수 또는 소수)
@@ -101,8 +105,8 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             }
             let num_str: String = chars[start..i].iter().collect();
             match num_str.parse::<f64>() {
-                Ok(n) if n.is_finite() => tokens.push(Token::Number(n)),
-                _ => return vec![Token::Invalid],
+                Ok(n) if n.is_finite() => tokens.push((Token::Number(n), start..i)),
+                _ => return vec![(Token::Invalid, 0..0)],
             }
             continue;
         }
@@ -121,19 +125,19 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             // 방향 지정자
             match upper.as_str() {
                 "LEFT" => {
-                    tokens.push(Token::Direction(DirectionKind::Left));
+                    tokens.push((Token::Direction(DirectionKind::Left), start..i));
                     continue;
                 }
                 "RIGHT" => {
-                    tokens.push(Token::Direction(DirectionKind::Right));
+                    tokens.push((Token::Direction(DirectionKind::Right), start..i));
                     continue;
                 }
                 "ABOVE" => {
-                    tokens.push(Token::Direction(DirectionKind::Above));
+                    tokens.push((Token::Direction(DirectionKind::Above), start..i));
                     continue;
                 }
                 "BELOW" => {
-                    tokens.push(Token::Direction(DirectionKind::Below));
+                    tokens.push((Token::Direction(DirectionKind::Below), start..i));
                     continue;
                 }
                 _ => {}
@@ -167,7 +171,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                             }
                         };
                         if let Some(row) = row {
-                            tokens.push(Token::CellRef(col, row));
+                            tokens.push((Token::CellRef(col, row), start..i));
                             continue;
                         }
                     }
@@ -178,26 +182,95 @@ pub fn tokenize(input: &str) -> Vec<Token> {
             // 이미 단어에 포함됨 (예: A1)
 
             // 함수 이름 (다음 문자가 '(' 인지 확인)
-            tokens.push(Token::Function(upper));
+            tokens.push((Token::Function(upper), start..i));
             continue;
         }
 
         // 연산자 및 구분자
-        match ch {
-            '+' => tokens.push(Token::Plus),
-            '-' => tokens.push(Token::Minus),
-            '*' => tokens.push(Token::Star),
-            '/' => tokens.push(Token::Slash),
-            '(' => tokens.push(Token::LParen),
-            ')' => tokens.push(Token::RParen),
-            ',' => tokens.push(Token::Comma),
-            ':' => tokens.push(Token::Colon),
-            _ => return vec![Token::Invalid],
-        }
+        let token = match ch {
+            '+' => Token::Plus,
+            '-' => Token::Minus,
+            '*' => Token::Star,
+            '/' => Token::Slash,
+            '(' => Token::LParen,
+            ')' => Token::RParen,
+            ',' => Token::Comma,
+            ':' => Token::Colon,
+            _ => return vec![(Token::Invalid, 0..0)],
+        };
+        tokens.push((token, i..i + 1));
         i += 1;
     }
 
     tokens
+}
+
+/// 표에서 셀이 시작하지 않는 행을 지울 때 식의 셀 주소가 같은 셀을 가리키게 고친 식. 고칠 것이 없으면 없다.
+/// `above`는 경계 번호마다 그 위에 남는 행의 수이고, `current`는 식이 든 셀의 행이다. 지운 행에는 값이 없었으므로
+/// 범위는 남은 행으로 좁히고, 지운 행만 가리키던 주소는 0으로 쓴다. 그래서 다시 계산한 값이 그대로다.
+// ponytail: 지운 행만 가리키던 주소를 COUNT·AVG·MIN 같은 함수가 세면 0 하나가 늘어난다. 빈 값을 쓰는 글자가 식에 없다.
+pub(crate) fn formula_after_row_removal(
+    formula: &str,
+    current: usize,
+    above: &[u16],
+) -> Option<String> {
+    let tokens = tokenize_with_spans(formula);
+    let chars: Vec<char> = formula.chars().collect();
+    // 0부터 세는 행. 표 밖을 가리키는 주소는 고치지 않는다.
+    let row_of = |token: &Token| match token {
+        Token::CellRef(_, WILDCARD_ROW) => Some(current),
+        Token::CellRef(_, row) => Some(*row as usize - 1),
+        _ => None,
+    };
+    let rewritten = |at: usize, row: u16| {
+        let (token, span) = &tokens[at];
+        let text = &chars[span.clone()];
+        if matches!(token, Token::CellRef(_, WILDCARD_ROW)) {
+            return text.iter().collect::<String>();
+        }
+        let column = text.iter().take_while(|ch| !ch.is_ascii_digit());
+        format!("{}{}", column.collect::<String>(), row + 1)
+    };
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut at = 0;
+    while at < tokens.len() {
+        let first = at;
+        at += 1;
+        let Some(start) = row_of(&tokens[first].0) else {
+            continue;
+        };
+        let range = matches!(tokens.get(at), Some((Token::Colon, _)));
+        let end = match tokens.get(at + 1).and_then(|(token, _)| row_of(token)) {
+            Some(end) if range => {
+                at += 2;
+                end
+            }
+            _ => start,
+        };
+        let (low, high) = (start.min(end), start.max(end));
+        let Some(&below) = above.get(high + 1) else {
+            continue;
+        };
+        let top = above[low];
+        let span = tokens[first].1.start..tokens[at - 1].1.end;
+        let text = if top == below {
+            "0".to_string()
+        } else {
+            let place = |row: usize| if row == low { top } else { below - 1 };
+            let start = rewritten(first, place(start));
+            if at - first == 1 {
+                start
+            } else {
+                format!("{start}:{}", rewritten(at - 1, place(end)))
+            }
+        };
+        out.extend(&chars[copied..span.start]);
+        out.push_str(&text);
+        copied = span.end;
+    }
+    out.extend(&chars[copied..]);
+    (out != formula).then_some(out)
 }
 
 #[cfg(test)]
@@ -281,5 +354,29 @@ mod tests {
     fn test_at_prefix() {
         let tokens = tokenize("@SUM(A1:A5)");
         assert_eq!(tokens[0], Token::Function("SUM".into()));
+    }
+
+    #[test]
+    fn addresses_follow_removed_rows() {
+        // 여섯 행 가운데 둘째·다섯째 행(0부터 1·4)이 없어진다.
+        let above = [0, 1, 1, 2, 3, 3, 4];
+        for (formula, want) in [
+            ("=A4+B4", Some("=A3+B3")),
+            (" = a6 * 2 ", Some(" = a4 * 2 ")),
+            ("=SUM(A1:C1)", None),
+            // 범위 끝이 지운 행이면 남은 행으로 좁힌다.
+            ("=SUM(A2:A5)", Some("=SUM(A2:A3)")),
+            ("=SUM(A5:A2)", Some("=SUM(A3:A2)")),
+            ("=SUM(?1:?6)+A?", Some("=SUM(?1:?4)+A?")),
+            ("=SUM(A?:A3)", Some("=SUM(A?:A2)")),
+            ("=A2+A3", Some("=0+A2")),
+            // 함수 이름·방향·표 밖 주소·읽을 수 없는 식은 그대로다.
+            ("=LOG10(A6)+SUM(ABOVE)", Some("=LOG10(A4)+SUM(ABOVE)")),
+            ("=A7", None),
+            ("=A6#", None),
+        ] {
+            let got = formula_after_row_removal(formula, 5, &above);
+            assert_eq!(got.as_deref(), want, "{formula}");
+        }
     }
 }

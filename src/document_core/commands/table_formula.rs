@@ -15,9 +15,9 @@ use crate::document_core::queries::field_query::{
     SpanningFormula,
 };
 use crate::document_core::table_calc::{
-    evaluate_formula_in_table, format_formula_result, formula_command, formula_references,
-    is_invalid_result_error, normalize_formula, split_formula_command, tokenize, DirectionKind,
-    TableContext, Token, FORMULA_FIELD_PROP, INVALID_RESULT_TEXT,
+    evaluate_formula_in_table, format_formula_result, formula_after_row_removal, formula_command,
+    formula_references, is_invalid_result_error, normalize_formula, split_formula_command,
+    tokenize, DirectionKind, TableContext, Token, FORMULA_FIELD_PROP, INVALID_RESULT_TEXT,
 };
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType, Parameter, ParameterList};
@@ -274,6 +274,28 @@ pub(super) fn set_formula_command(
         ],
     };
     field.raw_parameters_xml = None;
+}
+
+/// 셀이 시작하지 않는 행을 지운 표의 계산식이 지우기 전과 같은 셀을 가리키게 한다. `above`는 경계 번호마다 그 위에
+/// 남은 행의 수, `rows`는 셀마다 지우기 전의 행이다. 결과 글은 그대로 둔다.
+pub(crate) fn follow_removed_rows(table: &mut Table, rows: &[u16], above: &[u16]) {
+    for (cell, &row) in table.cells.iter_mut().zip(rows) {
+        for control in cell.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            let Control::Field(field) = control else {
+                continue;
+            };
+            if field.field_type != FieldType::Formula {
+                continue;
+            }
+            let Some((formula, format, last)) = split_formula_command(&field.command) else {
+                continue;
+            };
+            if let Some(moved) = formula_after_row_removal(formula, usize::from(row), above) {
+                let (format, last) = (format.to_string(), last.to_string());
+                set_formula_command(field, &moved, &format, &last);
+            }
+        }
+    }
 }
 
 /// 한/글 계산식 창의 결과 형식인가(`%g`, `%.Nf`, 끝의 `,`).

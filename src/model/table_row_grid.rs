@@ -11,7 +11,13 @@ use super::{
     paragraph::Paragraph,
     table::{Table, MAX_TABLE_GRID_CELLS},
 };
-use std::{borrow::Cow, ops::Range};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 impl Table {
     /// 행마다 그 행에서 시작하는 셀이 있는지.
@@ -31,13 +37,14 @@ impl Table {
 
     /// `rows` 가운데 셀이 시작하지 않는 행을 지운다. 셀의 순서와 번호는 그대로다.
     /// 셀이 겹치거나 비는 자리가 있는 표는 어느 칸의 줄인지 알 수 없으므로 고치지 않는다.
-    pub(crate) fn remove_rows_without_cells(&mut self, rows: Range<u16>) {
+    /// 지웠으면 경계 번호마다 그 위에 남은 행의 수를 준다.
+    pub(crate) fn remove_rows_without_cells(&mut self, rows: Range<u16>) -> Option<Vec<u16>> {
         let mut kept = self.rows_with_cells();
         for (row, kept) in kept.iter_mut().enumerate() {
             *kept |= !rows.contains(&(row as u16));
         }
         if kept.iter().all(|kept| *kept) || !self.cells_fill_grid() {
-            return;
+            return None;
         }
         // 경계 번호마다 그 위에 남는 행의 수.
         let mut above = vec![0u16];
@@ -63,6 +70,7 @@ impl Table {
                 right,
             ]
         }));
+        Some(above)
     }
 
     /// 셀이 겹치지 않고 격자를 모두 채우는가.
@@ -121,29 +129,53 @@ fn unsettled(section: &Section) -> bool {
     })
 }
 
-fn settle(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
-    if table.has_row_without_cells() {
-        let before = TableOwners::new(table);
-        table.remove_rows_without_cells(0..table.row_count);
+/// 문서의 뜻과 보이는 값을 지키며 셀이 없는 행을 지운다. 표 밖에 그린 테두리를 다시 이을 값은 `moved`에 모은다.
+// 합치기와 칸 지우기는 계산식 주소를 그대로 둔다. 그때 한글 2024가 주소를 옮기는지는 아직 재지 않았다.
+fn drop_rows(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
+    if !table.has_row_without_cells() {
+        return;
+    }
+    let before = TableOwners::new(table);
+    let rows: Vec<u16> = table.cells.iter().map(|cell| cell.row).collect();
+    if let Some(above) = table.remove_rows_without_cells(0..table.row_count) {
+        crate::document_core::follow_removed_rows(table, &rows, &above);
         moved.push((before, TableOwners::new(table)));
     }
+}
+
+fn settle(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
+    drop_rows(table, moved);
     let areas = table.zone_areas();
     table.place_zones(areas);
 }
 
+fn each_control_in(paragraphs: &mut [Paragraph], visit: &mut impl FnMut(&mut Control)) {
+    walk(paragraphs, |node| {
+        if let Node::Control(control) = node {
+            visit(control);
+        }
+        Ok(())
+    })
+    .expect("표 정리는 실패하지 않는다");
+}
+
 fn each_control(section: &mut Section, mut visit: impl FnMut(&mut Control)) {
-    let mut scan = |paragraphs: &mut [Paragraph]| {
-        walk(paragraphs, |node| {
-            if let Node::Control(control) = node {
-                visit(control);
-            }
-            Ok(())
-        })
-        .expect("표 정리는 실패하지 않는다");
-    };
-    scan(&mut section.paragraphs);
+    each_control_in(&mut section.paragraphs, &mut visit);
     for master in &mut section.section_def.master_pages {
-        scan(&mut master.paragraphs);
+        each_control_in(&mut master.paragraphs, &mut visit);
+    }
+}
+
+/// 문서에 새 표로 붙일 조각에서 셀이 없는 행을 지운다. 여러 줄을 합친 칸 하나만 복사하면 그런 행이 생긴다.
+pub(crate) fn drop_rows_in(paragraphs: &mut [Paragraph]) {
+    let mut moved = Vec::new();
+    each_control_in(paragraphs, &mut |control| {
+        if let Control::Table(table) = control {
+            drop_rows(table, &mut moved);
+        }
+    });
+    if !moved.is_empty() {
+        each_control_in(paragraphs, &mut |control| rebind_outside(control, &moved));
     }
 }
 
@@ -169,6 +201,131 @@ pub(crate) fn for_save(doc: &Document) -> Cow<'_, Document> {
         }
     }
     Cow::Owned(doc)
+}
+
+/// 이전 판이 HWPX에 따로 남긴 행 번호. 셀이 없는 행을 뺀 표를 본문에 쓰고 편집하던 표의 행 번호를 여기에 적었다.
+/// PDF에서 가져온 테두리의 주인과 계산식 주소는 그 편집하던 표의 행 번호를 쓴다. 읽기만 하고 다시 쓰지 않는다.
+pub(crate) const OLD_HWPX_ENTRY: &str = "META-INF/rhwp-table-row-grids.json";
+pub(crate) const OLD_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldRecord {
+    id: u32,
+    fingerprint: [u8; 32],
+    /// 본문에 쓴 표의 행 경계마다 편집하던 표의 행 경계.
+    boundaries: Vec<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldRecords {
+    version: u8,
+    records: Vec<OldRecord>,
+}
+
+/// 이전 판이 기록할 때 본문에 쓴 표를 알아보던 값.
+fn old_fingerprint(table: &Table) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    let common = &table.common;
+    for value in [common.instance_id, common.width, common.height] {
+        hash.update(value.to_le_bytes());
+    }
+    hash.update(table.row_count.to_le_bytes());
+    hash.update(table.col_count.to_le_bytes());
+    hash.update((table.cells.len() as u64).to_le_bytes());
+    let mut cells: Vec<_> = table.cells.iter().collect();
+    cells.sort_by_key(|cell| (cell.row, cell.col));
+    for cell in cells {
+        for value in [cell.row, cell.col, cell.row_span, cell.col_span] {
+            hash.update(value.to_le_bytes());
+        }
+        hash.update(cell.width.to_le_bytes());
+        hash.update(cell.height.to_le_bytes());
+    }
+    hash.update((table.zones.len() as u64).to_le_bytes());
+    for zone in &table.zones {
+        for value in [zone.start_row, zone.end_row, zone.start_col, zone.end_col] {
+            hash.update(value.to_le_bytes());
+        }
+    }
+    hash.finalize().into()
+}
+
+/// 기록이 맞는 표를 이전 판이 편집하던 행 번호로 되돌린다. 돌려준 번호의 표는 따로 저장한 값을 다 읽은 뒤
+/// `drop_restored_rows`로 정리한다. 다른 앱이 고쳐 기록이 맞지 않는 표는 그대로 둔다.
+pub(crate) fn restore_old_rows(doc: &mut Document, bytes: &[u8]) -> BTreeSet<u32> {
+    let mut restored = BTreeSet::new();
+    let Ok(old) = serde_json::from_slice::<OldRecords>(bytes) else {
+        return restored;
+    };
+    if old.version != 1 {
+        return restored;
+    }
+    let mut counts = BTreeMap::<u32, usize>::new();
+    each_table(doc, |table| {
+        *counts.entry(table.common.instance_id).or_default() += 1;
+    });
+    each_table(doc, |table| {
+        let id = table.common.instance_id;
+        let mut records = old.records.iter().filter(|record| record.id == id);
+        let (Some(record), None) = (records.next(), records.next()) else {
+            return;
+        };
+        let line = &record.boundaries;
+        let rows = line.last().copied().unwrap_or(0);
+        if counts.get(&id) != Some(&1)
+            || record.fingerprint != old_fingerprint(table)
+            || line.len() != usize::from(table.row_count) + 1
+            || line[0] != 0
+            || line.windows(2).any(|pair| pair[0] >= pair[1])
+            || usize::from(rows) * usize::from(table.col_count) > MAX_TABLE_GRID_CELLS
+            || !table.cells_fill_grid()
+            || (table.zones.iter())
+                .any(|zone| zone.start_row > zone.end_row || zone.end_row >= table.row_count)
+        {
+            return;
+        }
+        for cell in &mut table.cells {
+            let end = line[usize::from(cell.row + cell.row_span)];
+            cell.row = line[usize::from(cell.row)];
+            cell.row_span = end - cell.row;
+        }
+        for zone in &mut table.zones {
+            zone.start_row = line[usize::from(zone.start_row)];
+            zone.end_row = line[usize::from(zone.end_row) + 1] - 1;
+        }
+        table.row_count = rows;
+        table.rebuild_row_sizes();
+        table.rebuild_grid();
+        restored.insert(id);
+    });
+    restored
+}
+
+pub(crate) fn drop_restored_rows(doc: &mut Document, restored: &BTreeSet<u32>) {
+    if restored.is_empty() {
+        return;
+    }
+    let mut moved = Vec::new();
+    each_table(doc, |table| {
+        if restored.contains(&table.common.instance_id) {
+            drop_rows(table, &mut moved);
+        }
+    });
+    for section in &mut doc.sections {
+        each_control(section, |control| rebind_outside(control, &moved));
+    }
+}
+
+fn each_table(doc: &mut Document, mut visit: impl FnMut(&mut Table)) {
+    for section in &mut doc.sections {
+        each_control(section, |control| {
+            if let Control::Table(table) = control {
+                visit(table);
+            }
+        });
+    }
 }
 
 /// 빈 자리나 겹친 셀 때문에 지우지 못한, 셀이 없는 행이 남았는가. 한컴은 그런 HWPX를 열지 못한다.

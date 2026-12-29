@@ -82,9 +82,11 @@ impl Table {
     }
 
     fn cell_covering(&self, row: u16, col: u16) -> Option<&Cell> {
-        self.cells.iter().find(|cell| {
+        let covers = |cell: &&Cell| {
             (cell.row..cell.row.saturating_add(cell.row_span)).contains(&row)
                 && (cell.col..cell.col.saturating_add(cell.col_span)).contains(&col)
-        })
+        };
+        // 셀마다 부르는 곳이 있어 격자 색인부터 본다. 셀을 옮긴 뒤 색인을 다시 만들기 전이면 셀을 훑는다.
+        (self.cell_at(row, col).filter(covers)).or_else(|| self.cells.iter().find(covers))
     }
 }
