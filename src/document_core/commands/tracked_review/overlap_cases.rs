@@ -887,7 +887,7 @@ impl SplitText {
         }
     }
 
-    /// `line`번째 문단의 보이는 글자 `at` 앞에서 나눈다. 그 자리에 숨은 글은 앞 문단에 남는다.
+    /// `line`번째 문단의 보이는 글자 `at` 앞에서 나눈다. 그 자리에 숨은 글은 어느 문단에 있어도 된다.
     fn split(&mut self, line: usize, at: usize) {
         let (para, path) = place(self.cell, line);
         match self.cell {
@@ -895,14 +895,8 @@ impl SplitText {
             None => self.core.split_paragraph_native(0, para, at, None),
         }
         .unwrap();
-        let before = (self.letters.iter().enumerate())
-            .filter(|(_, c)| c.0 == '¶')
-            .nth(line.wrapping_sub(1))
-            .map_or(0, |(index, _)| index + 1);
-        let next = (self.letters.iter().enumerate().skip(before))
-            .filter(|(_, c)| c.2.is_none())
-            .nth(at)
-            .map_or(self.letters.len(), |(index, _)| index);
+        let front = &lines(&self.core.document, self.cell.is_some())[..=line];
+        let next = unfolded(front).chars().count() - 1;
         self.letters.insert(next, ('¶', None, None));
     }
 
