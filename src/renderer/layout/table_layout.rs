@@ -29917,6 +29917,16 @@ content_cell_y + pad_top + match cell.vertical_align {
         if hard_break_unit.nested_row.is_some() && prev.nested_row.is_some() {
             return;
         }
+        // 한 문단이 품은 하위 표의 글은 하위 표의 문단마다 유닛이 된다. 저장 쪽 경계가 그 문단
+        // 사이에 있으면 앞 문단의 끝 줄은 고아가 아니다. 되감으면 그 줄만 다음 쪽으로 넘어간다.
+        if let (Some(before), Some(after)) = (
+            prev.mixed_nested_source_para_idx,
+            hard_break_unit.mixed_nested_source_para_idx,
+        ) {
+            if before != after {
+                return;
+            }
+        }
         if prev.para_idx == hard_break_unit.para_idx {
             // 이미 같은 문단의 두 줄 이상을 이 조각에 배치했다면 고아 줄이 아니다.
             // 저장 reset 직전 한 줄을 무조건 되감으면 정상 86712의 2+2줄을

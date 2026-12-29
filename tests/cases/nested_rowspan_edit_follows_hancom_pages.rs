@@ -751,6 +751,22 @@ fn a_row_added_to_a_nested_table_keeps_the_table_below_its_text() {
     assert!((top(&doc) - top(&saved)).abs() < 1.0);
 }
 
+#[test]
+fn the_line_above_a_nested_table_stays_on_its_page_after_reopening() {
+    // 21217935: 표가 자라 다음 쪽에서 시작하면 저장본은 그 자리를 되감아 적는다. 종전에는 다시 열 때
+    // 그 앞 문단을 고아 줄로 보고 한 줄만 다음 쪽에 넘겨 한 쪽이 늘었다.
+    let file = std::fs::read("samples/task2097/21217935_simsa_jipyo.hwp").expect("표본");
+    let mut doc = HwpDocument::new(&file).expect("열기");
+    let path = [(0, 5, 2), (0, 0, 2), (0, 0, 0)];
+    doc.insert_text_in_cell_by_path(0, 3, &path, 0, &SENTENCE.repeat(9))
+        .expect("입력");
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    let hwpx = HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+    for (case, saved) in [("hwp", &hwp), ("hwpx", &hwpx)] {
+        assert_eq!(saved.page_count(), doc.page_count(), "{case}");
+    }
+}
+
 /// 문서의 첫 표를 가진 본문 문단.
 fn first_table_paragraph(doc: &HwpDocument) -> usize {
     let is_table = |control: &Control| matches!(control, Control::Table(_));
