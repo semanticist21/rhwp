@@ -642,7 +642,8 @@ impl ParagraphTracking {
             t.pos -= at;
         }
         let open = open_ranges(&self.items);
-        for &(kind, change, mark) in &open {
+        // 안쪽 영역부터 닫아야 범위가 같아진 삽입의 안팎이 HWP에 남고, 다시 이을 때 짝이 맞는다.
+        for &(kind, change, mark) in open.iter().rev() {
             self.items.push(TrackedAt {
                 pos: at,
                 item: TrackedItem::End {
@@ -707,27 +708,61 @@ impl ParagraphTracking {
             if !joined {
                 break;
             }
-            self.items.pop();
-            incoming.remove(0);
+            let begin = incoming.remove(0).item;
+            let end = self.items.pop().map(|t| t.item);
+            // 글자 모양의 번호는 표지의 짝이 아니라 모양을 가리키므로 그대로 둔다.
+            if let (
+                Some(TrackedItem::End { mark, .. }),
+                TrackedItem::Begin {
+                    kind: kind @ (INSERT | DELETE),
+                    change,
+                    mark: old,
+                },
+            ) = (end, begin)
+            {
+                rename_end(&mut incoming, (kind, change, old), mark);
+            }
         }
         self.items.extend(incoming);
     }
 }
 
-/// 열린 채 남은 영역 (종류, 기록 번호, 표지 번호).
-fn open_ranges(items: &[TrackedAt]) -> Vec<(u8, u32, u32)> {
-    let mut open: Vec<(u8, u32, u32)> = Vec::new();
-    for t in items {
-        match t.item {
-            TrackedItem::Begin { kind, change, mark } => open.push((kind, change, mark)),
-            TrackedItem::End { kind, change, .. } => {
-                if let Some(i) = open.iter().rposition(|&(k, c, _)| k == kind && c == change) {
-                    open.remove(i);
+/// 이은 영역의 끝 표지(숨은 조각 안의 것도)를 앞쪽 시작 표지의 번호로 맞춘다.
+fn rename_end(items: &mut [TrackedAt], own: (u8, u32, u32), to: u32) -> bool {
+    items.iter_mut().any(|t| match &mut t.item {
+        TrackedItem::End {
+            kind, change, mark, ..
+        } if (*kind, *change, *mark) == own => {
+            *mark = to;
+            true
+        }
+        TrackedItem::Hidden(hidden) => {
+            (hidden.tracking.as_mut()).is_some_and(|inner| rename_end(&mut inner.items, own, to))
+        }
+        _ => false,
+    })
+}
+
+/// 열린 채 남은 영역 (종류, 기록 번호, 표지 번호). 한쪽 끝을 지운 영역의 표지는 숨은 조각 안에 있다.
+pub(crate) fn open_ranges(items: &[TrackedAt]) -> Vec<(u8, u32, u32)> {
+    fn walk(items: &[TrackedAt], open: &mut Vec<(u8, u32, u32)>) {
+        for t in items {
+            match &t.item {
+                &TrackedItem::Begin { kind, change, mark } => open.push((kind, change, mark)),
+                &TrackedItem::End { kind, change, .. } => {
+                    if let Some(i) = open.iter().rposition(|&(k, c, _)| k == kind && c == change) {
+                        open.remove(i);
+                    }
                 }
+                TrackedItem::Hidden(hidden) => {
+                    walk(hidden.tracking.as_ref().map_or(&[], |t| &t.items), open)
+                }
+                TrackedItem::Break(_) => {}
             }
-            _ => {}
         }
     }
+    let mut open = Vec::new();
+    walk(items, &mut open);
     open
 }
 
@@ -759,15 +794,17 @@ pub fn section_has_history(section: &crate::model::document::Section) -> bool {
 }
 
 /// 문단의 변경 추적 영역 태그(HWP 0x10~0x13)를 이력 항목으로 옮긴다. 숨은 조각처럼 문단 전체가
-/// 저장 축 그대로인 경우에 쓴다. 같은 자리에서는 끝이 시작보다 앞선다.
+/// 저장 축 그대로인 경우에 쓴다. 같은 자리에서는 끝이 시작보다 앞선다. 문단 끝까지 덮은 영역은 글의 끝 자리로 당겨 적지만
+/// 그 자리에서 시작해 문단 끝만 덮은 영역보다 늦게 닫힌다.
 pub fn lift_tracking_tags(para: &mut Paragraph) {
     let text_end = para.char_count.saturating_sub(1);
     let mut events: Vec<(u32, u8, u64, TrackedItem)> = Vec::new();
-    for tag in para.range_tags.iter().filter(|t| is_tracking_tag(t.tag)) {
+    let tags = para.range_tags.iter().enumerate();
+    for (nth, tag) in tags.filter(|(_, t)| is_tracking_tag(t.tag)) {
         let kind = (tag.tag >> 24) as u8;
         let change = tag.tag & 0x00ff_ffff;
         let paraend = tag.end > text_end;
-        let order = nesting_order(tag.start, tag.end, kind);
+        let order = nesting_order(tag.start, tag.end, kind, nth);
         events.push((
             tag.start,
             1,
@@ -782,6 +819,8 @@ pub fn lift_tracking_tags(para: &mut Paragraph) {
             tag.end.min(text_end),
             if tag.start >= tag.end.min(text_end) {
                 2
+            } else if paraend {
+                3
             } else {
                 0
             },
@@ -813,11 +852,18 @@ pub fn lift_tracking_tags(para: &mut Paragraph) {
 }
 
 /// 같은 자리 영역 표지의 순서 (시작, 끝). 바깥(긴) 영역이 먼저 열리고 안쪽이 먼저 닫힌다.
-/// 범위가 같으면 삭제가 바깥이다(한컴 2020 HWPX 대조군의 겹침 순서).
-pub(crate) fn nesting_order(start: u32, end: u32, kind: u8) -> (u64, u64) {
-    let begin = (u64::from(u32::MAX - end) << 8) | u64::from(u8::MAX - kind);
-    let finish = (u64::from(u32::MAX - start) << 8) | u64::from(kind);
-    (begin, finish)
+/// 범위가 같으면 삭제가 바깥이다(한컴 2020 HWPX 대조군의 겹침 순서). 범위가 같은 삽입끼리는 영역 태그의 순번 `nth`가
+/// 뒤인 것이 바깥이다. 저장기는 먼저 닫힌 안쪽 영역부터 적는다.
+pub(crate) fn nesting_order(start: u32, end: u32, kind: u8, nth: usize) -> (u64, u64) {
+    let nth = nth.min(usize::from(u16::MAX)) as u16;
+    let begin_nth = if kind == INSERT { !nth } else { nth };
+    let pack = |far: u32, kind: u8, nth: u16| {
+        (u64::from(far) << 24) | (u64::from(kind) << 16) | u64::from(nth)
+    };
+    (
+        pack(u32::MAX - end, u8::MAX - kind, begin_nth),
+        pack(u32::MAX - start, kind, nth),
+    )
 }
 
 #[cfg(test)]
