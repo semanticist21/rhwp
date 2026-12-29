@@ -10285,6 +10285,22 @@ pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32>
         })
 }
 
+/// 편집이 앞 문단 `last`를 본문 바닥 너머로 밀어 바로 뒤 저장 쪽 원점이 옛 경계가 됐는가. `ends`는 `last`의
+/// 저장된 끝과 옮긴 끝이다. 글 편집과 표 높이 편집이 함께 쓴다. 앞에서 이미 쪽 원점을 흐름에 이었다면(`joined`),
+/// 저장할 때부터 빈 줄이 바닥을 넘겨 끝난 쪽에서 멈춘다. 그 넘침은 편집이 만든 것이 아니라 뒤 쪽 원점이 그대로 맞다.
+pub(crate) fn stored_page_origin_is_stale(
+    last: Option<&Paragraph>,
+    ends: (i32, i32),
+    bottom: i32,
+    joined: bool,
+) -> bool {
+    let (stored_end, moved_end) = ends;
+    let trailing_blank = joined
+        && stored_end > bottom
+        && last.is_some_and(|last| last.text.is_empty() && last.controls.is_empty());
+    !trailing_blank && moved_end > bottom && moved_end > stored_end
+}
+
 pub(crate) fn recalculate_section_vpos_with_start(
     paragraphs: &mut [Paragraph],
     start_para: usize,
@@ -10499,14 +10515,12 @@ pub(crate) fn recalculate_section_vpos_with_start(
                 };
                 stored_prev_end
                     .filter(|&end| {
-                        // 앞에서 이미 옛 쪽 원점을 흐름에 이었다면 다음 쪽의 끝은 원본
-                        // 좌표로 본다. 애초에 넘쳐 있던 빈 줄 간격으로 다시 잇지 않는다.
-                        let trailing_blank = event_shift.is_some()
-                            && end > bottom
-                            && prev_idx.is_some_and(|p| {
-                                paragraphs[p].text.is_empty() && paragraphs[p].controls.is_empty()
-                            });
-                        !trailing_blank && next_vpos > bottom && next_vpos > end
+                        stored_page_origin_is_stale(
+                            prev_idx.map(|p| &paragraphs[p]),
+                            (end, next_vpos),
+                            bottom,
+                            event_shift.is_some(),
+                        )
                     })
                     .map(|end| next_vpos - end)
             })

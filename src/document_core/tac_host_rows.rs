@@ -12,7 +12,7 @@ use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::model::table::{Table, TablePageBreak};
-use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
+use crate::renderer::composer::{line_flow_end, paragraph_flow_end, stored_page_origin_is_stale};
 use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{
     declared_and_object_row_heights, CommandedRows, HeightMeasurer, MeasuredTable,
@@ -865,8 +865,8 @@ enum Flow {
 /// 아니다. 본문이 자라 바로 앞 문단 끝이 본문 바닥을 넘으면 그 경계는 옛 자리이므로 나눔을 풀고
 /// 흐름에 잇는다. 두면 넘친 앞 문단 하나만 든 쪽이 생긴다. 한컴은 합성 나눔 없이 다시 흘리고
 /// 저장도 합성 나눔을 내보내지 않으므로, 풀지 않으면 화면만 저장본보다 한 쪽 많다.
-/// 한 경계를 이으면 그 뒤 합성 나눔도 모두 옛 자리이므로 함께 잇는다(글 편집의 `recalculate_section_vpos`와 같다).
-/// 하나만 이으면 같은 높이로 자란 표도 몇 번에 나눠 자랐는지에 따라 쪽 수가 달라진다.
+/// 한 경계를 이으면 흐름이 이어지는 동안 그 뒤 합성 나눔도 함께 잇는다. 하나만 이으면 같은 높이로 자란 표도
+/// 몇 번에 나눠 자랐는지에 따라 쪽 수가 달라진다. 멈추는 자리는 글 편집과 같은 `stored_page_origin_is_stale`이 정한다.
 fn shift_following(
     paragraphs: &mut [Paragraph],
     from: (usize, usize),
@@ -878,17 +878,24 @@ fn shift_following(
         .then(|| crate::renderer::composer::single_column_body_height(paragraphs))
         .flatten();
     let mut joined_page = false;
+    let mut last_lined = None;
     let mut shifted = Vec::new();
     let mut previous_first = None;
-    for (index, next) in paragraphs.iter_mut().enumerate().skip(from.0) {
+    for index in from.0..paragraphs.len() {
+        let moved_past_page = body_bottom.zip(previous_end).is_some_and(|(bottom, end)| {
+            stored_page_origin_is_stale(
+                last_lined.map(|last: usize| &paragraphs[last]),
+                (end, end.saturating_add(delta)),
+                bottom,
+                joined_page,
+            )
+        });
+        let next = &mut paragraphs[index];
         let mut stale_break = false;
         if index > from.0 && next.column_type != ColumnBreakType::None {
             stale_break = next.column_type == ColumnBreakType::Page
                 && next.page_break_synthesized
-                && (joined_page
-                    || body_bottom
-                        .zip(previous_end)
-                        .is_some_and(|(bottom, end)| end.saturating_add(delta) > bottom));
+                && moved_past_page;
             if !stale_break {
                 break;
             }
@@ -914,6 +921,7 @@ fn shift_following(
         }
         previous_first = Some(first);
         previous_end = end;
+        last_lined = Some(index);
         let stop = (start + 1..next.line_segs.len())
             .find(|&line| next.line_segs[line].vertical_pos < next.line_segs[line - 1].vertical_pos)
             .unwrap_or(next.line_segs.len());
