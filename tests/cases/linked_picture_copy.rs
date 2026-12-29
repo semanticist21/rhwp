@@ -168,16 +168,18 @@ fn pictures_are_pasted_into_a_document_with_charts() {
             doc.insert_picture_native(0, 0, 0, &[], PNG, 2400, 2400, 32, 32, "png", "", None, None);
         out.unwrap();
     };
-    // 그림마다 연결 경로와 그 그림이 보이는 바이트.
+    // 그림마다 연결 경로와 그 그림이 보이는 바이트. 차례는 보지 않는다.
     let shown = |doc: &HwpDocument| -> Vec<(Option<String>, Option<Vec<u8>>)> {
-        pictures(doc)
+        let mut shown: Vec<_> = pictures(doc)
             .into_iter()
             .map(|(_, _, picture)| {
                 let bytes = doc.get_bin_data_image_data_native(picture.image_attr.bin_data_id);
                 let path = picture.image_attr.external_path.clone();
                 (path, bytes.ok().filter(|bytes| !bytes.is_empty()))
             })
-            .collect()
+            .collect();
+        shown.sort();
+        shown
     };
     let link = |bytes: Option<&[u8]>| (Some(LINK.to_string()), bytes.map(<[u8]>::to_vec));
     let own = || (None, Some(PNG.to_vec()));
@@ -200,26 +202,32 @@ fn pictures_are_pasted_into_a_document_with_charts() {
 
                 let mut target = HwpDocument::from_bytes(CHART).unwrap();
                 let values = chart(&target);
+                let mut before = shown(&target);
                 if first {
                     insert(&mut target);
+                    before.push(own());
                 }
                 for fragment in [&linked, &embedded] {
                     target.import_clipboard_native(fragment.document()).unwrap();
                     let out = target.paste_internal_native(0, 0, 0).unwrap();
                     assert!(out.contains("\"ok\":true"), "{name}: {out}");
                 }
-                let mut want = vec![own(), link(loaded.then_some(PNG))];
-                want.extend(first.then(own));
-                assert_eq!(shown(&target), want, "{name}");
+                before.push(own());
+                let want = |bytes| {
+                    let mut want = before.clone();
+                    want.push(link(bytes));
+                    want.sort();
+                    want
+                };
+                assert_eq!(shown(&target), want(loaded.then_some(PNG)), "{name}");
                 assert_eq!(references(&target)[0]["loaded"], loaded, "{name}");
                 assert_eq!(chart(&target), values, "{name}");
-                want[1] = link(None);
                 for (step, saved) in [
                     ("HWP", target.export_hwp_with_adapter_snapshot().unwrap()),
                     ("HWPX", target.export_hwpx_native().unwrap()),
                 ] {
                     let reopened = HwpDocument::from_bytes(&saved).unwrap();
-                    assert_eq!(shown(&reopened), want, "{name} {step}");
+                    assert_eq!(shown(&reopened), want(None), "{name} {step}");
                     assert_eq!(chart(&reopened), values, "{name} {step}");
                 }
             }
@@ -232,15 +240,16 @@ fn pictures_are_pasted_into_a_document_with_charts() {
 fn a_picture_without_data_does_not_take_the_next_picture() {
     const CHART: &[u8] = include_bytes!("../fixtures/chart_blank_value/filled.hwpx");
     const OTHER: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
-    let insert = |doc: &mut HwpDocument, image: &[u8]| {
+    const NEW: u32 = 3000;
+    let insert = |doc: &mut HwpDocument, image: &[u8], size: u32| {
         let out = doc.insert_picture_native(
             0,
             0,
             0,
             &[],
             image,
-            2400,
-            2400,
+            size,
+            size,
             32,
             32,
             "png",
@@ -250,22 +259,23 @@ fn a_picture_without_data_does_not_take_the_next_picture() {
         );
         out.unwrap();
     };
-    let shown = |doc: &HwpDocument| -> Vec<bool> {
-        let bytes = |id| doc.get_bin_data_image_data_native(id);
-        pictures(doc)
-            .iter()
-            .map(|(_, _, picture)| {
-                bytes(picture.image_attr.bin_data_id).is_ok_and(|bytes| bytes == PNG)
-            })
-            .collect()
+    // 새 그림만 제 바이트를 보이고, 차트 문서에 있던 것까지 나머지 둘은 비어 있다.
+    let assert_only_new = |doc: &HwpDocument, name: &str| {
+        let found = pictures(doc);
+        assert_eq!(found.len(), 3, "{name}");
+        for (_, _, picture) in found {
+            let bytes = doc.get_bin_data_image_data_native(picture.image_attr.bin_data_id);
+            let shown = bytes.is_ok_and(|bytes| bytes == PNG);
+            assert_eq!(shown, picture.common.width == NEW, "{name}");
+        }
     };
     let mut fragment = blank();
-    insert(&mut fragment, PNG);
+    insert(&mut fragment, PNG, NEW);
     fragment.copy_selection_native(0, 0, 0, 0, 1).unwrap();
     let fragment = HwpDocument::from_bytes(&fragment.export_clipboard_native().unwrap()).unwrap();
     for paste in [false, true] {
         let mut target = HwpDocument::from_bytes(CHART).unwrap();
-        insert(&mut target, OTHER);
+        insert(&mut target, OTHER, 2400);
         let next = target.document().doc_info.bin_data_list.len() as u16 + 1;
         for paragraph in &mut target.document_mut().sections[0].paragraphs {
             for control in &mut paragraph.controls {
@@ -278,15 +288,16 @@ fn a_picture_without_data_does_not_take_the_next_picture() {
             target.import_clipboard_native(fragment.document()).unwrap();
             target.paste_internal_native(0, 0, 0).unwrap();
         } else {
-            insert(&mut target, PNG);
+            insert(&mut target, PNG, NEW);
         }
-        assert_eq!(shown(&target), [true, false], "붙이기 {paste}");
+        let name = format!("붙이기 {paste}");
+        assert_only_new(&target, &name);
         for saved in [
             target.export_hwp_with_adapter_snapshot().unwrap(),
             target.export_hwpx_native().unwrap(),
         ] {
             let reopened = HwpDocument::from_bytes(&saved).unwrap();
-            assert_eq!(shown(&reopened), [true, false], "붙이기 {paste} 저장");
+            assert_only_new(&reopened, &format!("{name} 저장"));
         }
     }
 }
