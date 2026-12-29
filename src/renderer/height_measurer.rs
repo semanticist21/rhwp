@@ -6823,7 +6823,9 @@ let body_height=match nested_body_heights
             .sum();
         // 저장한 표 높이가 칸 높이와 간격의 합을 담고 있었으면, 고친 칸이 자란 만큼 다른 행을 줄이지 않는다.
         // 한컴 2024는 고친 행만 키우고 표 높이를 그만큼 늘린다.
-        let grown_by_edit = self.render_normalization.table_text_reflowed(table)
+        // 행이 표 높이보다 낮으면 줄일 일이 없으므로 표 높이까지 늘리는 규칙을 그대로 쓴다.
+        let grown_by_edit = raw_table_height > common_h
+            && self.render_normalization.table_text_reflowed(table)
             && table.edited_row_height_sum(&[]) <= table.common.height.saturating_add(10);
         let table_height = if stored_rows.is_some()
             || grown_by_edit
