@@ -227,6 +227,70 @@ fn pictures_are_pasted_into_a_document_with_charts() {
     }
 }
 
+/// 자료가 없는 그림의 번호가 차트 파트의 순번과 겹쳐도, 새로 넣거나 붙인 그림이 그 그림에 나타나지 않는다.
+#[test]
+fn a_picture_without_data_does_not_take_the_next_picture() {
+    const CHART: &[u8] = include_bytes!("../fixtures/chart_blank_value/filled.hwpx");
+    const OTHER: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
+    let insert = |doc: &mut HwpDocument, image: &[u8]| {
+        let out = doc.insert_picture_native(
+            0,
+            0,
+            0,
+            &[],
+            image,
+            2400,
+            2400,
+            32,
+            32,
+            "png",
+            "",
+            None,
+            None,
+        );
+        out.unwrap();
+    };
+    let shown = |doc: &HwpDocument| -> Vec<bool> {
+        let bytes = |id| doc.get_bin_data_image_data_native(id);
+        pictures(doc)
+            .iter()
+            .map(|(_, _, picture)| {
+                bytes(picture.image_attr.bin_data_id).is_ok_and(|bytes| bytes == PNG)
+            })
+            .collect()
+    };
+    let mut fragment = blank();
+    insert(&mut fragment, PNG);
+    fragment.copy_selection_native(0, 0, 0, 0, 1).unwrap();
+    let fragment = HwpDocument::from_bytes(&fragment.export_clipboard_native().unwrap()).unwrap();
+    for paste in [false, true] {
+        let mut target = HwpDocument::from_bytes(CHART).unwrap();
+        insert(&mut target, OTHER);
+        let next = target.document().doc_info.bin_data_list.len() as u16 + 1;
+        for paragraph in &mut target.document_mut().sections[0].paragraphs {
+            for control in &mut paragraph.controls {
+                if let Control::Picture(picture) = control {
+                    picture.image_attr.bin_data_id = next;
+                }
+            }
+        }
+        if paste {
+            target.import_clipboard_native(fragment.document()).unwrap();
+            target.paste_internal_native(0, 0, 0).unwrap();
+        } else {
+            insert(&mut target, PNG);
+        }
+        assert_eq!(shown(&target), [true, false], "붙이기 {paste}");
+        for saved in [
+            target.export_hwp_with_adapter_snapshot().unwrap(),
+            target.export_hwpx_native().unwrap(),
+        ] {
+            let reopened = HwpDocument::from_bytes(&saved).unwrap();
+            assert_eq!(shown(&reopened), [true, false], "붙이기 {paste} 저장");
+        }
+    }
+}
+
 /// 한컴처럼 HWP의 연결 그림을 HWPX로 저장하면 그림 종류를 경로에서 얻는다.
 #[test]
 fn a_link_from_hwp_is_saved_with_its_picture_type() {

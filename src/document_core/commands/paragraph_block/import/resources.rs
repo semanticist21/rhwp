@@ -8,7 +8,7 @@ use crate::document_core::commands::numbering_char_shape::map_para_head_char_ref
 use crate::{
     error::HwpError,
     model::{
-        bin_data::append_index,
+        bin_data::{append_index, release_append_slots},
         document::{DocInfo, Document},
         style::*,
     },
@@ -431,6 +431,7 @@ impl Resources {
     }
 
     pub fn commit(self, target: &mut Document) {
+        release_append_slots(target, self.binaries.len());
         let at = append_index(&target.bin_data_content, &target.doc_info.bin_data_list);
         target.bin_data_content.splice(at..at, self.binaries);
         let d = &mut target.doc_info;

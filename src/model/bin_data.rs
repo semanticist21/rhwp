@@ -600,12 +600,30 @@ pub(crate) fn append_index(contents: &[BinDataContent], records: &[BinData]) -> 
     contents.len() - contents.iter().rev().take_while(is_chart_part).count()
 }
 
+/// 새 자료 `count`개가 실릴 자리를 가리키던 참조를 비운다. 차트 파트 앞에 실으면 그 자리는 차트 파트의 것이었다.
+/// 자료가 없는 그림의 번호가 그 자리와 겹치면 새 그림이 그 그림에도 나타난다.
+pub(crate) fn release_append_slots(document: &mut super::document::Document, count: usize) {
+    let at = append_index(&document.bin_data_content, &document.doc_info.bin_data_list);
+    if count == 0 || at == document.bin_data_content.len() {
+        return;
+    }
+    let taken = at + 1..=at + count;
+    crate::document_core::converters::hwpx_to_hwp::remap_bin_refs_in_doc(document, &|id| {
+        if taken.contains(&usize::from(id)) {
+            0
+        } else {
+            id
+        }
+    });
+}
+
 /// 자료 하나를 콘텐츠와 레코드 목록에 싣고 개체가 가리킬 순번(1 기준)을 준다.
 pub(crate) fn append_bin_data(
     document: &mut super::document::Document,
     content: BinDataContent,
     record: BinData,
 ) -> u16 {
+    release_append_slots(document, 1);
     let records = &mut document.doc_info.bin_data_list;
     let at = append_index(&document.bin_data_content, records);
     document.bin_data_content.insert(at, content);

@@ -680,7 +680,7 @@ fn materialize_hwp5_bin_data_order<S: crate::storage::Storage>(
     }
     doc.bin_data_content = new_content;
 
-    remap_bin_refs_in_doc(doc, &remap);
+    remap_bin_refs_in_doc(doc, &listed(&remap));
     doc.doc_info.raw_stream_dirty = true;
     report.bin_data_order_materialized += 1;
 
@@ -887,7 +887,8 @@ fn collect_bin_order_from_shape<S: crate::storage::Storage>(
     Ok(())
 }
 
-fn remap_bin_refs_in_doc(doc: &mut Document, remap: &[u16]) {
+/// 문서의 그림·채우기·OLE 가 가리키는 BinData 순번을 바꾼다.
+pub(crate) fn remap_bin_refs_in_doc(doc: &mut Document, remap: &dyn Fn(u16) -> u16) {
     for border_fill in &mut doc.doc_info.border_fills {
         remap_bin_ref_in_fill(&mut border_fill.fill, remap);
     }
@@ -900,7 +901,7 @@ fn remap_bin_refs_in_doc(doc: &mut Document, remap: &[u16]) {
     }
 }
 
-fn remap_bin_refs_in_paragraphs(paragraphs: &mut [Paragraph], remap: &[u16]) {
+fn remap_bin_refs_in_paragraphs(paragraphs: &mut [Paragraph], remap: &dyn Fn(u16) -> u16) {
     for para in paragraphs {
         for ctrl in &mut para.controls {
             remap_bin_refs_in_control(ctrl, remap);
@@ -908,11 +909,11 @@ fn remap_bin_refs_in_paragraphs(paragraphs: &mut [Paragraph], remap: &[u16]) {
     }
 }
 
-fn remap_bin_refs_in_control(ctrl: &mut Control, remap: &[u16]) {
+fn remap_bin_refs_in_control(ctrl: &mut Control, remap: &dyn Fn(u16) -> u16) {
     match ctrl {
         Control::Picture(pic) => {
             for id in pic.bin_refs_mut() {
-                *id = remap_bin_ref(*id, remap);
+                *id = remap(*id);
             }
             // [#2736] 그림 캡션 문단 안의 그림도 리맵해야 한다. 미방문 시 캡션 안 그림의
             // bin_data_id 가 재정렬 이전 번호로 남아 엉뚱한 이미지로 해석된다 —
@@ -952,11 +953,11 @@ fn remap_bin_refs_in_control(ctrl: &mut Control, remap: &[u16]) {
     }
 }
 
-fn remap_bin_refs_in_shape(shape: &mut ShapeObject, remap: &[u16]) {
+fn remap_bin_refs_in_shape(shape: &mut ShapeObject, remap: &dyn Fn(u16) -> u16) {
     match shape {
         ShapeObject::Picture(pic) => {
             for id in pic.bin_refs_mut() {
-                *id = remap_bin_ref(*id, remap);
+                *id = remap(*id);
             }
             // [#2767] 그룹 내부 그림(ShapeObject::Picture)은 drawing_mut()이 항상
             // None 이라(모델상 DrawingObjAttr 를 갖지 않음) 아래 공통 캡션 remap
@@ -967,7 +968,7 @@ fn remap_bin_refs_in_shape(shape: &mut ShapeObject, remap: &[u16]) {
         }
         ShapeObject::Ole(ole) => {
             if let Ok(id) = u16::try_from(ole.bin_data_id) {
-                ole.bin_data_id = remap_bin_ref(id, remap) as u32;
+                ole.bin_data_id = remap(id) as u32;
             }
         }
         ShapeObject::Group(group) => {
@@ -989,18 +990,21 @@ fn remap_bin_refs_in_shape(shape: &mut ShapeObject, remap: &[u16]) {
     }
 }
 
-fn remap_bin_ref_in_fill(fill: &mut Fill, remap: &[u16]) {
+fn remap_bin_ref_in_fill(fill: &mut Fill, remap: &dyn Fn(u16) -> u16) {
     if let Some(image) = &mut fill.image {
-        image.bin_data_id = remap_bin_ref(image.bin_data_id, remap);
+        image.bin_data_id = remap(image.bin_data_id);
     }
 }
 
-fn remap_bin_ref(id: u16, remap: &[u16]) -> u16 {
-    remap
-        .get(id as usize)
-        .copied()
-        .filter(|new_id| *new_id != 0)
-        .unwrap_or(id)
+/// 0 이 아닌 새 순번이 적힌 것만 바꾼다.
+fn listed(remap: &[u16]) -> impl Fn(u16) -> u16 + '_ {
+    |id| {
+        remap
+            .get(id as usize)
+            .copied()
+            .filter(|new_id| *new_id != 0)
+            .unwrap_or(id)
+    }
 }
 
 /// HWPX 출처 문서를 HWP5 저장 관례에 맞춰 압축 문서로 보정한다.
@@ -4505,7 +4509,7 @@ mod tests {
 
         // remap: bin id 1 → 2, 2 → 1
         let remap = vec![0u16, 2, 1];
-        remap_bin_refs_in_control(&mut ctrl, &remap);
+        remap_bin_refs_in_control(&mut ctrl, &listed(&remap));
 
         let Control::Picture(outer) = &ctrl else {
             panic!("expected picture");
@@ -5636,7 +5640,7 @@ mod tests {
 
         // remap: bin id 1 → 2
         let remap = vec![0u16, 2, 1];
-        remap_bin_refs_in_control(&mut ctrl, &remap);
+        remap_bin_refs_in_control(&mut ctrl, &listed(&remap));
 
         let Control::Table(table) = &ctrl else {
             panic!("expected table");
@@ -5733,7 +5737,7 @@ mod tests {
 
         // remap[1] = 2 : bin_data_id 1 을 2 로 재배치.
         let remap = vec![0u16, 2, 1];
-        remap_bin_refs_in_control(&mut ctrl, &remap);
+        remap_bin_refs_in_control(&mut ctrl, &listed(&remap));
 
         let Control::HiddenComment(comment) = &ctrl else {
             panic!("HiddenComment control expected");
@@ -5772,7 +5776,7 @@ mod tests {
         let mut shape = ShapeObject::Picture(Box::new(grouped_pic));
 
         let remap = vec![0u16, 2, 1];
-        remap_bin_refs_in_shape(&mut shape, &remap);
+        remap_bin_refs_in_shape(&mut shape, &listed(&remap));
 
         let ShapeObject::Picture(pic) = &shape else {
             panic!("Picture shape expected");
