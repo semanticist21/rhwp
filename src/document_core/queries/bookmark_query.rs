@@ -15,6 +15,7 @@ use crate::model::control::{
     Bookmark, Control, Field, FieldType, IndexMark, Parameter, ParameterList,
 };
 use crate::model::paragraph::Paragraph;
+use crate::model::shape::ObjectNumberingType;
 use crate::parser::tags;
 
 /// 책갈피가 든 문단의 주소.
@@ -373,7 +374,8 @@ impl DocumentCore {
     }
 
     /// 한컴 차례 만들기가 모으는 본문·칸·글상자의 표·그림·도형·수식을 문서 차례로 준다: 자리, 틀 번호와
-    /// 그려지는 캡션 글(자동 번호 포함, 문단은 빈칸으로 잇는다). 캡션이 없으면 `caption`을 두지 않는다.
+    /// 그려지는 캡션 글(자동 번호 포함, 문단은 빈칸으로 잇는다). 캡션이 없으면 `caption`을 두지 않는다. 그림 번호를
+    /// 쓰는 글상자에는 `numberedBox`가 있다.
     pub fn table_of_contents_objects_native(&mut self) -> serde_json::Value {
         let objects = crate::parser::body_object_numbers(self.document_mut());
         let caption_text = |caption: &crate::model::shape::Caption| {
@@ -399,16 +401,22 @@ impl DocumentCore {
                 self.resolve_paragraph_by_path(object.section, object.para, &object.path)
                     .ok()
             };
-            let caption = para
-                .and_then(|para| para.controls.get(object.control))
-                .and_then(|control| match control {
-                    Control::Table(table) => table.caption.as_ref(),
-                    Control::Picture(picture) => picture.caption.as_ref(),
-                    Control::Equation(equation) => equation.caption.as_ref(),
-                    Control::Shape(shape) => Self::shape_caption_ref(shape),
-                    _ => None,
-                });
+            let control = para.and_then(|para| para.controls.get(object.control));
+            // 한컴 2024는 그림 번호를 쓰는 글상자도 그림 차례에 "그림 1"로 적는다. 글이 없는 도형은 재지 않았다.
+            let numbered_box = matches!(control, Some(Control::Shape(shape))
+                if shape.common().numbering_type == ObjectNumberingType::Picture
+                    && shape.drawing().is_some_and(|drawing| drawing.text_box.is_some()));
+            let caption = control.and_then(|control| match control {
+                Control::Table(table) => table.caption.as_ref(),
+                Control::Picture(picture) => picture.caption.as_ref(),
+                Control::Equation(equation) => equation.caption.as_ref(),
+                Control::Shape(shape) => Self::shape_caption_ref(shape),
+                _ => None,
+            });
             let mut value = serde_json::json!(object);
+            if numbered_box {
+                value["numberedBox"] = true.into();
+            }
             if let Some(caption) = caption {
                 let paragraphs = caption_text(caption);
                 value["caption"] = paragraphs.join(" ").into();

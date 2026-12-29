@@ -142,3 +142,48 @@ fn objects_in_cells_come_with_their_caption_text() {
         ]
     );
 }
+
+/// 한컴 2024 그림 차례는 그림 번호를 쓰는 글상자를 "그림 1"로 적고, 번호 종류가 없는 글상자는 적지 않는다.
+#[test]
+fn text_boxes_that_take_a_picture_number_are_marked() {
+    use rhwp::model::shape::ObjectNumberingType;
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    for shape in ["textbox", "rectangle"] {
+        let out = doc.create_shape_control_native(
+            0,
+            0,
+            0,
+            8000,
+            8000,
+            0,
+            0,
+            false,
+            "Square",
+            shape,
+            false,
+            false,
+            &[],
+        );
+        out.unwrap();
+    }
+    // 글상자 하나만 표시한다. 글이 없는 사각형은 한컴에서 재지 않았다.
+    let found = doc.table_of_contents_objects_native();
+    let marks: Vec<_> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|object| object["numberedBox"] == true)
+        .collect();
+    assert_eq!(marks.len(), 2);
+    assert_ne!(marks[0], marks[1]);
+    for control in &mut doc.document_mut().sections[0].paragraphs[0].controls {
+        if let Control::Shape(shape) = control {
+            shape.common_mut().numbering_type = ObjectNumberingType::None;
+        }
+    }
+    assert_eq!(
+        doc.table_of_contents_objects_native(),
+        serde_json::json!([])
+    );
+}
