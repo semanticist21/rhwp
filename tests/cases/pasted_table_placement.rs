@@ -448,8 +448,74 @@ fn table_pasted_into_a_wrapped_cell_line_sits_above_that_line() {
         }
     }
     for (shape, html) in [("한 행", one_row(90)), ("걸친 칸", spans(90))] {
-        let (core, ..) = pasted_in_cell("가나다라", 4, &html);
-        assert_rows(&core, 90, 1, &format!("한 줄 글 {shape}"));
+        for (text, at) in [("", 0), ("가나다라", 4)] {
+            let (core, ..) = pasted_in_cell(text, at, &html);
+            assert_rows(&core, 90, 1, &format!("'{text}' {shape}"));
+        }
+    }
+}
+
+/// 칸의 뒤 문단에 붙인 표는 앞 문단·앞 표와 겹치지 않고 제 글줄 바로 위에 놓인다.
+#[test]
+fn table_pasted_into_a_later_cell_paragraph_stays_below_the_earlier_ones() {
+    for rows in [2, 90] {
+        for spacing in [0, 1000] {
+            let case = format!("{rows}행 간격 {spacing}");
+            let mut core = blank();
+            let made = core.create_table_native(0, 0, 0, 2, 2).expect("table");
+            let (para, control) = (field(&made, "paraIdx"), field(&made, "controlIdx"));
+            core.paste_html_in_cell_by_path_native(
+                0,
+                para,
+                &[(control, 0, 0)],
+                0,
+                "<p>앞문단</p><p>뒤문단</p>",
+            )
+            .expect("paragraphs");
+            core.apply_para_format_in_cell_native(
+                0,
+                para,
+                control,
+                0,
+                1,
+                &format!(r#"{{"spacingBefore":{spacing}}}"#),
+            )
+            .expect("spacing");
+            core.paste_html_in_cell_by_path_native(0, para, &[(control, 0, 1)], 0, &long(rows))
+                .expect("paste");
+            assert_rows(&core, rows, 1, &case);
+            let live = pages(&core);
+            let order = [
+                "앞문단".to_string(),
+                "r0.".to_string(),
+                format!("r{}.", rows - 1),
+                "뒤문단".to_string(),
+            ]
+            .map(|text| find(&live, &text));
+            assert!(
+                order.is_sorted() && order[2] < order[3],
+                "{case}: {order:?}"
+            );
+        }
+        // 표 둘: 둘째 표는 첫 표 아래, 글은 제 표 아래
+        for text in ["", "가나다라"] {
+            let case = format!("표 둘 {rows}행 '{text}'");
+            let (core, ..) = pasted_in_cell(text, 0, &long(rows).repeat(2));
+            assert_rows(&core, rows, 2, &case);
+            if !text.is_empty() {
+                let live = pages(&core);
+                let last = live.iter().enumerate().flat_map(|(page, runs)| {
+                    let last = format!("r{}.", rows - 1);
+                    runs.iter()
+                        .filter(move |run| run.0 == last)
+                        .map(move |run| (page, run.2))
+                });
+                assert!(
+                    last.max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap() < find(&live, text),
+                    "{case}"
+                );
+            }
+        }
     }
 }
 

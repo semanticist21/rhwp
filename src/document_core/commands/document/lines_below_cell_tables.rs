@@ -1,96 +1,127 @@
-//! 편집이 지은 칸 글줄 가운데 자리차지 중첩 표 아래에 놓인 줄의 위치를 저장 사본에 한컴처럼 적는다.
+//! 자리차지 표가 든 칸의 글줄 위치를 저장 사본에 한컴처럼 적는다.
 //!
 //! 편집 중인 칸 줄은 표 높이를 빼고 이어 둔다. 한컴 12.30은 표가 놓인 줄부터 표의 바깥 높이만큼 내린
-//! 위치를 적는다(표 6900 + 바깥 여백 141×2 → 줄 7182). 글이 없는 문단의 줄은 표가 흡수하므로 그대로
-//! 두고, 다음 문단이 표 아래에서 시작한다(표 2300 + 282 → 다음 문단 2582). 이 자리를 적지 않으면 다시
-//! 열 때 칸 높이가 한 줄 모자라게 재어져 바깥 표의 행이 늘어난다.
+//! 위치를 적는다(표 6900 + 바깥 여백 141×2 → 줄 7182). 이 자리를 적지 않으면 다시 열 때 칸 높이가 한 줄
+//! 모자라게 재어져 바깥 표의 행이 늘어난다. 글 없는 문단의 표는 편집 때 이미 뒤 문단을 내려 두었다.
+//!
+//! 합성 표식이 남은 줄은 HWPX에 실리지 않아 문단마다 줄이 있고 없고가 갈리므로 표식도 지운다.
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
-use crate::model::paragraph::Paragraph;
-use crate::model::table::Table;
-use crate::renderer::float_placement::block_table_anchor_line;
-use crate::renderer::para_has_no_stored_line_segs;
+use crate::model::paragraph::{LineSeg, Paragraph};
+use crate::model::table::{Cell, Table};
+use crate::renderer::float_placement::{block_table_anchor_line, block_table_host_end};
 
-/// 저장 사본에서 칸 줄을 내릴 본문 표: (구역, 문단, 컨트롤).
-pub(super) type BodyTable = (usize, usize, usize);
+/// 저장 사본에서 칸 줄을 고칠 본문 표.
+pub(super) struct BodyTable {
+    section: usize,
+    paragraph: usize,
+    control: usize,
+    /// 한 쪽에 놓였는가. 쪽에서 나뉜 표의 칸 줄은 쪽마다 원점이 다르고 한컴도 표 높이만큼 내리지 않는다.
+    whole: bool,
+}
 
-/// 줄을 모두 rhwp가 지은 칸에서 문단 `index`의 자리차지 표가 바로 위에 놓이는 줄.
 fn anchor_line(paragraphs: &[Paragraph], index: usize) -> Option<usize> {
-    block_table_anchor_line(paragraphs, index, paragraphs[index].line_segs.len())
+    let paragraph = &paragraphs[index];
+    if paragraph.text.trim().is_empty() {
+        return None;
+    }
+    let line = block_table_anchor_line(paragraphs, index, paragraph.line_segs.len())?;
+    // 이미 내려 적은 줄은 앞 줄과 이어지지 않는다.
+    let lines = &paragraph.line_segs;
+    let continues = line == 0 || {
+        let above = &lines[line - 1];
+        lines[line].vertical_pos <= above.vertical_pos + above.line_height + above.line_spacing
+    };
+    continues.then_some(line)
 }
 
-fn has_pushed_lines(table: &Table) -> bool {
-    table.cells.iter().any(|cell| {
-        (cell.paragraphs.iter().all(para_has_no_stored_line_segs)
-            && (0..cell.paragraphs.len())
-                .any(|index| anchor_line(&cell.paragraphs, index).is_some()))
-            || cell
-                .paragraphs
-                .iter()
-                .flat_map(|paragraph| &paragraph.controls)
-                .any(|control| matches!(control, Control::Table(child) if has_pushed_lines(child)))
-    })
+/// 문단이 차례로 이어진 칸이 자리차지 표를 담았는가. 문단마다 0에서 시작하는 칸은 아직 자리를 정하지 않았다.
+fn holds_block_table(cell: &Cell) -> bool {
+    let first = |paragraph: &Paragraph| paragraph.line_segs.first().map(|line| line.vertical_pos);
+    let placed = cell
+        .paragraphs
+        .iter()
+        .all(|paragraph| first(paragraph).is_some())
+        && cell
+            .paragraphs
+            .windows(2)
+            .all(|pair| first(&pair[0]) < first(&pair[1]));
+    placed
+        && (0..cell.paragraphs.len()).any(|index| {
+            block_table_host_end(&cell.paragraphs[index]).is_some()
+                || anchor_line(&cell.paragraphs, index).is_some()
+        })
 }
 
-fn push_lines(table: &mut Table) {
+fn children(cell: &Cell) -> impl Iterator<Item = &Table> {
+    cell.paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Table(table) => Some(table.as_ref()),
+            _ => None,
+        })
+}
+
+fn has_block_table_cell(table: &Table) -> bool {
+    table
+        .cells
+        .iter()
+        .any(|cell| holds_block_table(cell) || children(cell).any(has_block_table_cell))
+}
+
+fn write_lines(table: &mut Table, whole: bool) {
     for cell in &mut table.cells {
-        for control in cell.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
-            if let Control::Table(child) = control {
-                push_lines(child);
-            }
-        }
-        if !cell.paragraphs.iter().all(para_has_no_stored_line_segs) {
-            continue;
-        }
-        // 앞 문단을 내리면 뒤 문단의 표 자리 판정이 달라지므로 먼저 모두 찾는다.
+        let holds = holds_block_table(cell);
+        // 앞 문단을 내리면 뒤 문단의 판정이 달라지므로 먼저 모두 찾는다.
         let anchors: Vec<_> = (0..cell.paragraphs.len())
-            .map(|index| anchor_line(&cell.paragraphs, index))
+            .map(|index| anchor_line(&cell.paragraphs, index).filter(|_| whole))
             .collect();
-        let mut pushed = 0;
+        let mut pushed = 0i32;
         for (paragraph, anchor) in cell.paragraphs.iter_mut().zip(anchors) {
-            let block = match (anchor, paragraph.controls.as_slice()) {
-                (Some(line), [Control::Table(child)]) => Some((
-                    line,
-                    (child.common.height as i32)
+            let mut block = 0i32;
+            for control in &mut paragraph.controls {
+                if let Control::Table(child) = control {
+                    write_lines(child, whole);
+                    block = (child.common.height as i32)
                         .saturating_add(i32::from(child.outer_margin_top))
-                        .saturating_add(i32::from(child.outer_margin_bottom)),
-                )),
-                _ => None,
-            };
-            let empty = paragraph.text.is_empty();
-            let mut absorbed = 0;
+                        .saturating_add(i32::from(child.outer_margin_bottom));
+                }
+            }
+            if !holds {
+                continue;
+            }
             for (index, line) in paragraph.line_segs.iter_mut().enumerate() {
-                if let Some((_, height)) = block.filter(|&(anchor, _)| anchor == index) {
-                    if empty {
-                        absorbed = height
-                            .saturating_sub(line.line_height.saturating_add(line.line_spacing))
-                            .max(0);
-                    } else {
-                        pushed += height;
-                    }
+                if anchor == Some(index) {
+                    pushed = pushed.saturating_add(block);
                 }
                 line.vertical_pos = line.vertical_pos.saturating_add(pushed);
+                line.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
             }
-            pushed += absorbed;
         }
     }
 }
 
 impl DocumentCore {
-    /// 이번 세션에 다시 짠, 한 쪽에 놓인 본문 표 가운데 칸 줄을 내릴 표.
-    /// 쪽에서 나뉜 표의 칸 줄은 쪽마다 원점이 달라 표 높이만으로 자리를 정할 수 없다.
+    /// 이번 세션에 다시 짠 본문 표 가운데 칸에 자리차지 표가 든 표.
     pub(super) fn tables_with_lines_below_cell_tables(&self) -> Vec<BodyTable> {
         let mut tables = Vec::new();
-        for (section_idx, section) in self.document.sections.iter().enumerate() {
-            for (para_idx, paragraph) in section.paragraphs.iter().enumerate() {
-                for (control_idx, control) in paragraph.controls.iter().enumerate() {
-                    if matches!(control, Control::Table(table)
-                        if has_pushed_lines(table)
-                            && self.body_table_reflowed(section_idx, para_idx, control_idx, table)
-                            && !self.body_table_is_split(section_idx, para_idx, control_idx, table))
+        for (section, content) in self.document.sections.iter().enumerate() {
+            for (paragraph, host) in content.paragraphs.iter().enumerate() {
+                for (control, body) in host.controls.iter().enumerate() {
+                    let Control::Table(table) = body else {
+                        continue;
+                    };
+                    if has_block_table_cell(table)
+                        && self.body_table_reflowed(section, paragraph, control, table)
                     {
-                        tables.push((section_idx, para_idx, control_idx));
+                        tables.push(BodyTable {
+                            section,
+                            paragraph,
+                            control,
+                            whole: !self.body_table_is_split(section, paragraph, control, table),
+                        });
                     }
                 }
             }
@@ -101,11 +132,12 @@ impl DocumentCore {
 
 /// 표 높이를 모두 적은 저장 사본에 부른다.
 pub(super) fn write_lines_below_cell_tables(document: &mut Document, tables: &[BodyTable]) {
-    for &(section, paragraph, control) in tables {
-        if let Control::Table(table) =
-            &mut document.sections[section].paragraphs[paragraph].controls[control]
+    for table in tables {
+        if let Control::Table(body) = &mut document.sections[table.section].paragraphs
+            [table.paragraph]
+            .controls[table.control]
         {
-            push_lines(table);
+            write_lines(body, table.whole);
         }
     }
 }

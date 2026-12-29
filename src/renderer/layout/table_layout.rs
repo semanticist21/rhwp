@@ -19778,7 +19778,10 @@ content_cell_y + pad_top + match cell.vertical_align {
                     .collect();
                 if nested_tables.len() == 1
                     && !nested_tables[0].common.treat_as_char
-                    && nested_tables[0].row_count >= 2
+                    && (nested_tables[0].row_count >= 2
+                        || crate::renderer::height_measurer::one_row_table_exceeds_page(
+                            nested_tables[0],
+                        ))
                     && !matches!(
                         nested_tables[0].layout_page_break(),
                         crate::model::table::TablePageBreak::None

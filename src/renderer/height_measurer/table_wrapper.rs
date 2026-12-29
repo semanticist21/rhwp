@@ -50,12 +50,23 @@ pub(crate) fn wrapper_owns_paint_or_horizontal_frame(
     })
 }
 
+/// 새 문서(A4 세로)의 본문 높이(HWPUNIT)
+const BLANK_BODY_HEIGHT: i32 = 65_762;
+
+/// 한 쪽을 넘는 한 행짜리 나눔 표인가. 행 사이에는 나눌 자리가 없으므로 그 행의 글줄에서 나눈다.
+/// ponytail: 본문 높이는 [`inline_child_exceeds_page`]와 같이 A4 세로로 본다.
+pub(crate) fn one_row_table_exceeds_page(table: &Table) -> bool {
+    !table.common.treat_as_char
+        && table.row_count == 1
+        && table.layout_page_break() == TablePageBreak::RowBreak
+        && signed_hwpunit(table.common.height) > BLANK_BODY_HEIGHT
+}
+
 /// 글자 취급 자식 하나가 한 쪽을 넘는지. 프레임 경로는 그런 자식을 행에서 자르지 못해 뒷줄이 종이 밖으로 나가므로,
 /// 부모가 선이나 채움을 그려도 펼친다. 쪽마다 틀을 잃어도 뒷줄을 잃지 않는다.
 /// ponytail: 여기서는 쪽 크기를 몰라 새 문서(A4 세로)의 본문 높이와 견준다. 본문이 더 낮은 쪽에서는 짧은 자식도 넘을
 /// 수 있다. 필요하면 본문 높이를 받는다.
 pub(super) fn inline_child_exceeds_page(table: &Table) -> bool {
-    const BLANK_BODY_HEIGHT: i32 = 65_762;
     !table.common.treat_as_char
         && table.layout_page_break() == TablePageBreak::RowBreak
         && inline_child(table)
