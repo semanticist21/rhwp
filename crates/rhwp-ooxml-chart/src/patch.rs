@@ -112,10 +112,7 @@ pub enum PatchError {
         series: usize,
         point: usize,
     },
-    /// 빈 요소 `<c:v/>` — 결측치라 텍스트 구간이 없다.
-    ///
-    /// 읽기는 되고 이 점의 쓰기만 막힌다. 값을 넣으려면 요소 자체를 다시 써야 하는데
-    /// 그건 최소 diff 가 아니라 구조 변경이다 — 꼬리 삭제([`ChartEdit::TruncatePoints`])는 된다.
+    /// 파일에 점 요소가 없고 넣을 자리(캐시)도 찾지 못했다.
     ValueNotPatchable {
         series: usize,
         point: usize,
@@ -193,10 +190,9 @@ impl std::fmt::Display for PatchError {
             Self::DuplicateTarget { series, point } => {
                 write!(f, "계열 {series} 점 {point} 을 두 번 지목했다")
             }
-            Self::ValueNotPatchable { series, point } => write!(
-                f,
-                "계열 {series} 점 {point} 은 빈 값(<c:v/>)이라 제자리 치환 대상이 아니다"
-            ),
+            Self::ValueNotPatchable { series, point } => {
+                write!(f, "계열 {series} 점 {point} 을 넣을 자리(캐시)가 없다")
+            }
             Self::UnsafeText { series, point } => {
                 write!(f, "계열 {series} 점 {point} 의 글에 제어 문자가 있다")
             }
@@ -526,9 +522,22 @@ impl<'a> Planner<'a> {
                     series: edit.series,
                     point: edit.point,
                 })?;
+            let mut element = point_element(&series.prefix, edit.point, &edit.text);
+            // 한컴 2024는 없던 값 칸을 채울 때 점에 표시 형식을 적는다. 캐시의 형식이 일반이 아니면
+            // 화면 표기가 달라지지 않게 적지 않는다.
+            let general = edit.target == EditTarget::Value
+                && series
+                    .values_shape
+                    .as_ref()
+                    .and_then(|shape| self.xml.get(shape.element_span.start..at))
+                    .and_then(|head| std::str::from_utf8(head).ok())
+                    .is_some_and(|head| head.contains("formatCode>General</"));
+            if general {
+                element = element.replacen("\"><", "\" formatCode=\"General\"><", 1);
+            }
             self.push(
                 at..at,
-                point_element(&series.prefix, edit.point, &edit.text).into_bytes(),
+                element.into_bytes(),
                 Addr::Point {
                     series: edit.series,
                     point: edit.point,
@@ -536,14 +545,24 @@ impl<'a> Planner<'a> {
             );
             return Ok(());
         }
-        let span = point.span.clone().ok_or(PatchError::ValueNotPatchable {
-            series: edit.series,
-            point: edit.point,
-        })?;
-        // 바뀌지 않은 글은 원본 표기(`&#38;` 등)를 그대로 둔다.
-        let bytes = match self.xml.get(span.clone()) {
-            Some(raw) if edit.text == point.text => raw.to_vec(),
-            _ => escaped(&edit.text).as_bytes().to_vec(),
+        let (span, bytes) = if let Some(blank) = point.blank_span.clone() {
+            if edit.text.is_empty() {
+                return Ok(());
+            }
+            // 빈 요소 `<c:v/>` 만 바꿔 점의 속성은 한컴처럼 그대로 둔다.
+            let (p, text) = (&series.prefix, escaped(&edit.text));
+            (blank, format!("<{p}v>{text}</{p}v>").into_bytes())
+        } else {
+            let span = point.span.clone().ok_or(PatchError::ValueNotPatchable {
+                series: edit.series,
+                point: edit.point,
+            })?;
+            // 바뀌지 않은 글은 원본 표기(`&#38;` 등)를 그대로 둔다.
+            let bytes = match self.xml.get(span.clone()) {
+                Some(raw) if edit.text == point.text => raw.to_vec(),
+                _ => escaped(&edit.text).as_bytes().to_vec(),
+            };
+            (span, bytes)
         };
         self.push(
             span,
@@ -845,62 +864,6 @@ impl<'a> Planner<'a> {
         for edit in &fedits {
             inner.add(edit).map_err(|e| e.with_series(new_index))?;
         }
-        // 빈 점 `<c:v/>` 는 텍스트 구간이 없어 치환이 막히지만, 신설 계열에서는 요소째 새로 쓴다.
-        // (fill_block 이 그런 점을 건너뛰고 여기서 요소 치환으로 채운다.)
-        for (i, text) in values.iter().enumerate() {
-            if let Some(p) = fseries.values.get(i) {
-                if p.span.is_none() && p.element_span.is_some() {
-                    let Some(element) = p.element_span.clone() else {
-                        return Err(PatchError::BlockNotResizable {
-                            series: new_index,
-                            target: EditTarget::Value,
-                        });
-                    };
-                    if !is_safe_text(text) {
-                        return Err(PatchError::UnsafeText {
-                            series: new_index,
-                            point: i,
-                        });
-                    }
-                    inner.push(
-                        element,
-                        point_element(&fseries.prefix, i, text).into_bytes(),
-                        Addr::Point {
-                            series: new_index,
-                            point: i,
-                        },
-                    );
-                }
-            }
-        }
-        if let Some(labels) = labels {
-            for (i, text) in labels.iter().enumerate() {
-                if let Some(p) = fseries.labels.get(i) {
-                    if p.span.is_none() && p.element_span.is_some() {
-                        let Some(element) = p.element_span.clone() else {
-                            return Err(PatchError::BlockNotResizable {
-                                series: new_index,
-                                target: EditTarget::Label,
-                            });
-                        };
-                        if !is_safe_text(text) {
-                            return Err(PatchError::UnsafeText {
-                                series: new_index,
-                                point: i,
-                            });
-                        }
-                        inner.push(
-                            element,
-                            point_element(&fseries.prefix, i, text).into_bytes(),
-                            Addr::Point {
-                                series: new_index,
-                                point: i,
-                            },
-                        );
-                    }
-                }
-            }
-        }
         // 채번 — 조각 기준 구간은 fseries 의 것을 쓴다(템플릿 구간을 조각 오프셋으로 옮긴 것과 같다).
         let (Some(fidx), Some(forder)) = (&fseries.idx_span, &fseries.order_span) else {
             return Err(PatchError::SeriesNotClonable { series: new_index });
@@ -1038,8 +1001,7 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// 블록 하나를 `texts` 로 채우는 편집 — 겹치는 점은 치환(빈 점은 건너뛴다 — 호출자가 요소째
-/// 쓴다), 모자라면 꼬리 추가, 남으면 꼬리 삭제.
+/// 블록 하나를 `texts` 로 채우는 편집 — 겹치는 점은 치환, 모자라면 꼬리 추가, 남으면 꼬리 삭제.
 fn fill_block(
     edits: &mut Vec<ChartEdit>,
     series: &ChartSeries,
@@ -1052,14 +1014,12 @@ fn fill_block(
     };
     let overlap = points.len().min(texts.len());
     for (i, text) in texts.iter().enumerate().take(overlap) {
-        if points[i].span.is_some() || points[i].is_missing() {
-            edits.push(ChartEdit::Value(ValueEdit {
-                series: 0,
-                point: i,
-                target,
-                text: text.clone(),
-            }));
-        }
+        edits.push(ChartEdit::Value(ValueEdit {
+            series: 0,
+            point: i,
+            target,
+            text: text.clone(),
+        }));
     }
     if texts.len() > points.len() {
         edits.push(ChartEdit::AppendPoints {
@@ -1413,26 +1373,22 @@ mod tests {
         );
     }
 
-    /// 결측치는 읽히지만 그 점의 편집만 거부된다 — 문서 전체가 막히지 않는다.
+    /// 결측치 `<c:v/>` 는 요소째 채우고 점의 속성은 둔다. 이웃만 고치면 빈 채로 남는다.
     #[test]
-    fn blank_value_cannot_be_patched_but_its_neighbours_can() {
+    fn blank_value_is_filled_and_its_neighbours_leave_it_alone() {
         let xml = concat!(
             r#"<c:chartSpace><c:chart><c:plotArea><c:barChart><c:ser>"#,
             r#"<c:val><c:numLit><c:ptCount val="2"/>"#,
-            r#"<c:pt idx="0"><c:v/></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt>"#,
+            r#"<c:pt idx="0" formatCode="General"><c:v/></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt>"#,
             r#"</c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
         );
         let data = scan_chart_values(xml.as_bytes()).expect("스캔");
-        assert_eq!(
-            apply_value_edits(xml.as_bytes(), &data, &[edit(0, 0, "5")]),
-            Err(PatchError::ValueNotPatchable {
-                series: 0,
-                point: 0
-            })
-        );
-        let out =
-            apply_value_edits(xml.as_bytes(), &data, &[edit(0, 1, "5")]).expect("이웃은 된다");
-        assert!(String::from_utf8_lossy(&out).contains("<c:v>5</c:v>"));
+        let patched = |point: usize| {
+            let out = apply_value_edits(xml.as_bytes(), &data, &[edit(0, point, "5")]);
+            String::from_utf8(out.expect("패치")).expect("UTF-8")
+        };
+        assert_eq!(patched(0), xml.replace("<c:v/>", "<c:v>5</c:v>"));
+        assert_eq!(patched(1), xml.replace("<c:v>2</c:v>", "<c:v>5</c:v>"));
     }
 
     /// [#5652] 카테고리 라벨도 캐시 텍스트 치환 대상이다 — B1 의 `LabelNotEditable` 거부는

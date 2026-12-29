@@ -88,7 +88,7 @@ fn pt_element_spans_are_disjoint_and_ordered() {
     }
 }
 
-/// 빈 값 `<c:v/>` 는 텍스트 구간이 없어도 요소 구간은 있다 — 지울 수는 있고 고칠 수만 없다.
+/// 빈 값 `<c:v/>` 는 텍스트 구간이 없어도 요소 구간은 있다.
 #[test]
 fn empty_point_element_still_has_an_element_span() {
     let xml = concat!(
@@ -610,22 +610,17 @@ fn truncate_points_removes_the_tail_and_recounts() {
     assert_eq!(data.series[1].values.len(), 2, "다른 계열이 줄었다");
 }
 
-/// 빈 점 `<c:v/>` 는 치환할 수 없지만 꼬리 삭제는 된다.
+/// 빈 점 `<c:v/>` 는 요소째 채우고, 꼬리 삭제도 된다.
 #[test]
-fn blank_point_can_be_truncated_but_not_replaced() {
+fn blank_point_can_be_filled_and_truncated() {
     let xml = concat!(
         r#"<c:chartSpace><c:chart><c:plotArea><c:barChart><c:ser>"#,
         r#"<c:val><c:numLit><c:ptCount val="2"/>"#,
         r#"<c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v/></c:pt>"#,
         r#"</c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
     );
-    assert_eq!(
-        apply(xml, &[value(0, 1, "5")]),
-        Err(PatchError::ValueNotPatchable {
-            series: 0,
-            point: 1
-        })
-    );
+    let filled = apply(xml, &[value(0, 1, "5")]).expect("빈 점을 채운다");
+    assert_eq!(filled, xml.replace("<c:v/>", "<c:v>5</c:v>"));
     let out = apply(
         xml,
         &[ChartEdit::TruncatePoints {
