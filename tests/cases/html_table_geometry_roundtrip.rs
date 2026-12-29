@@ -501,10 +501,11 @@ fn exact_html_preserves_table_and_cell_padding_flags_spacing_alignment_and_all_b
 
 #[test]
 fn css_padding_and_spacing_keep_zero_clamp_large_values_and_ignore_invalid_values() {
-    let html = r#"<table style="padding:0pt;border-spacing:4pt"><tr><td style="padding:0pt">칸</td></tr></table>"#;
+    let html = r#"<table cellspacing="4" style="padding:0pt;border-spacing:9pt"><tr><td style="padding:0pt">칸</td></tr></table>"#;
     let target = import(html);
     let (_, _, parsed_table) = table(&target);
-    assert_eq!(parsed_table.cell_spacing, 400);
+    // 한컴 2024 실측: cellspacing="6" → 450, CSS border-spacing은 버린다.
+    assert_eq!(parsed_table.cell_spacing, 300);
     assert_eq!(
         (
             parsed_table.padding.left,

@@ -279,7 +279,14 @@ pub(super) fn set_formula_command(
 /// 셀이 시작하지 않는 행을 지운 표의 계산식이 지우기 전과 같은 셀을 가리키게 한다. `above`는 경계 번호마다 그 위에
 /// 남은 행의 수, `rows`는 셀마다 지우기 전의 행이다. 결과 글은 그대로 둔다.
 pub(crate) fn follow_removed_rows(table: &mut Table, rows: &[u16], above: &[u16]) {
+    let col_count = usize::from(table.col_count);
     for (cell, &row) in table.cells.iter_mut().zip(rows) {
+        let ctx = TableContext {
+            row_count: above.len() - 1,
+            col_count,
+            current_row: usize::from(row),
+            current_col: usize::from(cell.col),
+        };
         for control in cell.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
             let Control::Field(field) = control else {
                 continue;
@@ -290,7 +297,7 @@ pub(crate) fn follow_removed_rows(table: &mut Table, rows: &[u16], above: &[u16]
             let Some((formula, format, last)) = split_formula_command(&field.command) else {
                 continue;
             };
-            if let Some(moved) = formula_after_row_removal(formula, usize::from(row), above) {
+            if let Some(moved) = formula_after_row_removal(formula, &ctx, above) {
                 let (format, last) = (format.to_string(), last.to_string());
                 set_formula_command(field, &moved, &format, &last);
             }

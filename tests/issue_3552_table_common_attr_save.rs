@@ -20,7 +20,7 @@
 //!   ② HWPX 저장에서도 보존된다 (HWPX 는 IR 파생이라 raw 와 무관하게 통과해야 한다)
 //!   ③ 저장 왕복이 **다른** CommonObjAttr 필드(여백/오프셋/크기/설명 등 23축)를
 //!      손실시키지 않는다 — 무효화 리팩터링 시의 사전 가드
-//!   ④ CommonObjAttr 와 무관한 표 편집(cellSpacing 등)은 raw 를 건드리지 않는다
+//!   ④ CommonObjAttr 와 무관한 표 편집(repeatHeader 등)은 raw 를 건드리지 않는다
 //!      (과잉 무효화 방지)
 //!   ⑤ 무편집 문서의 저장 왕복은 바이트 안정적이다 (raw 재사용 경로 무회귀)
 //!
@@ -186,18 +186,19 @@ fn other_common_obj_attr_fields_survive_save_roundtrip() {
 
 #[test]
 fn table_record_only_change_keeps_raw_ctrl_data() {
-    // CommonObjAttr 와 무관한 편집(cellSpacing 은 HWPTAG_TABLE 레코드 축)은 raw 를
+    // CommonObjAttr 와 무관한 편집(repeatHeader 는 HWPTAG_TABLE 레코드 축)은 raw 를
     // 건드릴 이유가 없다. 무조건 무효화/재작성하면 무변경 문서의 바이트 동등성이 깨진다.
     let bytes = sample_bytes();
     let mut doc = HwpDocument::from_bytes(&bytes).unwrap_or_else(|e| panic!("파싱: {e:?}"));
     let raw_before = table_at(doc.document()).raw_ctrl_data.clone();
+    let repeat_header = table_at(doc.document()).repeat_header;
     assert!(!raw_before.is_empty(), "전제: raw_ctrl_data 보유 표");
 
     doc.set_table_properties(
         SEC as u32,
         PARA as u32,
         CTRL as u32,
-        r#"{"cellSpacing":42}"#,
+        &format!(r#"{{"repeatHeader":{}}}"#, !repeat_header),
     )
     .unwrap_or_else(|e| panic!("set_table_properties: {e:?}"));
 

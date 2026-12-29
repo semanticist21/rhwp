@@ -524,16 +524,14 @@ fn documents_that_already_have_empty_rows_are_saved_without_them() {
     assert!(diff.is_empty(), "{diff:?}");
 }
 
-/// 앞 버전이 저장한 HWP는 고치지 않고 다시 저장해도 셀이 없는 행이 남지 않는다.
+/// 앞 버전이 저장한 HWP를 열면 셀이 없는 행을 지우고, 고치지 않고 다시 저장해도 남지 않는다.
 #[test]
 fn an_unedited_hwp_with_an_empty_row_is_not_copied_as_is() {
     let core = open("row-without-cells.hwp");
     let (size, cells, zones) = grid(&core);
-    assert_eq!((size, cells.len(), zones), ((3, 2), 3, vec![(1, 0, 1, 1)]));
-    let saved = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
-    let (size, cells, zones) = grid(&saved);
-    assert_eq!((size, cells.len(), zones), ((2, 2), 3, vec![(1, 0, 1, 0)]));
-    assert_saves(&saved, "앞 버전 HWP");
+    // 범위는 합친 셀의 위 줄에서 끝났다. 그 줄 경계가 없어지므로 한글 2024가 이 파일을 열 때처럼 범위도 없앤다.
+    assert_eq!((size, cells.len(), zones), ((2, 2), 3, vec![]));
+    assert_saves(&core, "앞 버전 HWP");
 }
 
 /// 행·열을 바꾸면 셀이 없던 열이 행이 된다. 그 행도 남기지 않는다.
@@ -890,6 +888,93 @@ fn files_with_the_old_row_record_keep_imported_borders_editable() {
     core.recalculate_table_formulas(0, para, control, None, true)
         .unwrap();
     assert_eq!(formulas(&core), want, "다시 계산");
+}
+
+fn old_file(name: &str) -> (DocumentCore, usize, usize) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/table_row_records")
+        .join(name);
+    let core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let at = (core.document().sections[0].paragraphs.iter().enumerate())
+        .find_map(|(para, p)| {
+            let table = |c: &Control| matches!(c, Control::Table(_));
+            p.controls.iter().position(table).map(|c| (para, c))
+        })
+        .unwrap();
+    (core, at.0, at.1)
+}
+
+/// 이전 판의 HWP에는 앞 두 줄을 합친 셀 하나 때문에 셀이 없는 줄이 있다. 그 줄과 상관없는 편집을 해도 계산식은
+/// 같은 셀을 읽고, 빈 셀을 세지 않는 함수의 값과 오류도 그대로다.
+#[test]
+fn formulas_of_an_old_hwp_survive_unrelated_edits() {
+    let formulas = |core: &DocumentCore| {
+        let mut found = Vec::new();
+        tables(&core.document().sections[0].paragraphs, &mut found);
+        (found[0].cells.iter())
+            .flat_map(|cell| &cell.paragraphs)
+            .flat_map(|p| p.controls.iter().map(move |control| (control, &p.text)))
+            .filter_map(|(control, text)| match control {
+                Control::Field(field) => {
+                    let formula = field.command.split_once("??").unwrap().0;
+                    Some((formula.to_string(), text.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let want = [
+        ("=MIN(A4)+COUNT(B4)", "11"),
+        ("=MAX()", "잘못된 계산식"),
+        ("=A4+B4", "30"),
+        ("=PRODUCT(B4)", "20"),
+    ]
+    .map(|(formula, text)| (formula.to_string(), text.to_string()));
+    type Edit = fn(&mut DocumentCore, usize, usize);
+    let edits: [(&str, Edit); 5] = [
+        ("그대로", |_, _, _| {}),
+        ("칸 지우기", |core, para, control| {
+            core.delete_table_column_native(0, para, control, 2)
+                .unwrap();
+        }),
+        ("아래 줄 합치기", |core, para, control| {
+            merge(core, para, &vec![(control, 0, 0)], (1, 0, 1, 2));
+        }),
+        ("HWP로 저장", |core, _, _| {
+            *core = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+        }),
+        ("HWPX로 저장", |core, _, _| {
+            *core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+        }),
+    ];
+    for (name, edit) in edits {
+        let (mut core, para, control) = old_file("old-empty-row-formulas.hwp");
+        assert_eq!(grid(&core).0, (6, 3), "{name}");
+        edit(&mut core, para, control);
+        assert_eq!(grid(&core).0 .0, 6, "{name}");
+        core.recalculate_table_formulas(0, para, control, None, true)
+            .unwrap();
+        assert_eq!(formulas(&core), want, "{name}");
+    }
+}
+
+/// 이전 판에서는 범위의 끝 셀을 범위 밖까지 합치면 색이 합친 셀의 가운데에서 끝났다. 열고 저장하거나 다른 줄을 고쳐도
+/// 색칠한 자리는 그대로다. 한글 2024는 이런 범위를 열 때 버리므로 한글에서 보이는 모양도 저장 전후가 같다.
+#[test]
+fn a_zone_cut_by_an_old_merge_keeps_its_place() {
+    for name in ["old-cut-zone.hwp", "old-cut-zone.hwpx"] {
+        let (mut core, para, control) = old_file(name);
+        assert_eq!(grid(&core).0, (4, 3), "{name}");
+        assert_eq!(grid(&core).2, [(0, 0, 1, 2)], "{name}");
+        assert_saves(&core, name);
+        core.delete_table_row_native(0, para, control, 3).unwrap();
+        assert_eq!(grid(&core).2, [(0, 0, 1, 2)], "{name}: 아랫줄 지우기");
+        assert_saves(&core, name);
+        core.insert_table_row_native(0, para, control, 0, false)
+            .unwrap();
+        assert_eq!(grid(&core).2, [(1, 0, 2, 2)], "{name}: 윗줄 넣기");
+        assert_saves(&core, name);
+    }
 }
 
 /// 아무렇게나 겹친 범위와 합치기에서도 셀이 없는 행이 없고, 합친 칸을 품지 못한 범위만 사라지며,

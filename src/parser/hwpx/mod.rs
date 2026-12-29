@@ -1204,13 +1204,12 @@ fn parse_hwpx_package(
     // dir 영역 basename 매칭 영역 image 영역 자동 load. HWP5 parser 와 동일 처리.
     super::populate_link_image_paths(&mut doc);
 
-    let old_rows = reader
-        .read_file_bytes_limited(
-            crate::model::table_row_grid::OLD_HWPX_ENTRY,
-            crate::model::table_row_grid::OLD_MAX_BYTES,
-        )
-        .map(|bytes| crate::model::table_row_grid::restore_old_rows(&mut doc, &bytes))
-        .unwrap_or_default();
+    if let Ok(bytes) = reader.read_file_bytes_limited(
+        crate::model::table_row_grid::OLD_HWPX_ENTRY,
+        crate::model::table_row_grid::OLD_MAX_BYTES,
+    ) {
+        crate::model::table_row_grid::restore_old_rows(&mut doc, &bytes);
+    }
     if let Ok(bytes) = reader.read_file_bytes_limited(
         crate::model::border_paint::HWPX_ENTRY,
         crate::model::border_paint::MAX_BYTES,
@@ -1234,7 +1233,6 @@ fn parse_hwpx_package(
     {
         crate::model::hyperlink_format::decode(&mut doc, &bytes);
     }
-    crate::model::table_row_grid::drop_restored_rows(&mut doc, &old_rows);
     // 메모 댓글 관계.
     if let Ok(bytes) = reader.read_file_bytes_limited(
         crate::model::memo_extended::HWPX_ENTRY,

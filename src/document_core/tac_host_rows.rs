@@ -740,18 +740,6 @@ impl DocumentCore {
         // 저장 줄이 없는 문단(표 크기를 바꾼 뒤 등)은 줄을 맞출 것 없이 표 높이만 다시 정한다. 옛
         // 높이로 저장하면 다시 열 때 표를 그 높이로 눌러 앞 쪽에 끼워 넣는다.
         let content = px_to_rounded_hu(measured_px, self.dpi) - caption_hu;
-        // 마지막 빈 칸을 채워 표를 새로 재면 행 사이와 양 끝의 간격까지 표 높이에 잡힌다.
-        // 행이 커지지 않았으면 간격을 셀 높이 합에 더해 저장하지 않는다.
-        if table.cell_spacing > 0 {
-            let rows = i64::from(table.edited_row_height_sum(&[]));
-            let gaps = i64::from(table.outer_cell_spacing_hu())
-                + table.inner_cell_spacing_hu(usize::from(table.row_count));
-            if (i64::from(table.common.height) - rows).abs() <= ROUNDING_HU
-                && (content - rows - gaps).abs() <= ROUNDING_HU
-            {
-                return false;
-            }
-        }
         // 한 번에 묶은 편집에서 문단을 나누면 줄을 먼저 다시 짜, 줄이 이미 새 행 높이를 담는다.
         let margins = i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom);
         let line_fits = (i64::from(table.common.height) - content).abs() > ROUNDING_HU

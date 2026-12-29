@@ -1923,6 +1923,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     if fitted.row_heights.is_empty()
         || table.common.height == 0
         || table.stored_size_includes_hidden_guide()
+        || table.spaced_first_page_height()
     {
         return Ok((fitted, false));
     }
@@ -6820,7 +6821,14 @@ let body_height=match nested_body_heights
             })
             .map(|r| (row_heights[r] - declared_row_height_px(table, r, self.dpi)).max(0.0))
             .sum();
+        // 저장한 표 높이가 칸 높이와 간격의 합을 담고 있었으면, 고친 칸이 자란 만큼 다른 행을 줄이지 않는다.
+        // 한컴 2024는 고친 행만 키우고 표 높이를 그만큼 늘린다.
+        // 행이 표 높이보다 낮으면 줄일 일이 없으므로 표 높이까지 늘리는 규칙을 그대로 쓴다.
+        let grown_by_edit = raw_table_height > common_h
+            && self.render_normalization.table_text_reflowed(table)
+            && table.edited_row_height_sum(&[]) <= table.common.height.saturating_add(10);
         let table_height = if stored_rows.is_some()
+            || grown_by_edit
             || stale_recomposed_rows.iter().any(|changed| *changed)
         {
             // The source table's declared height predates a verified new line.
@@ -6964,6 +6972,7 @@ let body_height=match nested_body_heights
             // 마지막 행을 쪽 경계에서 나눈 원본의 개체 높이는 첫 조각의 높이다. 행 선언과의
             // 차이는 모순이 아니라 다음 쪽으로 넘어간 줄이다.
             && !crate::renderer::stored_float_anchor::stored_last_row_split_inside_cell(table)
+            && !table.spaced_first_page_height()
             && {
                 // [#5757] 비-TAC 표의 **선언끼리 모순** 축소: Σ셀선언(cellSz)이 표
                 // 선언높이(hp:sz)를 넘는 문서에서 한글은 표 선언을 지킨다

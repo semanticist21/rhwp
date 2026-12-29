@@ -13,11 +13,7 @@ use super::{
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
 impl Table {
     /// 행마다 그 행에서 시작하는 셀이 있는지.
@@ -51,7 +47,21 @@ impl Table {
         for kept in kept {
             above.push(above[above.len() - 1] + u16::from(kept));
         }
-        let areas = self.zone_areas();
+        let last = above.len() - 1;
+        let line = |line: u16| above[usize::from(line).min(last)];
+        // 합친 셀의 가운데에서 끝나던 영역이 행을 지우면 그 셀 끝에서 끝나게 되면 자리를 적을 수 없다.
+        let areas: Vec<_> = (self.zones.iter())
+            .map(|zone| {
+                let [top, left, bottom, right] = self.zone_area(zone);
+                let gone = (self.cell_covering(zone.end_row, zone.end_col)).is_some_and(|cell| {
+                    let end = cell.row + cell.row_span;
+                    end > bottom && line(end) == line(bottom)
+                });
+                // 지운 행에서 시작한 영역은 그 행을 덮던 셀의 행부터다.
+                let top = line(top.saturating_add(1)).saturating_sub(1);
+                [top, left, if gone { 0 } else { line(bottom) }, right]
+            })
+            .collect();
         for cell in &mut self.cells {
             let end = above[usize::from(cell.row + cell.row_span)];
             cell.row = above[usize::from(cell.row)];
@@ -60,16 +70,7 @@ impl Table {
         self.row_count = above[above.len() - 1];
         self.rebuild_row_sizes();
         self.rebuild_grid();
-        // 지운 행에서 시작한 영역은 그 행을 덮던 셀의 행부터다.
-        let last = above.len() - 1;
-        self.place_zones(areas.into_iter().map(|[top, left, bottom, right]| {
-            [
-                above[(usize::from(top) + 1).min(last)].saturating_sub(1),
-                left,
-                above[usize::from(bottom).min(last)],
-                right,
-            ]
-        }));
+        self.place_zones(areas);
         Some(above)
     }
 
@@ -125,7 +126,7 @@ fn any_table(section: &Section, mut found: impl FnMut(&Table) -> bool) -> bool {
 
 fn unsettled(section: &Section) -> bool {
     any_table(section, |table| {
-        (table.has_row_without_cells() && table.cells_fill_grid()) || !table.zones_end_at_cells()
+        (table.has_row_without_cells() && table.cells_fill_grid()) || !table.zones_settled()
     })
 }
 
@@ -180,13 +181,10 @@ pub(crate) fn drop_rows_in(paragraphs: &mut [Paragraph]) {
     }
 }
 
-/// 셀이 없는 행을 지우고 영역의 끝을 실제 셀로 맞춘, 저장할 문서. 고칠 표가 없으면 그대로 빌린다.
-// ponytail: 고칠 표가 있는 드문 문서만 통째로 복제하고 저장 예산(storage)에 세지 않는다.
-pub(crate) fn for_save(doc: &Document) -> Cow<'_, Document> {
-    if !doc.sections.iter().any(unsettled) {
-        return Cow::Borrowed(doc);
-    }
-    let mut doc = doc.clone();
+/// 셀이 없는 행을 지우고 표 밖으로 나간 영역을 자른다. 고친 구역은 원본 바이트를 버린다.
+/// 이전 판이 남긴 행을 문서를 열 때 지우면 그 뒤의 편집은 제가 만든 빈 행만 지우므로, 편집마다 옛 행의 계산식
+/// 주소를 따로 옮기지 않아도 된다.
+pub(crate) fn settle_document(doc: &mut Document) {
     let mut moved = Vec::new();
     for section in doc.sections.iter_mut().filter(|section| unsettled(section)) {
         section.raw_stream = None;
@@ -201,6 +199,16 @@ pub(crate) fn for_save(doc: &Document) -> Cow<'_, Document> {
             each_control(section, |control| rebind_outside(control, &moved));
         }
     }
+}
+
+/// 셀이 없는 행을 지우고 표 밖으로 나간 영역을 자른, 저장할 문서. 고칠 표가 없으면 그대로 빌린다.
+// ponytail: 고칠 표가 있는 드문 문서만 통째로 복제하고 저장 예산(storage)에 세지 않는다.
+pub(crate) fn for_save(doc: &Document) -> Cow<'_, Document> {
+    if !doc.sections.iter().any(unsettled) {
+        return Cow::Borrowed(doc);
+    }
+    let mut doc = doc.clone();
+    settle_document(&mut doc);
     Cow::Owned(doc)
 }
 
@@ -253,15 +261,14 @@ fn old_fingerprint(table: &Table) -> [u8; 32] {
     hash.finalize().into()
 }
 
-/// 기록이 맞는 표를 이전 판이 편집하던 행 번호로 되돌린다. 돌려준 번호의 표는 따로 저장한 값을 다 읽은 뒤
-/// `drop_restored_rows`로 정리한다. 다른 앱이 고쳐 기록이 맞지 않는 표는 그대로 둔다.
-pub(crate) fn restore_old_rows(doc: &mut Document, bytes: &[u8]) -> BTreeSet<u32> {
-    let mut restored = BTreeSet::new();
+/// 기록이 맞는 표를 이전 판이 편집하던 행 번호로 되돌린다. 따로 저장한 값을 그 번호로 다 읽은 뒤
+/// `settle_document`가 다시 지운다. 다른 앱이 고쳐 기록이 맞지 않는 표는 그대로 둔다.
+pub(crate) fn restore_old_rows(doc: &mut Document, bytes: &[u8]) {
     let Ok(old) = serde_json::from_slice::<OldRecords>(bytes) else {
-        return restored;
+        return;
     };
     if old.version != 1 {
-        return restored;
+        return;
     }
     let mut counts = BTreeMap::<u32, usize>::new();
     each_table(doc, |table| {
@@ -299,24 +306,7 @@ pub(crate) fn restore_old_rows(doc: &mut Document, bytes: &[u8]) -> BTreeSet<u32
         table.row_count = rows;
         table.rebuild_row_sizes();
         table.rebuild_grid();
-        restored.insert(id);
     });
-    restored
-}
-
-pub(crate) fn drop_restored_rows(doc: &mut Document, restored: &BTreeSet<u32>) {
-    if restored.is_empty() {
-        return;
-    }
-    let mut moved = Vec::new();
-    each_table(doc, |table| {
-        if restored.contains(&table.common.instance_id) {
-            drop_rows(table, &mut moved);
-        }
-    });
-    for section in &mut doc.sections {
-        each_control(section, |control| rebind_outside(control, &moved));
-    }
 }
 
 fn each_table(doc: &mut Document, mut visit: impl FnMut(&mut Table)) {
