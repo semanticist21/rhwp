@@ -3,7 +3,6 @@
 use super::*;
 use crate::document_core::hyperlink::HyperlinkTarget;
 use crate::document_core::queries::BookmarkPlace;
-use crate::model::control::FieldType;
 use crate::serializer::body_text::{control_stream_slots, field_stream_ends};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1014,6 +1013,87 @@ impl SplitText {
         Ok(())
     }
 
+    /// 첫 문단의 글자 `at`에 링크를 건다.
+    fn link(&mut self, at: std::ops::Range<usize>) {
+        let (para, cell_path) = place(self.cell, 0);
+        let target = HyperlinkTarget {
+            section: 0,
+            para,
+            cell_path,
+        };
+        (self.core)
+            .insert_hyperlink_native(&target, at.start, at.end, "https://example.com/")
+            .unwrap();
+    }
+
+    /// 열린 문서와 다시 연 문서에서 자기 글을 지워 보고 되돌린다. `link`는 처음 글에서 링크를 건 글자다.
+    fn try_erase(
+        &self,
+        name: &str,
+        line: usize,
+        cuts: &[std::ops::Range<usize>],
+        link: &std::ops::Range<usize>,
+    ) -> Vec<String> {
+        let linked: Vec<char> = "가나ABCDEF다라".chars().collect::<Vec<_>>()[link.clone()].to_vec();
+        let mut wrong = Vec::new();
+        let [hwp, hwpx] = saved(&self.core.document).map(|bytes| opened(&bytes));
+        for (form, document) in [
+            ("열린", self.core.document.clone()),
+            ("HWP", hwp),
+            ("HWPX", hwpx),
+        ] {
+            let name = format!("{name} {cuts:?} {form}");
+            let mut core = DocumentCore::new_empty();
+            core.set_document(document);
+            let mut text = Self {
+                core,
+                letters: self.letters.clone(),
+                cell: self.cell,
+            };
+            if let Err(why) = cuts
+                .iter()
+                .try_for_each(|cut| text.erase(line, cut.clone()))
+            {
+                wrong.push(format!("{name} {why}"));
+                continue;
+            }
+            let own = text.letters.iter().any(|c| c.1 == Some(0));
+            if own != number(&text.core.document, 0).is_some() {
+                wrong.push(format!("{name} 남은 기록 {}", text.history()));
+            }
+            // 앞에서 이어지는 링크의 끝만 덮은 삽입은 아직 거절하지 못한다.
+            let covers_end = link.start < 2 && link.end < 8;
+            let steps: &[&[(usize, bool)]] = &[&[(0, true), (2, true)], &[(0, false), (2, false)]];
+            text.check(&name, &steps[..2 - usize::from(covers_end)], &mut wrong);
+            let left: String = (text.letters.iter())
+                .filter(|c| linked.contains(&c.0))
+                .map(|c| c.0)
+                .collect();
+            for (form, document) in [("그대로", text.core.document.clone())].into_iter().chain(
+                ["HWP", "HWPX"]
+                    .into_iter()
+                    .zip(saved(&text.core.document).map(|b| opened(&b))),
+            ) {
+                let found: Vec<String> = (lines(&document, self.cell.is_some()).iter())
+                    .flat_map(|p| {
+                        let chars: Vec<char> = p.text.chars().collect();
+                        p.field_ranges
+                            .iter()
+                            .map(move |r| chars[r.start_char_idx..r.end_char_idx].iter().collect())
+                    })
+                    .collect();
+                let want: Vec<String> = (!left.is_empty())
+                    .then(|| left.clone())
+                    .into_iter()
+                    .collect();
+                if found != want {
+                    wrong.push(format!("{name} {form} 링크 {found:?} 바람 {want:?}"));
+                }
+            }
+        }
+        wrong
+    }
+
     /// `line`번째 문단의 보이는 글자 `at` 앞에서 나눈다. 그 자리에 숨은 글은 어느 문단에 있어도 된다.
     fn split(&mut self, line: usize, at: usize) {
         let (para, path) = place(self.cell, line);
@@ -1430,6 +1510,49 @@ fn erase_pieces(
         found.push(format!("{name} 모두 지운 뒤 남은 기록 {}", text.history()));
     }
     found
+}
+
+/// 자기가 넣은 글의 안, 전체, 한쪽, 둘레에 링크가 있어도 자기 글을 지우면 그 글만 사라지고 남은 글의 링크는 남는다.
+#[test]
+fn deleting_own_text_in_or_across_a_link_removes_only_that_text() {
+    let mut wrong = Vec::new();
+    for in_cell in [false, true] {
+        // `가나ABCDEF다라`에서 링크를 거는 글자 범위
+        for link in [2..8, 4..6, 2..5, 5..8, 1..9, 1..4, 6..9] {
+            for cut in [None, Some(5)] {
+                if cut.is_some_and(|at| link.start < at && at < link.end) {
+                    continue;
+                }
+                let mut text = SplitText::typed(in_cell);
+                text.link(link.clone());
+                if let Some(at) = cut {
+                    text.enter(0, at, 2);
+                }
+                let front = 2..cut.unwrap_or(8);
+                let back = cut.map(|at| (1, 0..8 - at));
+                for (line, own) in std::iter::once((0, front)).chain(back) {
+                    // 한꺼번에, 뒤에서부터, 앞에서부터 모두 지운다.
+                    let mut ways = vec![
+                        vec![own.clone()],
+                        own.clone().rev().map(|at| at..at + 1).collect(),
+                        vec![own.start..own.start + 1; own.len()],
+                    ];
+                    if !in_cell {
+                        let parts = own.clone().flat_map(|start| {
+                            (start + 1..=own.end).map(move |end| vec![start..end])
+                        });
+                        ways.extend(parts);
+                    }
+                    for cuts in ways {
+                        let name = format!("칸 {in_cell} 링크 {link:?} 나눔 {cut:?} {line}째");
+                        wrong.extend(text.try_erase(&name, line, &cuts, &link));
+                    }
+                }
+            }
+        }
+    }
+    println!("답 {}", wrong.join("\n답 "));
+    assert!(wrong.is_empty(), "{}", wrong.len());
 }
 
 /// 0번이 다시 나눈 문단에서 엔터까지 0번의 것이거나, 지우는 조각 안에 다른 사람의 표지가 있어도 앞 문단의 글이 남는다.

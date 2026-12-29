@@ -3,7 +3,6 @@
 //! 편집 IR은 숨은 원문을 보이는 글 사이의 조각으로 둔다. 겹친 변경의 표지는 조각 안팎을 넘나들며 짝을
 //! 이루므로, 그 변경이 닿는 조각만 문단에 펴고 표지와 글을 처리한 뒤 남은 삭제 표지대로 다시 접는다.
 use super::*;
-use crate::model::control::FieldType;
 
 /// 검토자의 결정 하나. `hidden`은 기록 번호 순서로, 글을 숨기는 기록의 종류다.
 pub(super) struct Decision {

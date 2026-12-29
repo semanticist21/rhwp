@@ -9,7 +9,7 @@ use super::control_codes::child_lists;
 use crate::document_core::queries::document_info::iso_to_filetime;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
-use crate::model::control::Control;
+use crate::model::control::{Control, FieldType};
 use crate::model::document::{DocInfo, Document, RawRecord};
 use crate::model::paragraph::Paragraph;
 use crate::model::track_change::{self as tc, TrackedAt, TrackedItem};
@@ -409,6 +409,83 @@ fn own_insertion(
     })
 }
 
+/// 글자 `[start, end)`가 링크에 닿은 자기 삽입의 글이면 그 시작 표지의 순서와 기록 번호, 조각의 글을 모두 덮는지.
+/// 링크 말고 다른 개체가 든 범위는 아니다.
+fn own_link_text(
+    p: &Paragraph,
+    start: usize,
+    end: usize,
+    sides: [Option<bool>; 2],
+    info: &DocInfo,
+    author: &str,
+) -> Option<(usize, u32, bool)> {
+    let is_link = |index: usize| matches!(p.controls.get(index), Some(Control::Field(f)) if f.field_type == FieldType::Hyperlink);
+    if start == end
+        || !(p.field_ranges.iter())
+            .any(|r| is_link(r.control_idx) && start <= r.end_char_idx && r.start_char_idx <= end)
+    {
+        return None;
+    }
+    let (from, to) = stream_span(p, start, end, sides)?;
+    let slots = crate::serializer::body_text::control_stream_slots(p);
+    if slots
+        .iter()
+        .enumerate()
+        .any(|(index, slot)| slot.is_some_and(|(at, _)| from <= at && at < to) && !is_link(index))
+    {
+        return None;
+    }
+    let items = &p.tracking.as_ref()?.items;
+    let (index, id) = own_insertion(items, from, to, info, author)?;
+    let edge = |at: u32| p.char_offsets.partition_point(|&pos| pos < at);
+    let whole = [edge(items[index].pos), edge(items[index + 1].pos)] == [start, end];
+    Some((index, id, whole))
+}
+
+/// `index`번째 표지가 여는 자기 삽입에서 글자 `[start, end)`를 지우고, 글을 모두 잃은 링크를 없앤다.
+fn erase_link_text(
+    p: &mut Paragraph,
+    start: usize,
+    end: usize,
+    index: usize,
+) -> Result<(), HwpError> {
+    let mut emptied: Vec<usize> = (p.field_ranges.iter())
+        .filter(|r| start <= r.start_char_idx && r.end_char_idx <= end)
+        .filter(|r| r.start_char_idx < r.end_char_idx)
+        .map(|r| r.control_idx)
+        .filter(|&at| matches!(p.controls.get(at), Some(Control::Field(f)) if f.field_type == FieldType::Hyperlink))
+        .collect();
+    emptied.sort_unstable();
+    let mut tracking = p.tracking.take().ok_or_else(unsupported)?;
+    let before = p.stream_len();
+    p.delete_text_at(start, end - start);
+    let length = before - p.stream_len();
+    for item in &mut tracking.items[index + 1..] {
+        item.pos -= length;
+    }
+    let width = 2 * crate::model::control::CTRL_CHAR_CODE_UNITS;
+    for control in emptied.into_iter().rev() {
+        let slots = crate::serializer::body_text::control_stream_slots(p);
+        let (from, _) = slots
+            .get(control)
+            .copied()
+            .flatten()
+            .ok_or_else(unsupported)?;
+        // 숨은 원문이 안에 남으면 링크도 남아야 한다.
+        if (tracking.items.iter())
+            .any(|e| matches!(e.item, TrackedItem::Hidden(_)) && e.pos == from + width / 2)
+        {
+            continue;
+        }
+        cut_span(p, from, from + width)?;
+        for item in &mut tracking.items {
+            item.pos -= item.pos.saturating_sub(from).min(width);
+        }
+    }
+    p.tracking = Some(tracking);
+    Ok(())
+}
+
 fn change_belongs_to(info: &DocInfo, change: u32, kind: &str, author: &str) -> bool {
     let Some(attrs) = change
         .checked_sub(1)
@@ -516,6 +593,25 @@ impl DocumentCore {
         }
         // 탭은 글자 하나지만 문단 좌표로는 8유닛이다.
         let length: u32 = new_text.chars().map(Paragraph::char_stream_len).sum();
+        // 링크에 닿거나 걸친 자기 글도 지우면 흔적 없이 사라진다. 링크에 남은 글은 링크로 둔다.
+        if typing && new_text.is_empty() {
+            let own = own_link_text(&p, start, end, sides, &self.document.doc_info, author);
+            if let Some((index, id, whole)) = own {
+                let before = p.clone();
+                erase_link_text(&mut p, start, end, index)?;
+                self.finish_recorded_text(section, para, path, p)?;
+                if whole {
+                    // 글을 이미 지웠으므로 수락해 표지와 기록만 거둔다.
+                    let withdrawn =
+                        self.withdraw_own_piece(section, para, path, index, id, author, date, true);
+                    if withdrawn.is_err() {
+                        self.finish_recorded_text(section, para, path, before)?;
+                    }
+                    return withdrawn;
+                }
+                return Ok(());
+            }
+        }
         // 개체나 필드가 닿지 않은 글에서만 자기 삽입 기록을 그대로 고친다.
         // 자기 삽입 전체를 지우는 것은 각주 번호 같은 개체가 닿아 있어도 그 기록을 거두는 일이다.
         let plain = plain_span(&p, start, end);
@@ -541,7 +637,8 @@ impl DocumentCore {
         if let Some((index, id)) = owned {
             let items = &p.tracking.as_ref().unwrap().items;
             if at == items[index].pos && until == items[index + 1].pos && new_text.is_empty() {
-                return self.withdraw_own_piece(section, para, path, index, id, author, date);
+                return self
+                    .withdraw_own_piece(section, para, path, index, id, author, date, false);
             }
             let finish = items[index + 1].pos - (until - at) + length;
             let mut later = p.tracking.as_mut().unwrap().items.split_off(index + 2);
@@ -791,7 +888,7 @@ impl DocumentCore {
     }
 
     /// 자기 삽입의 `index`번째 표지가 여는 조각을 거둔다. 나눈 문단에 남은 조각도 같은 기록을 쓰므로, 다른 조각이 있으면
-    /// 이 조각만 새 기록으로 옮겨 그 기록을 거절한다.
+    /// 이 조각만 새 기록으로 옮겨 그 기록을 거절한다. 글을 이미 지운 조각은 `accept`로 수락한다.
     #[allow(clippy::too_many_arguments)]
     fn withdraw_own_piece(
         &mut self,
@@ -802,17 +899,19 @@ impl DocumentCore {
         id: u32,
         author: &str,
         date: &str,
+        accept: bool,
     ) -> Result<(), HwpError> {
+        // 실패할 수 있는 일은 표지를 옮기기 전에 한다. 자기 삽입이므로 사람 기록은 이미 있다.
+        let author_id = author_record(&mut self.document.doc_info, author)?;
         let apart = tc::change_records(&self.document.doc_info).count() as u32 + 1;
         self.move_piece(section, para, path, index, apart)?;
         if !document_references(&mut self.document).contains(&id) {
             self.move_piece(section, para, path, index, id)?;
-            return self.decide_text_change(id, false);
+            return self.decide_text_change(id, accept);
         }
         let before = self.document.doc_info.clone();
-        let author_id = author_record(&mut self.document.doc_info, author)?;
         record(&mut self.document.doc_info, tc::INSERT, author_id, date);
-        let withdrawn = self.decide_text_change(apart, false);
+        let withdrawn = self.decide_text_change(apart, accept);
         if withdrawn.is_err() {
             self.document.doc_info = before;
             self.move_piece(section, para, path, index, id)?;
