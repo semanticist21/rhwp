@@ -5115,8 +5115,17 @@ impl DocumentCore {
 
         let prior_height = table.common.height;
         if let Some(v) = spacing {
+            let widths: Vec<_> = table.cells.iter().map(|cell| cell.width).collect();
             table.set_cell_spacing(v, &content_rows);
+            // 간격만큼 너비가 바뀐 병합 셀은 저장 줄도 새 너비로 다시 짠다. 옛 줄이 남으면 다시 열 때 그 줄의 너비로
+            // 셀을 되돌린다(`restore_stored_cell_frame_widths`).
+            let stale: Vec<_> = (table.cells.iter().zip(widths).enumerate())
+                .filter(|(_, (cell, width))| cell.width != *width)
+                .map(|(index, (cell, _))| (index, cell.paragraphs.len()))
+                .collect();
+            self.reflow_cells_by_path(section_idx, parent_para_idx, path, &stale);
         }
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let resized = table.common.height != prior_height;
         let inline_resized = resized && table.common.treat_as_char;
         if let Some(v) = json_i16(json, "paddingLeft") {

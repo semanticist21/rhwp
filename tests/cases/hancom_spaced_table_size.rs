@@ -146,6 +146,25 @@ fn edited_spaced_table_is_saved_at_the_size_hancom_writes() {
 }
 
 #[test]
+fn full_width_merged_rows_keep_their_width_when_spacing_changes() {
+    // 모든 줄이 한 셀이면 칸 너비를 병합 셀에서 구한다. 간격을 바꾼 뒤 저장해도 셀 너비와 그 안의 줄이 어긋나지 않는다.
+    let mut core = sample("8-rows-s0.hwp");
+    let (para, control, _) = table(&core);
+    spacing(&mut core, para, control, 850);
+    for row in 0..4 {
+        core.merge_table_cells_native(0, para, control, row, 0, row, 2)
+            .unwrap();
+    }
+    for value in [283, 850, 0, 283] {
+        spacing(&mut core, para, control, value);
+        for reopened in saved(&core) {
+            assert_eq!(size(&reopened), size(&core), "{value}");
+            assert_eq!(cells(&reopened), cells(&core), "{value}");
+        }
+    }
+}
+
+#[test]
 fn split_table_is_saved_at_the_height_of_its_first_page() {
     // 여러 쪽에 걸친 표는 첫 쪽에 놓인 줄과 그 줄 수 + 1개의 간격만 적는다.
     for ext in ["hwp", "hwpx"] {
