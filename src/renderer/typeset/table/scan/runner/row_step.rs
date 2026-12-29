@@ -147,16 +147,27 @@ impl TypesetEngine {
                     styles,
                 )));
         // 새 쪽에도 들어가지 않는 선언 높이의 일반 행은 내용이 끝난 뒤 빈 선언 띠로 쪽을 넘는다.
+        // 새 쪽에는 들어가는 행도 글줄과 안 여백이 남은 자리에 들어가면 같은 띠로 나뉜다(한/글
+        // 2024: 66300HU 한 줄·빈 행이 남은 2050HU·2750HU 에서 나뉘고, 1150HU 에서는 통째로
+        // 넘어간다). 저장 되감김이 쪽 컷을 적은 표는 그 기록을 따른다.
+        let closing_rest = (v.blank_row_available_height() - consumed - cs_before).max(0.0);
         let declared_band_row = mt.allows_row_break_split()
             && !rowspan_touched[r]
             && !table.common.treat_as_char
-            && table::scan::row::declared_row_exceeds_page(
+            && (table::scan::row::declared_row_exceeds_page(
                 table,
                 r,
                 (st.base_available_height() - header_overhead).max(0.0),
                 v.avail_for_rows - consumed - cs_before,
                 self.dpi,
-            );
+            ) || (row_start.is_empty()
+                && !table_storage_declares_splits
+                && table::scan::row::declared_line_row_tail(table, r, closing_rest, self.dpi)
+                    .is_some_and(|tail| !layout_engine.complete_row_blank_tail_is_absorbed(tail))
+                && layout_engine.row_content_fits_page_rest(
+                    layout_engine.row_complete_cut_content_height(table, r, styles),
+                    closing_rest,
+                )));
         // 재조판한 단일 칸에서 자식 행을 나누면 외부 표가 여는
         // 비끝 조각의 하단 안에서 자식의 마지막 글줄까지 수용해야 한다.
         let nested_frame = crate::renderer::float_placement::native_single_cell_rowbreak_page_fragment(

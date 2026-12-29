@@ -317,6 +317,17 @@ pub(in crate::renderer::typeset) fn declared_row_exceeds_page(
         && declared_row_height_px(table, row, dpi) > fresh_budget + 0.5
 }
 
+/// 일반 글줄 행의 선언 높이가 남은 높이(`rest`)를 넘는 몫(px).
+pub(in crate::renderer::typeset) fn declared_line_row_tail(
+    table: &crate::model::table::Table,
+    row: usize,
+    rest: f64,
+    dpi: f64,
+) -> Option<f64> {
+    let tail = declared_row_height_px(table, row, dpi) - rest;
+    (tail > 0.0 && row_content_is_line_units_only(table, row)).then_some(tail)
+}
+
 /// 행의 선언 높이 — 이 행에서 시작해 이 행에서 끝나는 칸의 저장 높이 중 최댓값(px).
 fn declared_row_height_px(table: &crate::model::table::Table, row: usize, dpi: f64) -> f64 {
     table

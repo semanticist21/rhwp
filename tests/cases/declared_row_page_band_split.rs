@@ -13,6 +13,9 @@
 //! 수정 전 rhwp는 편집 중 첫 조각을 내용에서 닫았고(985.1), 새 쪽보다 큰 행은 다시 연 문서에서
 //! 한 쪽에 통째로 두어 잘렸다(4쪽·3쪽). 한/글 저장본(첫 줄 표)은 0행을 첫 개체 상자에서 닫아
 //! 3쪽이었다.
+//!
+//! 새 쪽에 들어가는 66300HU 행은 `samples/task2097/rowbreak_midpage_declared_fits.hwpx` 를 한/글 2024 에서
+//! 고쳐 잰다(화면과 HWP·HWPX 다시 연 문서가 같다).
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
@@ -163,4 +166,83 @@ fn hancom_saved_declared_row_taller_than_page_continues_like_hancom() {
         &sample("hancom-top.hwp"),
         TOP_112964,
     );
+}
+
+/// 앞 조각의 아래 닫는 선. 한/글 2024 저장본의 첫 조각 높이 68317HU(1600 줄 아래)에서 나온다.
+const CLOSED: f64 = 1026.7;
+
+/// 표 뒤 문단의 저장 자리(그 쪽 표의 아래)에서 뒤 행들의 아래를 px 로 구한다. 뒤 두 행은 1282HU 다.
+fn after_page_top(vpos: i32, last_big_row: u16) -> Vec<(u16, f64)> {
+    let bottom = |up: i32| f64::from(7087 + vpos - up) / 75.0;
+    vec![
+        (last_big_row, bottom(2564)),
+        (last_big_row + 1, bottom(1282)),
+        (last_big_row + 2, bottom(0)),
+    ]
+}
+
+#[test]
+fn a_row_that_fits_a_fresh_page_still_splits_when_its_text_fits_the_rest() {
+    let sample = "samples/task2097/rowbreak_midpage_declared_fits.hwpx";
+    let bytes = std::fs::read(format!("{}/{sample}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    type Edit = fn(&mut DocumentCore);
+    fn lines(core: &mut DocumentCore, count: usize) {
+        for _ in 0..count {
+            core.split_paragraph_native(0, 0, 0, None).unwrap();
+        }
+    }
+    let cases: [(&str, Edit, Vec<Vec<(u16, f64)>>); 6] = [
+        (
+            "아래에 줄 넣기",
+            |core| drop(core.insert_table_row_native(0, 1, 0, 0, true).unwrap()),
+            vec![vec![(0, 999.8), (1, CLOSED)], after_page_top(66847, 1)],
+        ),
+        (
+            "위에 줄 넣기",
+            |core| drop(core.insert_table_row_native(0, 1, 0, 0, false).unwrap()),
+            vec![vec![(0, 999.8), (1, CLOSED)], after_page_top(66847, 1)],
+        ),
+        (
+            "위에 두 줄 넣기",
+            |core| {
+                for _ in 0..2 {
+                    core.insert_table_row_native(0, 1, 0, 0, false).unwrap();
+                }
+            },
+            vec![
+                vec![(0, 999.8), (1, CLOSED)],
+                vec![(1, 951.6), (2, CLOSED)],
+                after_page_top(63230, 2),
+            ],
+        ),
+        (
+            "빈 줄 20개",
+            |core| lines(core, 20),
+            vec![vec![(0, CLOSED)], after_page_top(32547, 0)],
+        ),
+        (
+            "빈 줄 41개",
+            |core| lines(core, 41),
+            vec![vec![(0, CLOSED)], after_page_top(66147, 0)],
+        ),
+        // 남은 1150HU 에는 한 줄(1282HU)이 들어가지 않는다.
+        (
+            "빈 줄 42개",
+            |core| lines(core, 42),
+            vec![vec![], after_page_top(68864, 0)],
+        ),
+    ];
+    for (name, edit, hancom) in cases {
+        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+        edit(&mut core);
+        let hancom: Vec<&[(u16, f64)]> = hancom.iter().map(Vec::as_slice).collect();
+        assert_like_hancom(&format!("{name} 편집 중"), &core, &hancom);
+        for (format, saved) in [
+            ("HWP", core.export_hwp_native().unwrap()),
+            ("HWPX", core.export_hwpx_native().unwrap()),
+        ] {
+            let reopened = DocumentCore::from_bytes(&saved).unwrap();
+            assert_like_hancom(&format!("{name} {format}"), &reopened, &hancom);
+        }
+    }
 }

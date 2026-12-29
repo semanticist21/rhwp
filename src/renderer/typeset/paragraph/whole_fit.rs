@@ -3,11 +3,11 @@
 use super::super::{
     line_seg_visible_bounds_px, page_item_para_index, para_controls_only_tac_topbottom_objects,
     para_controls_only_topbottom_floats, para_has_visible_text, paragraph_page_end_fit_height,
-    paragraph_text_looks_like_list_continuation_tail, preceding_stored_line_span,
-    saved_bounds_fit_at_flow_tail, saved_flow_marks_page_last, single_line_visible_bounds_px,
-    stored_rewind_boundary_matches_current_flow, stored_vpos_restarts_after_topbottom_float,
-    stored_vpos_restarts_near_body_top, stored_vpos_rewinds_after, VisibleFloatExclusion,
-    STORED_VPOS_REWIND_MIN_FILL,
+    paragraph_text_looks_like_list_continuation_tail, preceding_stored_line,
+    preceding_stored_line_span, saved_bounds_fit_at_flow_tail, saved_flow_marks_page_last,
+    single_line_visible_bounds_px, stored_rewind_boundary_matches_current_flow, stored_source_vpos,
+    stored_vpos_restarts_after_topbottom_float, stored_vpos_restarts_near_body_top,
+    stored_vpos_rewinds_after, VisibleFloatExclusion, STORED_VPOS_REWIND_MIN_FILL,
 };
 use super::metrics::FormattedParagraph;
 use crate::model::{paragraph::Paragraph, provenance::LayoutCompatibilityProfile};
@@ -312,13 +312,15 @@ pub(super) fn inspect(
             .iter()
             .any(|it| page_item_para_index(it) == Some(para_idx));
     // 앞 줄의 저장 vpos 는 앞 쪽 좌표일 수 있다 — 그때는 이 쪽의 흐름 위치와 비교한다.
-    let preceding_line =
-        if preceding_stored_line_left_on_earlier_page(paragraphs, para_idx, page.current_items) {
-            let flow = crate::renderer::px_to_hwpunit(page.current_height, dpi);
-            Some((flow, flow))
-        } else {
-            preceding_stored_line_span(paragraphs, para_idx)
-        };
+    // 다만 앞 줄 바로 아래를 적은 저장 줄은 그 사이의 표 높이를 담지 않은 좌표라 쪽 경계의 근거가 아니다.
+    let preceding_line = if stored_line_continues_preceding_line(paragraphs, para_idx) {
+        None
+    } else if preceding_stored_line_left_on_earlier_page(paragraphs, para_idx, page.current_items) {
+        let flow = crate::renderer::px_to_hwpunit(page.current_height, dpi);
+        Some((flow, flow))
+    } else {
+        preceding_stored_line_span(paragraphs, para_idx)
+    };
     let stored_vpos_rewind_base = stored_rewind_owner
         && stored_vpos_rewinds_after(preceding_line.map(|(start, _)| (start, start)), para);
     // [#6761] 채움률 관문만으로는 "덜 찼는데 한글이 끊은 쪽"을 놓친다. 되감김이
@@ -437,6 +439,22 @@ pub(super) fn inspect(
         stored_vpos_rewind_overflow_break,
         hangul2024_rewind_override,
     }
+}
+
+/// 이 문단의 첫 저장 줄이 앞 문단 마지막 저장 줄의 바로 아래(줄 간격 안)를 적었는가.
+fn stored_line_continues_preceding_line(paragraphs: &[Paragraph], para_idx: usize) -> bool {
+    let (Some((_, bottom)), Some((_, line)), Some(index)) = (
+        preceding_stored_line_span(paragraphs, para_idx),
+        preceding_stored_line(paragraphs, para_idx),
+        paragraphs[para_idx]
+            .line_segs
+            .iter()
+            .position(|line| !super::super::is_synthetic_line_seg(line)),
+    ) else {
+        return false;
+    };
+    let next = stored_source_vpos(&paragraphs[para_idx], index);
+    (bottom..=bottom.saturating_add(line.line_spacing.max(0))).contains(&next)
 }
 
 /// 되감김 비교의 앞 값(`preceding_stored_vpos`)을 낸 문단의 줄이 이 쪽에 없는가.
