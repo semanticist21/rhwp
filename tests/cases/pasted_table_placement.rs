@@ -357,19 +357,33 @@ fn long_pasted_table_continues_on_the_next_page() {
     }
 }
 
+/// 한컴 12.30(`b5-in`, `b5-mid`, `b5-default2`)은 칸 문단을 나누지 않고 커서 자리에 앵커를 두며 표를
+/// 그 글줄 위에 그린다. 긴 표는 행 사이에서 나뉘고 글은 표가 끝난 쪽에 이어진다(`a4b`).
 #[test]
 fn long_table_pasted_into_a_cell_continues_on_the_next_page() {
-    for rows in [2, 90] {
+    for rows in [1, 2, 90, 120] {
         for at in [0, 2, 4] {
+            let case = format!("칸 {at}번째 자리 {rows}행");
             let mut core = blank();
             let made = core.create_table_native(0, 0, 0, 2, 2).expect("table");
             let (para, control) = (field(&made, "paraIdx"), field(&made, "controlIdx"));
             let path = [(control, 0, 0)];
             core.insert_text_in_cell_by_path(0, para, &path, 0, "가나다라")
                 .expect("text");
+            // 바깥 표의 다음 행은 붙인 표가 차지한 높이만큼 내려간다
+            core.insert_text_in_cell_by_path(0, para, &[(control, 2, 0)], 0, "아래칸")
+                .expect("text");
             core.paste_html_in_cell_by_path_native(0, para, &path, at, &long(rows))
                 .expect("paste");
-            assert_rows(&core, rows, 1, &format!("칸 {at}번째 자리 {rows}행"));
+            assert_rows(&core, rows, 1, &case);
+            let live = pages(&core);
+            let last = find(&live, &format!("r{}.", rows - 1));
+            let text = find(&live, if at == 2 { "가나" } else { "가나다라" });
+            let below = find(&live, "아래칸");
+            assert!(
+                last < text && text < below,
+                "{case}: {last:?} {text:?} {below:?}"
+            );
         }
     }
 }
