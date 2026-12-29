@@ -358,7 +358,7 @@ struct SeriesEdits {
 
 /// `<c:v>` 에 넣어도 되는 수치 표기인가.
 ///
-/// 비유한(`inf`/`NaN`)과 빈 문자열은 수치가 아니다. 빈칸을 받는 차트는 [`blanks_allowed`] 가 가른다.
+/// 비유한(`inf`/`NaN`)과 빈 문자열은 수치가 아니다. 계열의 값 칸은 비워 둘 수 있어 부르는 쪽에서 가른다.
 fn is_number(text: &str) -> bool {
     !text.is_empty() && text.parse::<f64>().is_ok_and(f64::is_finite)
 }
@@ -610,9 +610,9 @@ fn title_mismatch(xml: &[u8], title: Option<&str>) -> bool {
     title.is_some_and(|title| chart_title(xml).as_deref().unwrap_or("") != title)
 }
 
-/// 값 칸을 비워 둘 수 있는 차트인가. 한컴 2024의 막대형에서 확인했다. 분산형·거품형의 X와 짝이 되는 값과
-/// 주식형 캔들의 값은 확인하지 않아 숫자만 받는다.
-fn blanks_allowed(data: &ChartData) -> bool {
+/// 다른 계열보다 짧은 계열의 모자란 칸을 채울 수 있는 차트인가. 한컴 2024의 막대형에서 확인했다. X·크기와 짝을
+/// 이루는 분산형·거품형과 주식형은 확인하지 않았다.
+fn short_series_fillable(data: &ChartData) -> bool {
     data.series
         .iter()
         .all(|s| s.axis == SeriesAxis::Category && s.plot != PlotKind::Stock)
@@ -660,7 +660,7 @@ fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
     }
 
     let scatter = data.series.first().map(|s| s.axis) == Some(SeriesAxis::Scatter);
-    let blanks = blanks_allowed(data);
+    let fillable = short_series_fillable(data);
     let rows = data
         .series
         .iter()
@@ -669,7 +669,7 @@ fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
 
     for (i, (want, have)) in edits.series.iter().zip(&data.series).enumerate() {
         // 다른 계열보다 짧은 계열은 모자란 칸까지 채울 수 있다. 행 수는 그대로다.
-        let fills = blanks && (have.values.len()..=rows).contains(&want.values.len());
+        let fills = fillable && (have.values.len()..=rows).contains(&want.values.len());
         if want.values.len() != have.values.len() && !fills {
             out.push(serde_json::json!({
                 "reason": "valueCountMismatch",
@@ -704,7 +704,7 @@ fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
         }
         for (p, text) in want.values.iter().enumerate() {
             let same = have.values.get(p).is_some_and(|point| point.text == *text);
-            if !same && !is_number(text) && !(blanks && text.is_empty()) {
+            if !same && !is_number(text) && !text.is_empty() {
                 out.push(serde_json::json!({
                     "reason": "notANumber", "series": i, "point": p, "value": text,
                     "message": format!("계열 {} 점 {} 의 값 `{}` 이 수치가 아닙니다.", i, p, text),
@@ -980,13 +980,12 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
     }
 
     // 4) 기존 계열 — 값·이름.
-    let blanks = blanks_allowed(data);
     out.extend(emptied_series(data, edits));
     for (i, (want, have)) in edits.series.iter().zip(&data.series).enumerate() {
         for (p, text) in want.values.iter().enumerate() {
             match have.values.get(p) {
                 Some(point) if point.text == *text => {}
-                _ if blanks && text.is_empty() => {}
+                _ if text.is_empty() => {}
                 Some(point) => {
                     if !is_number(text) {
                         out.push(serde_json::json!({
@@ -1081,7 +1080,7 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                 _ => {}
             }
             for (p, text) in want.values.iter().enumerate() {
-                if !is_number(text) && !(blanks && text.is_empty()) {
+                if !is_number(text) && !text.is_empty() {
                     out.push(serde_json::json!({
                         "reason": "notANumber", "series": i, "point": p, "value": text,
                         "message": format!("신설 계열 {} 점 {} 의 값 `{}` 이 수치가 아닙니다.", i, p, text),

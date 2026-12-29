@@ -178,7 +178,7 @@ fn rows_and_series_change_beside_a_short_series() {
     assert_eq!(data(&core)["series"], json!(series));
 }
 
-/// 값을 모두 지운 계열은 한컴에서 차트를 깨뜨려 쓰지 않고, 분산형 값은 비우지 않는다.
+/// 값을 모두 지운 계열은 한컴에서 차트를 깨뜨려 쓰지 않는다.
 #[test]
 fn a_series_keeps_at_least_one_value() {
     let mut core = DocumentCore::from_bytes(SHORT_HWPX).unwrap();
@@ -190,13 +190,42 @@ fn a_series_keeps_at_least_one_value() {
     let out: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(out["invalid"][0]["reason"], "emptySeries", "{out}");
     assert_eq!(copies(&core), kept);
+}
 
-    let scatter = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("samples/chart/분산형/표식만있는분산형.hwpx");
-    let mut core = DocumentCore::from_bytes(&std::fs::read(scatter).unwrap()).unwrap();
-    let mut series = data(&core)["series"].clone();
-    series[0]["values"][0] = json!("");
-    let edits = json!({ "series": series }).to_string();
-    let out = core.set_chart_data_by_index_native(0, &edits).unwrap();
-    assert!(out.contains("notANumber"), "{out}");
+/// 분산형·거품형·주식형의 값도 한컴이 쓴 대로 비우고 채운다. `*_filled`는 둘째 칸에 7을 친 것, `*_cleared`는 그 칸을
+/// 지운 것이다.
+#[test]
+fn scatter_bubble_and_stock_values_are_cleared_as_hancom_clears_them() {
+    macro_rules! saved {
+        ($kind:literal) => {
+            (
+                $kind,
+                include_bytes!(concat!(
+                    "../fixtures/chart_blank_value/",
+                    $kind,
+                    "_filled.hwpx"
+                )) as &[u8],
+                include_bytes!(concat!(
+                    "../fixtures/chart_blank_value/",
+                    $kind,
+                    "_cleared.hwpx"
+                )) as &[u8],
+            )
+        };
+    }
+    for (kind, filled, cleared) in [saved!("scatter"), saved!("bubble"), saved!("stock")] {
+        for (from, to, value) in [(filled, cleared, ""), (cleared, filled, "7")] {
+            let want = copies(&DocumentCore::from_bytes(to).unwrap());
+            let mut core = DocumentCore::from_bytes(from).unwrap();
+            let mut series = data(&core)["series"].clone();
+            series[0]["values"][1] = json!(value);
+            set(&mut core, json!({ "series": series }));
+            assert_eq!(copies(&core), want, "{kind} {value:?}");
+            for saved in [core.export_hwpx_native(), core.export_hwp_native()] {
+                let reopened = DocumentCore::from_bytes(&saved.unwrap()).unwrap();
+                assert_eq!(copies(&reopened).1, want.1, "{kind} {value:?}");
+                assert_eq!(data(&reopened)["series"], series, "{kind} {value:?}");
+            }
+        }
+    }
 }
