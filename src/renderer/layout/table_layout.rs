@@ -20109,7 +20109,9 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     &row_units[index],
                                     // 저장 개체가 행 경계에서 닫히면 그 행의 소유권은
                                     // 원본 조각에 있다. 측정 높이 차이만으로 이를 다시 자르지 않는다.
+                                    // 한 쪽을 넘는 한 행짜리 표에는 행 사이 컷이 없다.
                                     reflow_child_frames
+                                        || crate::renderer::height_measurer::one_row_table_exceeds_page(nt)
                                         || (!row_has_plain_source_boundary
                                             && stored_object_frame_row.is_none()
                                             && rh > row_declared_px + 0.5),
