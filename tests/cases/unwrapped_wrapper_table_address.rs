@@ -161,3 +161,30 @@ fn wrapper_in_a_cell_answers_by_its_path() {
     assert_eq!(indexes(&boxes(&core, host, &to_inner)), [0, 1, 2, 3, 4, 5]);
     assert_eq!(indexes(&on_page(&core, host, 0)), [0, 1]);
 }
+
+#[test]
+fn path_query_stays_in_its_section() {
+    // 구역마다 문단 번호를 다시 매긴다. 앞 구역의 같은 번호 표를 주면 뒤 구역 표에 없는 칸을 찾게 된다.
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let host = table(&mut core, 2, COLUMNS);
+    let last = core.document().sections[0].paragraphs.len() - 1;
+    core.split_section_native(0, last, 0).unwrap();
+    let last = core.document().sections[1].paragraphs.len() - 1;
+    for _ in last..host {
+        core.split_paragraph_native(1, 0, 0).unwrap();
+    }
+    core.create_table_native(1, host, 0, 1, 1).unwrap();
+    let cells = |section: usize| -> Vec<u64> {
+        let found = core
+            .get_table_cell_bboxes_by_path_native(
+                section,
+                host,
+                r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":0}]"#,
+            )
+            .unwrap();
+        indexes(&serde_json::from_str::<Vec<Value>>(&found).unwrap())
+    };
+    assert_eq!(cells(0), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(cells(1), [0]);
+}

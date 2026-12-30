@@ -5460,6 +5460,7 @@ impl DocumentCore {
         // 렌더 트리에서 TextRun의 cell_context.path가 일치하는 TableCell의 부모 Table 노드를 찾는다
         fn find_nested_table_cells(
             node: &RenderNode,
+            section: Option<usize>,
             parent_para: usize,
             path: &[(usize, usize, usize)],
             page_idx: usize,
@@ -5516,7 +5517,11 @@ impl DocumentCore {
                                 && matches!(path, [(control, ..)] if table.control_index == Some(*control))
                         }
                     };
-                if wrapper || check_table_match(node, parent_para, path) {
+                // 구역마다 문단 번호를 다시 매기므로 다른 구역의 같은 번호 표를 거른다.
+                let own_section = section.is_none()
+                    || table.section_index.is_none()
+                    || table.section_index == section;
+                if own_section && (wrapper || check_table_match(node, parent_para, path)) {
                     // 편집 영역을 제외한 원래 본문 셀 번호를 유지한다.
                     for (cell_idx, child) in node
                         .children
@@ -5543,7 +5548,7 @@ impl DocumentCore {
             for child in &node.children {
                 // 직접 지정한 머리말·꼬리말·바탕쪽 안은 찾되, 다른 영역으로 넘어가지는 않는다.
                 if !child.node_type.is_page_area()
-                    && find_nested_table_cells(child, parent_para, path, page_idx, result)
+                    && find_nested_table_cells(child, section, parent_para, path, page_idx, result)
                 {
                     return true;
                 }
@@ -5583,7 +5588,14 @@ impl DocumentCore {
                 }
                 let tree = self.shared_page_tree_cached(page_num as u32)?;
                 if let Some(area) = header_footer_node(&tree.root, is_header) {
-                    find_nested_table_cells(area, path[0].2, &path[1..], page_num, &mut cells);
+                    find_nested_table_cells(
+                        area,
+                        None,
+                        path[0].2,
+                        &path[1..],
+                        page_num,
+                        &mut cells,
+                    );
                 }
             }
         }
@@ -5612,7 +5624,14 @@ impl DocumentCore {
                     .find(|child| matches!(child.node_type, RenderNodeType::MasterPage))
                 {
                     for &page in &pages {
-                        find_nested_table_cells(area, path[0].2, &path[1..], page, &mut cells);
+                        find_nested_table_cells(
+                            area,
+                            None,
+                            path[0].2,
+                            &path[1..],
+                            page,
+                            &mut cells,
+                        );
                     }
                 }
             }
@@ -5632,6 +5651,7 @@ impl DocumentCore {
             if self.with_page_tree_cached(page_num as u32, |tree| {
                 Ok(find_nested_table_cells(
                     &tree.root,
+                    Some(section_idx),
                     parent_para_idx,
                     &path,
                     page_num,
