@@ -344,24 +344,20 @@ fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
 }
 
 /// 여러 쪽에 걸친 간격 있는 표에 글자를 하나씩 친다. 첫 쪽에 놓이는 줄이 칠 때마다 오가지 않고, 저장해 다시 연
-/// 문서와 같으며, 되돌리면 처음 높이로 돌아온다.
+/// 문서와 같으며, 되돌리면 처음 높이로 돌아온다. 글꼴에 따라 줄 수가 다르므로 크기를 바꿔 가며 나뉜 표만 본다.
 #[test]
 fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
     const KEYS: usize = 6;
     let state = |core: &DocumentCore, para: usize, control: usize| {
         (size(core).1, drawn_pieces(core, para, control))
     };
-    for (rows, chars, gap) in [
-        (2, 420, 75),
-        (2, 540, 75),
-        (2, 640, 850),
-        (3, 300, 850),
-        (3, 330, 75),
-        (3, 330, 850),
-        (5, 240, 283),
-        (5, 510, 150),
-        (8, 240, 850),
-    ] {
+    let mut split = 0;
+    let mut wrong = Vec::new();
+    for (rows, chars, gap) in [2u16, 3, 5].into_iter().flat_map(|rows| {
+        [330, 390, 450, 510, 570, 640]
+            .into_iter()
+            .flat_map(move |chars| [75, 850].map(|gap| (rows, chars, gap)))
+    }) {
         let mut made = DocumentCore::new_empty();
         made.create_blank_document_native().unwrap();
         made.create_table_ex_native(0, 0, 0, rows, 2, false, None, None)
@@ -384,7 +380,10 @@ fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
             let name = format!("{rows}x2 {chars}자 간격 {gap} 미룸 {deferred}");
             let mut core = DocumentCore::from_bytes(&opened).unwrap();
             let mut states = vec![state(&core, para, control)];
-            assert!(states[0].1.len() > 1, "{name}");
+            if states[0].1.len() < 2 {
+                continue;
+            }
+            split += 1;
             let before = core.save_snapshot_native();
             for key in 0..KEYS {
                 if deferred {
@@ -399,11 +398,17 @@ fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
                 }
                 states.push(state(&core, para, control));
             }
-            for turn in states.windows(3) {
-                assert!(turn[0] != turn[2] || turn[0] == turn[1], "{name}: {turn:?}");
+            if (states.windows(3)).any(|turn| turn[0] == turn[2] && turn[0] != turn[1]) {
+                wrong.push(format!("{name}: 오간다 {states:?}"));
             }
             for reopened in saved(&core) {
-                assert_eq!(&state(&reopened, para, control), &states[KEYS], "{name}");
+                let reopened = state(&reopened, para, control);
+                if reopened != states[KEYS] {
+                    wrong.push(format!(
+                        "{name}: 다시 열면 {reopened:?}, 편집 {:?}",
+                        states[KEYS]
+                    ));
+                }
             }
             // 글자를 하나씩 지우는 것은 되돌리기가 아니다. 다시 연 문서는 새 문서보다 쪽을 1.3px 낮게 쓰므로, 새 문서가
             // 꽉 채워 저장한 줄은 칸을 다시 짜면 다음 쪽으로 간다.
@@ -413,7 +418,12 @@ fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
             {
                 core.flush_deferred_pagination();
             }
-            assert_eq!(state(&core, para, control), states[0], "{name}");
+            let undone = state(&core, para, control);
+            if undone != states[0] {
+                wrong.push(format!("{name}: 되돌리면 {undone:?}, 처음 {:?}", states[0]));
+            }
         }
     }
+    assert!(split >= 40, "나뉜 표 {split}");
+    assert!(wrong.is_empty(), "{split}개 중\n{}", wrong.join("\n"));
 }
