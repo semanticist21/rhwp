@@ -1868,16 +1868,9 @@ impl TypesetEngine {
                 })
                     || measured_fits_current)
                 && declared_total <= available
-                // [편집 세션] 이 통째-이월(keep-together)의 근거(saved_span:
-                // 저장에서 한 쪽에 있었음)는 편집으로 앞 내용이 밀리면 낡는다 —
-                // 한글은 RowBreak(행 경계 나눔) 표를 잔여에 행 단위로 채우고
-                // 넘친 행만 다음 쪽에 둔다(셀 Enter 재현 오라클: 마지막 행만
-                // 다음 쪽). 분할 스캐너가 경계를 정하게 한다.
-                && !(self.profile.get().session_edited()
-                    && matches!(
-                        table.layout_page_break(),
-                        crate::model::table::TablePageBreak::RowBreak
-                    ))
+                // 한컴은 행을 쪽에서 자르는 표를 통째로 넘기지 않는다. 첫 줄이 남은 자리에 들면 여기서 시작하고
+                // 넘친 만큼만 다음 쪽에 둔다(2024의 126경우). 자리는 분할 스캐너가 정한다.
+                && table.layout_page_break() != crate::model::table::TablePageBreak::RowBreak
             {
                 if std::env::var("RHWP_DIAG_SPLITSCAN").is_ok() {
                     eprintln!(
