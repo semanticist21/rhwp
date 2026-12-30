@@ -171,7 +171,11 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
                 "XML 서식 참조와 경로가 일치하지 않습니다: {id}, {href}"
             )));
         }
-        if let Some(part) = by_id.or(by_path).filter(|_| !href.is_empty()) {
+        if let Some(part) = by_id.or(by_path) {
+            // 경로 없는 서식 항목은 가리키는 파일이 없다. 그림 목록에 두면 저장할 때 빈 그림 항목이 는다.
+            if href.is_empty() {
+                continue;
+            }
             if !is_embedded
                 || info
                     .template_parts
@@ -275,8 +279,17 @@ mod tests {
 
     #[test]
     fn xml_template_without_a_path_is_ignored() {
-        let xml = r#"<package><manifest><item id="xmltemplateschema" href="" media-type="application/xml"/></manifest></package>"#;
-        assert!(parse_content_hpf(xml).unwrap().template_parts.is_empty());
+        for kind in [
+            r#"media-type="application/xml""#,
+            r#"media-type="" isEmbeded="0""#,
+        ] {
+            let xml = format!(
+                r#"<package><manifest><item id="xmltemplateschema" href="" {kind}/></manifest></package>"#
+            );
+            let info = parse_content_hpf(&xml).unwrap();
+            assert!(info.template_parts.is_empty(), "{kind}");
+            assert!(info.bin_data_items.is_empty(), "{kind}");
+        }
     }
 
     #[test]
