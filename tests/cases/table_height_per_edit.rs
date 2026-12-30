@@ -454,26 +454,75 @@ fn typed_and_pasted_cell_text_wrap_at_the_same_place() {
     }
 }
 
-/// 칸에서 Enter를 누른 뒤 Backspace로 지우면 불러온 표 높이로 돌아온다. 한컴 2024는 다른 견본 39건 가운데
-/// 38건에서 그렇다. 이 두 문서는 한컴에서 재지 않았다.
+/// 칸에서 Enter를 누른 뒤 Backspace로 지운 표의 높이가 불러온 높이와 같은가.
+fn enter_then_backspace_restores_the_height(sample: &str, at: (usize, usize)) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("samples")
+        .join(sample);
+    let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let start = drawn(&core, at).0;
+    enter(&mut core, at.0, &[(at.1, 0, 0)]);
+    core.merge_paragraph_in_cell_by_path(0, at.0, &[(at.1, 0, 1)])
+        .unwrap();
+    let back = drawn(&core, at).0;
+    assert!((back - start).abs() < 1.0, "{sample}: {start} -> {back}");
+}
+
+/// 안쪽 폭이 1440보다 좁은 칸이다. 한컴은 그런 칸의 줄을 폭 1440으로 나눈다.
+#[test]
+fn enter_then_backspace_restores_a_table_with_narrow_cells() {
+    enter_then_backspace_restores_the_height("issue10403/A_e_min_after.hwpx", (1, 0));
+}
+
+/// 저장한 줄의 폭이 0인 문서다. 한컴에서 재지 않았다.
 #[test]
 #[ignore = "표 높이를 한컴 규칙으로 정하는 재설계(wip/layout-readonly)에서 통과해야 한다. 지금은 표가 높아진 채 남는다"]
-fn enter_then_backspace_restores_tables_with_unusual_saved_lines() {
-    // 첫 문서는 안쪽 폭이 1440보다 좁은 칸의 줄을 한컴이 폭 1440으로 저장했고, 둘째는 줄 폭이 0이다.
-    for (sample, at) in [
-        ("issue10403/A_e_min_after.hwpx", (1, 0)),
-        ("issue7626/sample-document.hwpx", (0, 2)),
+fn enter_then_backspace_restores_a_table_with_unmeasured_lines() {
+    enter_then_backspace_restores_the_height("issue7626/sample-document.hwpx", (0, 2));
+}
+
+/// 한컴은 칸 안에서 문단 여백을 뺀 폭이 1440보다 좁으면 여백을 버리고 폭 1440으로 줄을 나눈다. 글자를
+/// 쳤다 지우면 한컴이 저장한 줄로 돌아온다.
+#[test]
+fn an_edited_line_in_a_narrow_cell_is_1440_wide() {
+    for (sample, para, cell, cell_para) in [
+        // 여백까지 빼야 1440보다 좁아지는 칸
+        ("task1753/deferred_takeplace_fill_ahead.hwpx", 37, 5, 0),
+        ("issue6310/press_release_cell_logo.hwpx", 95, 17, 2),
+        // 안쪽 폭부터 좁은 칸
+        ("issue10403/A_e_min_after.hwpx", 1, 0, 0),
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("samples")
             .join(sample);
         let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
-        let start = drawn(&core, at).0;
-        enter(&mut core, at.0, &[(at.1, 0, 0)]);
-        core.merge_paragraph_in_cell_by_path(0, at.0, &[(at.1, 0, 1)])
+        let control = core.document().sections[0].paragraphs[para]
+            .controls
+            .iter()
+            .position(|control| matches!(control, Control::Table(_)))
             .unwrap();
-        let back = drawn(&core, at).0;
-        assert!((back - start).abs() < 1.0, "{sample}: {start} -> {back}");
+        let lines = |core: &DocumentCore| {
+            let Control::Table(table) =
+                &core.document().sections[0].paragraphs[para].controls[control]
+            else {
+                unreachable!()
+            };
+            table.cells[cell].paragraphs[cell_para]
+                .line_segs
+                .iter()
+                .map(|line| (line.text_start, line.column_start, line.segment_width))
+                .collect::<Vec<_>>()
+        };
+        let saved = lines(&core);
+        assert!(
+            saved.iter().all(|line| (line.1, line.2) == (0, 1440)),
+            "{sample}: {saved:?}"
+        );
+        core.insert_text_in_cell_native(0, para, control, cell, cell_para, 0, "가")
+            .unwrap();
+        core.delete_text_in_cell_native(0, para, control, cell, cell_para, 0, 1)
+            .unwrap();
+        assert_eq!(lines(&core), saved, "{sample}");
     }
 }
 
