@@ -15598,7 +15598,9 @@ content_cell_y + pad_top + match cell.vertical_align {
                 && !unstored
                 && !crate::renderer::height_measurer::one_row_table_exceeds_page(nt))
             || !matches!(nt.layout_page_break(), TablePageBreak::RowBreak)
-            || (nt.cells.iter().any(|cell| cell.row_span != 1) && !before_anchor_line)
+            || (nt.cells.iter().any(|cell| cell.row_span != 1)
+                && !before_anchor_line
+                && !(reflow_host && unstored))
             || !(unstored
                 || profile.hwp5_stored_pagination_layout()
                 || profile.hwpx_stored_layout())
