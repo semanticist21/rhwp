@@ -225,9 +225,11 @@ impl LayoutEngine {
                 return None;
             };
             let (first, last) = source?;
-            // 글 문단의 줄은 표와 다른 자리를 차지한다. 이 조각이 맡은 줄은 표 조각 높이에 더한다.
+            // 표 아래로 밀린 글줄은 표와 다른 자리를 차지한다. 이 조각이 맡은 줄은 표 조각 높이에 더한다.
+            // 글줄보다 아래로 내린 표는 그 줄의 자리가 세로 오프셋에 들어 있다.
             let table_unit = |unit: &CellUnit| unit.nested_table_fragment.is_some();
-            let text_height = (!para.text.trim().is_empty()
+            let text_height = (crate::renderer::float_placement::leading_table_in_text(para)
+                .is_some()
                 && units[first..last].iter().any(table_unit))
             .then(|| {
                 own.iter()
