@@ -143,6 +143,10 @@ fn drop_rows(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
     }
     let before = TableOwners::new(table);
     let rows: Vec<u16> = table.cells.iter().map(|cell| cell.row).collect();
+    if has_old_rows(table) {
+        // 한글 2024는 셀이 없는 행에서 시작하는 영역을 그리지 않고 저장할 때 지운다. 그 행을 덮던 셀로 옮기면 없던 색이 생긴다.
+        table.zones.retain(|zone| rows.contains(&zone.start_row));
+    }
     let referring_back = crate::document_core::formulas_referring_back(table);
     if let Some(above) = table.remove_rows_without_cells(0..table.row_count) {
         crate::document_core::follow_removed_rows(table, &rows, &above, &referring_back);

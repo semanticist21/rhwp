@@ -1185,6 +1185,15 @@ fn a_zone_cut_by_an_old_merge_keeps_its_place() {
     let (core, _, _) = old_file("old-zone-end-between-rows.hwp");
     assert_eq!((grid(&core).0, grid(&core).2), ((4, 2), vec![]));
     assert_saves(&core, "old-zone-end-between-rows.hwp");
+    // 셀이 없는 행에서 시작한 영역은 한글 2024가 그리지 않고 저장할 때 지운다.
+    for name in [
+        "zone-from-empty-row-full.hwp",
+        "zone-from-empty-row-left.hwp",
+    ] {
+        let (core, _, _) = old_file(name);
+        assert_eq!((grid(&core).0, grid(&core).2), ((2, 2), vec![]), "{name}");
+        assert_saves(&core, name);
+    }
 }
 
 /// 아무렇게나 겹친 범위와 합치기에서도 셀이 없는 행이 없고, 합친 칸을 품지 못한 범위만 사라지며,
