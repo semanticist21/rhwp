@@ -9,21 +9,52 @@ use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::Paragraph;
 use crate::model::table::{Table, TablePageBreak};
+use crate::renderer::render_tree::{RenderNode, RenderNodeType};
+use std::collections::HashMap;
 
 /// 저장 사본에서 쪽 원점으로 되감을 칸 줄: (구역, 본문 문단, 칸까지의 경로, 칸 문단, 줄).
 /// 경로 마지막 항목의 칸 문단 번호는 쓰지 않는다. 이미 원점(0)에 있는 줄이면 되감김을 풀어 앞 줄에 잇는다.
 pub(crate) type NestedRowPageStart = (usize, usize, Vec<(usize, usize, usize)>, usize, usize);
 
-/// 쪽 원점으로 되감긴 줄. 문단 첫 줄은 `with_openings`일 때만 센다.
-fn rewound_lines(paragraphs: &[Paragraph], with_openings: bool) -> Vec<(usize, usize)> {
+/// 쪽 원점으로 되감긴 줄.
+fn rewound_lines(paragraphs: &[Paragraph]) -> Vec<(usize, usize)> {
     (paragraphs.iter().enumerate())
         .flat_map(|(cell_para_idx, paragraph)| {
-            let first = usize::from(cell_para_idx == 0 || !with_openings);
-            (first..paragraph.line_segs.len())
+            (usize::from(cell_para_idx == 0)..paragraph.line_segs.len())
                 .filter(|&line| paragraph.line_segs[line].vertical_pos == 0)
                 .map(move |line| (cell_para_idx, line))
         })
         .collect()
+}
+
+/// 본문 문단 하나의 표 칸 글을 그린 쪽. 칸까지의 경로마다 (글 조각의 첫 글자 자리, 쪽)을 쪽 순서로 둔다.
+/// 처음 물을 때 쪽 그림에서 한 번만 모은다.
+type RunPages = Option<HashMap<Vec<(usize, usize, usize)>, Vec<(usize, u32)>>>;
+
+fn collect_run_pages(
+    node: &RenderNode,
+    host: (usize, usize),
+    page: u32,
+    out: &mut HashMap<Vec<(usize, usize, usize)>, Vec<(usize, u32)>>,
+) {
+    if node.node_type.is_page_area() {
+        return;
+    }
+    if let RenderNodeType::TextRun(run) = &node.node_type {
+        if let (Some(cell), Some(start)) = (&run.cell_context, run.char_start) {
+            if (run.section_index, cell.parent_para_index) == (Some(host.0), host.1)
+                && !cell.in_textbox
+            {
+                let path = (cell.path.iter())
+                    .map(|at| (at.control_index, at.cell_index, at.cell_para_index))
+                    .collect();
+                out.entry(path).or_default().push((start, page));
+            }
+        }
+    }
+    for child in &node.children {
+        collect_run_pages(child, host, page, out);
+    }
 }
 
 /// 칸 줄이 위에서 아래로만 이어지는가(되감김이 이미 있는 칸은 그 원점을 그대로 둔다).
@@ -45,6 +76,7 @@ impl DocumentCore {
         let edited = self.effective_layout_profile().session_edited();
         for (section_idx, section) in self.document.sections.iter().enumerate() {
             for (para_idx, paragraph) in section.paragraphs.iter().enumerate() {
+                let mut pages = None;
                 for (control_idx, control) in paragraph.controls.iter().enumerate() {
                     if let Control::Table(table) = control {
                         self.collect_nested_row_page_starts(
@@ -52,6 +84,7 @@ impl DocumentCore {
                             table,
                             edited,
                             &mut vec![(control_idx, 0, 0)],
+                            &mut pages,
                             &mut starts,
                         );
                     }
@@ -67,6 +100,7 @@ impl DocumentCore {
         table: &Table,
         edited: bool,
         path: &mut Vec<(usize, usize, usize)>,
+        pages: &mut RunPages,
         starts: &mut Vec<NestedRowPageStart>,
     ) {
         // 편집한 행 뒤의 행도 화면에서 글줄 사이로 나뉘므로 그 자리를 함께 적는다.
@@ -93,7 +127,14 @@ impl DocumentCore {
                     && continuous_lines(&cell.paragraphs[first..])
             }) {
                 let mut found = Vec::new();
-                self.collect_cell_page_starts(host, path, &cell.paragraphs, first, &mut found);
+                self.collect_cell_page_starts(
+                    host,
+                    path,
+                    &cell.paragraphs,
+                    first,
+                    pages,
+                    &mut found,
+                );
                 // 이미 원점에 있는 줄은 고칠 것이 없다. 남기면 되감김을 풀라는 뜻이 된다.
                 starts.extend(
                     found.into_iter().filter(|start| {
@@ -101,25 +142,22 @@ impl DocumentCore {
                     }),
                 );
             } else if edited
-                && if path.len() > 1 {
-                    table.row_count == 1
-                } else {
-                    self.table_text_reflowed_path_exists(host.0, host.1, path[0].0)
-                        && cell
-                            .paragraphs
-                            .iter()
-                            .all(crate::renderer::cell_paragraph_keeps_stored_line_frame)
-                }
+                && path.len() == 1
+                && self.table_text_reflowed_path_exists(host.0, host.1, path[0].0)
+                && cell
+                    .paragraphs
+                    .iter()
+                    .all(crate::renderer::cell_paragraph_keeps_stored_line_frame)
             {
-                // 다른 곳을 고쳐 쪽이 밀리면 한 행 표와 본문 표 글 칸의 옛 되감김은 쪽 가운데에 온다. 남겨 두면 다시 열
-                // 때 그 줄에서 쪽을 끊는다. 본문 표에는 한/글처럼 새 쪽의 첫 줄도 적는다. 칸 나누기처럼 화면이 저장
-                // 쪽 자리를 그대로 따르는 본문 표는 고치지 않는다.
-                let body = path.len() == 1;
-                let rewound = rewound_lines(&cell.paragraphs, body);
+                // 줄을 넣어 쪽이 밀린 본문 표 글 칸의 옛 되감김은 쪽 가운데에 온다. 남겨 두면 다시 열 때 그 줄에서 쪽을
+                // 끊는다. 한/글처럼 새 쪽의 첫 줄도 적는다. 칸 나누기처럼 화면이 저장 쪽 자리를 그대로 따르는 표는
+                // 고치지 않는다. 고치지 않은 표 안의 한 행 표는 바깥 칸의 쪽 자리와 함께 저장된 그대로 둔다. 안쪽
+                // 되감김만 풀면 바깥 칸이 쪽 끝이라고 적은 자리에 그 행이 통째로 남아 마지막 줄이 잘린다.
+                let rewound = rewound_lines(&cell.paragraphs);
                 let mut kept = Vec::new();
                 if !rewound.is_empty()
                     && self
-                        .collect_cell_page_starts(host, path, &cell.paragraphs, 0, &mut kept)
+                        .collect_cell_page_starts(host, path, &cell.paragraphs, 0, pages, &mut kept)
                         .is_some()
                 {
                     let stale = (rewound.into_iter())
@@ -128,7 +166,7 @@ impl DocumentCore {
                         stale.map(|(para, line)| (host.0, host.1, path.to_vec(), para, line)),
                     );
                     starts.extend(kept.into_iter().filter(|start| {
-                        body && cell.paragraphs[start.3].line_segs[start.4].vertical_pos != 0
+                        cell.paragraphs[start.3].line_segs[start.4].vertical_pos != 0
                     }));
                 }
             }
@@ -137,7 +175,9 @@ impl DocumentCore {
                     if let Control::Table(child) = control {
                         path.last_mut().expect("경로는 표마다 한 항목").2 = cell_para_idx;
                         path.push((control_idx, 0, 0));
-                        self.collect_nested_row_page_starts(host, child, edited, path, starts);
+                        self.collect_nested_row_page_starts(
+                            host, child, edited, path, pages, starts,
+                        );
                         path.pop();
                     }
                 }
@@ -145,7 +185,7 @@ impl DocumentCore {
         }
     }
 
-    /// 칸 줄마다 놓인 쪽을 캐럿 자리로 읽어, `first` 문단부터 앞 줄보다 뒤 쪽에서 시작하는 줄을 모은다.
+    /// 칸 줄마다 놓인 쪽을 쪽 그림에서 읽어, `first` 문단부터 앞 줄보다 뒤 쪽에서 시작하는 줄을 모은다.
     /// 자리를 읽지 못한 줄이 있으면 거기서 멈추고 None이다.
     fn collect_cell_page_starts(
         &self,
@@ -153,26 +193,26 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         paragraphs: &[Paragraph],
         first: usize,
+        pages: &mut RunPages,
         starts: &mut Vec<NestedRowPageStart>,
     ) -> Option<()> {
+        let pages = pages.get_or_insert_with(|| {
+            let mut out = HashMap::new();
+            for page in self
+                .find_pages_for_paragraph(section_idx, para_idx)
+                .unwrap_or_default()
+            {
+                if let Ok(tree) = self.shared_page_tree_cached(page) {
+                    collect_run_pages(&tree.root, (section_idx, para_idx), page, &mut out);
+                }
+            }
+            out
+        });
+        let mut at = path.to_vec();
         let mut previous_page = None;
         for (cell_para_idx, paragraph) in paragraphs.iter().enumerate() {
-            let json = path
-                .iter()
-                .enumerate()
-                .map(|(depth, &(control, cell, cell_para))| {
-                    let cell_para = if depth + 1 == path.len() {
-                        cell_para_idx
-                    } else {
-                        cell_para
-                    };
-                    format!(
-                        r#"{{"controlIndex":{control},"cellIndex":{cell},"cellParaIndex":{cell_para}}}"#
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            let json = format!("[{json}]");
+            at.last_mut()?.2 = cell_para_idx;
+            let runs = pages.get(&at);
             for (line_idx, line) in paragraph.line_segs.iter().enumerate() {
                 let char_at = |start: u32| {
                     paragraph
@@ -195,11 +235,30 @@ impl DocumentCore {
                 } else {
                     line_start
                 };
-                let page = self
-                    .get_cursor_rect_by_path_native(section_idx, para_idx, &json, char_offset)
-                    .ok()
-                    .and_then(|rect| serde_json::from_str::<serde_json::Value>(&rect).ok())
-                    .and_then(|rect| rect["pageIndex"].as_u64())?;
+                let drawn = crate::document_core::text_to_logical_offset;
+                let (from, to) = (drawn(paragraph, line_start), drawn(paragraph, line_end));
+                let page = runs
+                    .and_then(|runs| {
+                        runs.iter()
+                            .filter(|&&(start, _)| (from..to.max(from + 1)).contains(&start))
+                            .map(|&(_, page)| u64::from(page))
+                            .min()
+                    })
+                    // 글 조각이 없는 줄(표만 든 줄)은 캐럿 자리로 읽는다.
+                    .or_else(|| {
+                        let entries: Vec<_> = at.iter().map(|(control, cell, cell_para)| {
+                            format!(r#"{{"controlIndex":{control},"cellIndex":{cell},"cellParaIndex":{cell_para}}}"#)
+                        }).collect();
+                        self.get_cursor_rect_by_path_native(
+                            section_idx,
+                            para_idx,
+                            &format!("[{}]", entries.join(",")),
+                            drawn(paragraph, char_offset),
+                        )
+                        .ok()
+                        .and_then(|rect| serde_json::from_str::<serde_json::Value>(&rect).ok())
+                        .and_then(|rect| rect["pageIndex"].as_u64())
+                    })?;
                 if cell_para_idx >= first && previous_page.is_some_and(|previous| page > previous) {
                     starts.push((
                         section_idx,

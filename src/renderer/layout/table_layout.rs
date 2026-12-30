@@ -20176,7 +20176,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                     .collect();
                 let stored_split_row_child = stored_frame_tail_before_next_para
                     && self.profile.get().hwp5_stored_pagination_layout()
-                    && !self.profile.get().session_edited()
                     && nested_tables.len() == 1
                     && nested_tables[0].row_count == 1
                     && nested_tables[0].cells.len() > 1

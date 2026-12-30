@@ -282,6 +282,76 @@ fn rows_put_into_a_split_table_save_the_height_of_its_new_first_page() {
     assert_eq!(everywhere(&core, DocumentCore::page_count), [9; 3]);
 }
 
+/// 모든 표 칸(칸 안의 표까지)에 그린 글자 수와 문서에 든 글자 수. 빈칸과 종이 아래로 나간 글은 세지 않는다.
+fn table_text_drawn_and_written(core: &DocumentCore) -> (usize, usize) {
+    fn written(paragraphs: &[rhwp::model::paragraph::Paragraph]) -> usize {
+        (paragraphs.iter().flat_map(|para| &para.controls))
+            .filter_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .flat_map(|table| &table.cells)
+            .map(|cell| {
+                let own = (cell.paragraphs.iter())
+                    .flat_map(|para| para.text.chars())
+                    .filter(|c| !c.is_whitespace())
+                    .count();
+                own + written(&cell.paragraphs)
+            })
+            .sum()
+    }
+    let mut drawn = 0;
+    for page in 0..core.page_count() {
+        let info: serde_json::Value =
+            serde_json::from_str(&core.get_page_info_native(page).unwrap()).unwrap();
+        drawn += (runs(core, page).iter())
+            .filter(|run| run["cellPath"].is_array() && run["y"].as_f64() < info["height"].as_f64())
+            .flat_map(|run| run["text"].as_str().unwrap().chars())
+            .filter(|c| !c.is_whitespace())
+            .count();
+    }
+    let sections = &core.document().sections;
+    (drawn, sections.iter().map(|s| written(&s.paragraphs)).sum())
+}
+
+#[test]
+fn an_edit_in_one_table_keeps_all_text_of_the_tables_after_it() {
+    // 앞 표를 고쳐 쪽이 밀리면 뒤 표에 든 한 행 자식 표의 줄이 화면이나 저장본에서 사라졌다.
+    let edits: [(&str, fn(&mut DocumentCore, At, usize)); 5] = [
+        ("글자", |core, (s, p, c), cell| {
+            core.insert_text_in_cell_native(s, p, c, cell, 0, 0, "가")
+                .unwrap();
+        }),
+        ("줄 셋 넣기", |core, (s, p, c), _| {
+            for _ in 0..3 {
+                core.insert_table_row_native(s, p, c, 0, false).unwrap();
+            }
+        }),
+        ("엔터 다섯", |core, (s, p, c), cell| {
+            for _ in 0..5 {
+                core.split_paragraph_in_cell_native(s, p, c, cell, 0, 0, None)
+                    .unwrap();
+            }
+        }),
+        ("긴 글", |core, (s, p, c), cell| {
+            core.insert_text_in_cell_native(s, p, c, cell, 0, 0, &"가나다라마바사 ".repeat(80))
+                .unwrap();
+        }),
+        ("가운데 줄 지우기", |core, (s, p, c), _| {
+            core.delete_table_row_native(s, p, c, 11).unwrap();
+        }),
+    ];
+    for (name, edit) in edits {
+        let mut core = open("samples/issue10914/one-cell-row-list-table.hwp");
+        let at = first_table(&core);
+        let cell = table(&core, at).cells.len() / 2;
+        edit(&mut core, at, cell);
+        for (drawn, written) in everywhere(&core, table_text_drawn_and_written) {
+            assert_eq!(drawn, written, "{name}");
+        }
+    }
+}
+
 #[test]
 fn an_old_page_start_in_a_one_row_child_does_not_cut_a_moved_page() {
     // 앞 표에 줄을 넣어 쪽이 밀려도 한 행 자식 표에 적힌 옛 쪽 맨 앞이 남아, 다시 열면 그 줄에서 쪽을 끊었다.
