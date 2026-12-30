@@ -204,6 +204,9 @@ pub struct Table {
     /// 셀 구성·글 방향을 바꾸면 [`Table::invalidate_layout_page_break`] 로 비운다.
     #[serde(skip)]
     pub layout_page_break_cache: LayoutPageBreakCache,
+    /// 이 세션에서 새로 만든 표인가. 파일에서 읽은 표는 한컴이 정한 쪽 조각을 지킨다. 저장하지 않는다.
+    #[serde(skip)]
+    pub made_in_session: bool,
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어

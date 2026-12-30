@@ -26,11 +26,13 @@ impl LayoutEngine {
         ) && self.indexed_stored_row_boxes_exceed_object_frame(table)
     }
 
-    /// 쪽마다 닫는 행이 바깥 아래 여백까지 쓰는 표인가. 저장 조각 높이를 가진 표와, 전체 높이를 가진 채 행 사이에서
-    /// 나뉘는 자리차지 표다. 뒤의 표는 저장하면 첫 조각 높이를 가지므로 다시 열어도 같은 행에서 닫혀야 한다.
+    /// 쪽마다 닫는 행이 바깥 아래 여백까지 쓰는 표인가. 저장 조각 높이를 가진 표와, 이 세션에서 만들어 전체
+    /// 높이를 가진 자리차지 표다. 뒤의 표는 저장하면 첫 조각 높이를 가지므로 다시 열어도 같은 행에서 닫혀야 한다.
+    /// 전체 높이로 읽은 표는 한컴이 정한 쪽 조각이 따로 있으므로 넣지 않는다.
     pub(crate) fn table_rows_reach_outer_bottom(&self, table: &Table) -> bool {
         self.table_uses_stored_fragment_coordinates(table)
-            || (table.row_count > 1
+            || (table.made_in_session
+                && table.row_count > 1
                 && crate::renderer::float_placement::is_para_topbottom_float(&table.common)
                 && !self.indexed_stored_row_boxes_exceed_object_frame(table))
     }
