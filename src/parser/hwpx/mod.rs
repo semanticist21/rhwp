@@ -14,6 +14,7 @@ pub mod content;
 pub(crate) mod contract_streams;
 mod crypto;
 pub mod header;
+mod lost_fills;
 mod package_paths;
 pub mod reader;
 pub mod section;
@@ -555,7 +556,12 @@ fn canonicalize_bin_item_refs(
     bin_data_items: &mut Vec<content::PackageItem>,
     entries: &package_paths::Entries,
 ) -> String {
-    let mut xml = canonicalize_bin_item_refs_where(xml, bin_data_items, entries, |_| true);
+    let mut absent = Vec::new();
+    let mut xml =
+        canonicalize_bin_item_refs_where(xml, bin_data_items, entries, |_| true, &mut absent);
+    for id in absent {
+        super::partial_read::mark_missing(&format!("BinData/{id}"), &"목록에도 파일 안에도 없다");
+    }
     if xml.contains("chartIDRef=") {
         // 차트는 번호가 아니라 경로로 찾으므로 다른 차트와 바뀌지 않는다. 없는 것만 알린다.
         xml = canonicalize_ref_attr(&xml, "chartIDRef=\"", |_| true, &mut |path| {
@@ -572,22 +578,27 @@ fn canonicalize_bin_item_refs(
 /// 이 참조도 숫자만 뽑아 쓰므로 매니페스트 이름 번호가 위치와 어긋나면(rhwp 가 내보낸
 /// `image2`…`image12` 처럼 구멍이 있는 이름 포함) 다른 그림을 가리키거나 사라진다.
 /// 글꼴 참조는 매니페스트 ID 를 그대로 찾으므로(`resolve_embedded_font_references`) 두지 않는다.
-fn canonicalize_header_image_refs(
-    xml: &str,
+/// 파일 안에 없는 그림은 그 모양을 쓰는 곳에서 알리도록 돌려준다.
+fn canonicalize_header_image_refs<'a>(
+    xml: &'a str,
     bin_data_items: &mut Vec<content::PackageItem>,
     entries: &package_paths::Entries,
-) -> String {
-    canonicalize_bin_item_refs_where(xml, bin_data_items, entries, |tag| {
-        matches!(tag.rsplit(':').next(), Some("img" | "image"))
-    })
+) -> (String, lost_fills::LostFills<'a>) {
+    let mut absent = Vec::new();
+    let image = |tag: &str| matches!(tag.rsplit(':').next(), Some("img" | "image"));
+    let changed =
+        canonicalize_bin_item_refs_where(xml, bin_data_items, entries, image, &mut absent);
+    (changed, lost_fills::LostFills::find(xml, &absent))
 }
 
-/// `binaryItemIDRef` 를 담은 요소 이름이 `rewrite_tag` 를 만족할 때만 다시 쓴다.
+/// `binaryItemIDRef` 를 담은 요소 이름이 `rewrite_tag` 를 만족할 때만 다시 쓴다. 가리키는 파일이 없는
+/// 참조는 비우고 `absent`에 담는다.
 fn canonicalize_bin_item_refs_where(
     xml: &str,
     bin_data_items: &mut Vec<content::PackageItem>,
     entries: &package_paths::Entries,
     rewrite_tag: impl Fn(&str) -> bool,
+    absent: &mut Vec<String>,
 ) -> String {
     let name = |index: usize| format!("image{}", index + 1);
     let mut canonical: HashMap<String, String> = bin_data_items
@@ -616,10 +627,7 @@ fn canonicalize_bin_item_refs_where(
                 }))
             }
             None => {
-                super::partial_read::mark_missing(
-                    &format!("BinData/{id}"),
-                    &"목록에도 파일 안에도 없다",
-                );
+                absent.push(id.to_owned());
                 String::new()
             }
         };
@@ -679,10 +687,12 @@ fn attach_hwpx_master_page(
     master_page_href: &str,
     bin_data_items: &mut Vec<content::PackageItem>,
     entries: &package_paths::Entries,
+    lost_fills: &mut lost_fills::LostFills,
     visibility: &tracked_changes::Visibility,
 ) -> Result<bool, HwpxError> {
     match reader.read_file(master_page_href) {
         Ok(master_page_xml) => {
+            lost_fills.report_used(&master_page_xml);
             let (xml, projected) = visibility.apply(canonicalize_bin_item_refs(
                 &master_page_xml,
                 bin_data_items,
@@ -882,8 +892,11 @@ fn parse_hwpx_package(
         .find(|(path, _)| path == "version.xml")
         .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
         .is_some_and(physical_para_margin_units_from_version);
+    let (canonical_header, mut lost_fills) =
+        canonicalize_header_image_refs(&header_xml, &mut package_info.bin_data_items, &entries);
+    lost_fills.report_used(&header_xml);
     let (mut doc_info, doc_properties) = header::parse_hwpx_header_with_plain_margin_units(
-        &canonicalize_header_image_refs(&header_xml, &mut package_info.bin_data_items, &entries),
+        &canonical_header,
         physical_plain_margin,
     )?;
     use crate::model::document_compatibility::DocumentCompatibility;
@@ -1041,6 +1054,7 @@ fn parse_hwpx_package(
                 continue;
             }
         };
+        lost_fills.report_used(&section_xml);
         let stored_xml_digest = hwp3_page_ownership
             .as_ref()
             .map(|_| crate::model::hwp3_page_ownership::digest(section_xml.as_bytes()));
@@ -1102,6 +1116,7 @@ fn parse_hwpx_package(
                         master_page_href,
                         &mut package_info.bin_data_items,
                         &entries,
+                        &mut lost_fills,
                         &tracking_visibility,
                     )? {
                         attached_master_page_count += 1;
@@ -1119,6 +1134,7 @@ fn parse_hwpx_package(
                                     master_page_href,
                                     &mut package_info.bin_data_items,
                                     &entries,
+                                    &mut lost_fills,
                                     &tracking_visibility,
                                 )?;
                             }
@@ -1532,7 +1548,8 @@ mod tests {
                 r#"<hc:img binaryItemIDRef="image1"/><hh:font binaryItemIDRef="font1"/>"#,
                 &mut items,
                 &entries,
-            ),
+            )
+            .0,
             r#"<hc:img binaryItemIDRef=""/><hh:font binaryItemIDRef="font1"/>"#
         );
     }

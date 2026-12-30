@@ -547,6 +547,29 @@ fn a_picture_the_list_lost_is_never_replaced_by_another() {
 }
 
 #[test]
+fn a_lost_background_picture_is_named_only_where_the_text_uses_it() {
+    let mut package = Package::new();
+    // 모양 번호는 목록의 차례다.
+    let id = package.text(HEADER).matches("<hh:borderFill ").count() + 1;
+    package.edit(HEADER, |xml| {
+        let fill = r#"<hh:borderFill id="NEW" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"><hc:fillBrush><hc:imgBrush mode="TOTAL"><hc:img binaryItemIDRef="image9" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/></hc:imgBrush></hc:fillBrush></hh:borderFill>"#;
+        xml.replace("</hh:borderFills>", &format!("{}</hh:borderFills>", fill.replace("NEW", &id.to_string())))
+    });
+    // 저장기는 안 쓰는 그림을 빼고 그 그림을 가리키는 모양은 남긴다.
+    assert_whole(&package, "안 쓰는 배경");
+    package.edit(S1, |xml| {
+        xml.replacen(
+            r#"borderFillIDRef="1""#,
+            &format!(r#"borderFillIDRef="{id}""#),
+            1,
+        )
+    });
+    let parsed = package.open("쓰는 배경");
+    assert_eq!(parsed.missing_parts, ["BinData/image9"]);
+    assert_saves(&package, "쓰는 배경");
+}
+
+#[test]
 fn picture_names_match_in_every_written_form() {
     let base = Package::new();
     for (listed, stored) in [
