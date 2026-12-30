@@ -1455,7 +1455,7 @@ impl LayoutEngine {
             let cell_w = row_col_x.cell_width(r, c, end_col, cell_spacing);
             let frame_cell_w = self
                 .paragraph_frame_width_override(cell, table)
-                .unwrap_or(cell_w);
+                .map_or(cell_w, |width| row_col_x.drawn_paragraph_width(width));
             let cell_h = row_y[end_row] - row_y[r] - cell_spacing;
 
             let cell_id = tree.next_id();

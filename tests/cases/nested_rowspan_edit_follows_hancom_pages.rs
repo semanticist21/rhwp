@@ -878,3 +878,42 @@ fn a_merged_cell_that_runs_past_the_page_keeps_its_text_on_the_page() {
         );
     }
 }
+
+/// 바깥 칸보다 넓은 안쪽 표는 그 칸에 맞춰 줄여 그린다. 글도 줄인 칸 안에서 끝나야 한다.
+#[test]
+fn right_aligned_text_stays_inside_a_nested_table_shrunk_to_its_cell() {
+    fn walk(node: &RenderNode, cell: Option<(u32, f64)>, out: &mut Vec<(u32, String, f64)>) {
+        let cell = match &node.node_type {
+            RenderNodeType::TableCell(found) => found
+                .model_cell_index
+                .map(|index| (index, node.bbox.x + node.bbox.width)),
+            _ => cell,
+        };
+        if let (RenderNodeType::TextRun(run), Some((index, right))) = (&node.node_type, cell) {
+            if !run.text.trim().is_empty() {
+                out.push((
+                    index,
+                    run.text.clone(),
+                    node.bbox.x + node.bbox.width - right,
+                ));
+            }
+        }
+        for child in &node.children {
+            walk(child, cell, out);
+        }
+    }
+    let doc = open("cell-spacing-600");
+    let mut runs = Vec::new();
+    walk(
+        &doc.build_page_render_tree(3).expect("4쪽").root,
+        None,
+        &mut runs,
+    );
+    let last_rows: Vec<_> = runs
+        .iter()
+        .filter(|(cell, ..)| [55, 56].contains(cell))
+        .collect();
+    assert!(!last_rows.is_empty());
+    let outside: Vec<_> = last_rows.iter().filter(|(.., past)| *past > 0.5).collect();
+    assert!(outside.is_empty(), "{outside:?}");
+}

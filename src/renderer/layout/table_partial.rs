@@ -1218,7 +1218,7 @@ impl LayoutEngine {
                 row_col_x.cell_width(cell_row.min(row_count - 1), cell_col, end_col, cell_spacing);
             let frame_cell_w = self
                 .paragraph_frame_width_override(cell, table)
-                .unwrap_or(cell_w);
+                .map_or(cell_w, |width| row_col_x.drawn_paragraph_width(width));
 
             // 행 높이: 병합 셀의 경우 렌더링 범위 내의 행만 합산
             let mut cell_h = 0.0;
