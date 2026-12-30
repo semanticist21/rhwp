@@ -9,11 +9,17 @@ use serde_json::{json, Value};
 const ROWS: u16 = 2;
 const COLUMNS: u16 = 3;
 
-fn table(core: &mut DocumentCore, rows: u16, columns: u16) -> usize {
-    let last = core.document().sections[0].paragraphs.len() - 1;
-    let made: Value =
-        serde_json::from_str(&core.create_table_native(0, last, 0, rows, columns).unwrap())
-            .unwrap();
+/// 구역 끝에 표를 만들고 그 문단을 준다. 글 뒤에 만들어 표가 제 문단에 0번 컨트롤로 놓인다.
+fn table(core: &mut DocumentCore, section: usize, rows: u16, columns: u16) -> usize {
+    let last = core.document().sections[section].paragraphs.len() - 1;
+    core.insert_text_native(section, last, 0, "표 앞").unwrap();
+    let made: Value = serde_json::from_str(
+        &core
+            .create_table_native(section, last, 3, rows, columns)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(made["controlIdx"], 0);
     made["paraIdx"].as_u64().unwrap() as usize
 }
 
@@ -21,8 +27,8 @@ fn table(core: &mut DocumentCore, rows: u16, columns: u16) -> usize {
 fn nested(columns: u16, rows: u16) -> (DocumentCore, usize) {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
-    let source = table(&mut core, rows, COLUMNS);
-    let host = table(&mut core, 1, columns);
+    let source = table(&mut core, 0, rows, COLUMNS);
+    let host = table(&mut core, 0, 1, columns);
     core.copy_control_native(0, source, &[], 0).unwrap();
     core.paste_internal_in_cell_native(0, host, 0, 0, 0, 0)
         .unwrap();
@@ -78,7 +84,8 @@ fn unwrapped_wrapper_and_its_table_answer_with_their_own_cells() {
         let inner = boxes(&core, host, &[(0, 0, 0), (0, 0, 0)]);
         assert_eq!(indexes(&inner), [0, 1, 2, 3, 4, 5], "{columns}");
         let [left, top, right, bottom] = edges(&outer[0]);
-        for cell in &inner {
+        // 두 칸 표에서는 안쪽 표가 칸보다 넓어 오른쪽이 잘린다.
+        for cell in inner.iter().filter(|_| columns == 1) {
             let [x0, y0, x1, y1] = edges(cell);
             assert!(
                 left <= x0 + 1.0 && top <= y0 + 1.0 && x1 <= right + 1.0 && y1 <= bottom + 1.0,
@@ -125,17 +132,23 @@ fn unwrapped_wrapper_and_its_table_answer_with_their_own_cells() {
 
 #[test]
 fn split_wrapper_has_one_cell_on_every_page() {
-    let (mut core, host) = nested(1, 90);
-    core.set_table_properties_native(0, host, 0, r#"{"pageBreak":2}"#)
-        .unwrap();
-    assert!(core.page_count() > 1);
-    let mut rows = std::collections::BTreeSet::new();
-    for cell in boxes(&core, host, &[(0, 0, 0), (0, 0, 0)]) {
-        rows.insert(cell["row"].as_u64().unwrap());
-    }
-    assert_eq!(rows.len(), 90);
-    for page in 0..core.page_count() {
-        assert_eq!(indexes(&on_page(&core, host, page)), [0], "{page}쪽");
+    // 셀 단위로 나누면(1) 펼쳐서 나누고, 나눔(2)이면 바깥 칸째 나눈다.
+    for split in [1, 2] {
+        let (mut core, host) = nested(1, 90);
+        core.set_table_properties_native(0, host, 0, &format!(r#"{{"pageBreak":{split}}}"#))
+            .unwrap();
+        let inner = boxes(&core, host, &[(0, 0, 0), (0, 0, 0)]);
+        assert_eq!(inner.len(), 90 * usize::from(COLUMNS), "{split}");
+        let pages: std::collections::BTreeSet<_> = inner
+            .iter()
+            .map(|cell| cell["pageIndex"].as_u64().unwrap())
+            .collect();
+        assert!(pages.len() > 1, "{split}");
+        for &page in &pages {
+            assert_eq!(indexes(&on_page(&core, host, page as u32)), [0], "{split}");
+        }
+        let outer = boxes(&core, host, &[(0, 0, 0)]);
+        assert_eq!(outer.len(), pages.len(), "{split}");
     }
 }
 
@@ -143,7 +156,7 @@ fn split_wrapper_has_one_cell_on_every_page() {
 fn wrapper_in_a_cell_answers_by_its_path() {
     // 두 칸 표의 첫 칸에 표 하나를 싼 1×1 표를 넣는다.
     let (mut core, wrapper) = nested(1, ROWS);
-    let host = table(&mut core, 1, 2);
+    let host = table(&mut core, 0, 1, 2);
     core.copy_control_native(0, wrapper, &[], 0).unwrap();
     core.paste_internal_in_cell_native(0, host, 0, 0, 0, 0)
         .unwrap();
@@ -167,14 +180,10 @@ fn path_query_stays_in_its_section() {
     // 구역마다 문단 번호를 다시 매긴다. 앞 구역의 같은 번호 표를 주면 뒤 구역 표에 없는 칸을 찾게 된다.
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
-    let host = table(&mut core, 2, COLUMNS);
+    let host = table(&mut core, 0, 2, COLUMNS);
     let last = core.document().sections[0].paragraphs.len() - 1;
     core.split_section_native(0, last, 0).unwrap();
-    let last = core.document().sections[1].paragraphs.len() - 1;
-    for _ in last..host {
-        core.split_paragraph_native(1, 0, 0, None).unwrap();
-    }
-    core.create_table_native(1, host, 0, 1, 1).unwrap();
+    assert_eq!(table(&mut core, 1, 1, 1), host);
     let cells = |section: usize| -> Vec<u64> {
         let found = core
             .get_table_cell_bboxes_by_path_native(

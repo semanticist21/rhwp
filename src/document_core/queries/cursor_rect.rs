@@ -5466,7 +5466,7 @@ impl DocumentCore {
             page_idx: usize,
             result: &mut Vec<String>,
         ) -> bool {
-            // Table 노드를 발견하면 자식 TableCell 중 TextRun의 cell_context가 경로와 일치하는지 확인
+            // Table 노드를 발견하면 그 주소나 자식 TableCell 중 TextRun의 cell_context가 경로와 일치하는지 확인
             if let RenderNodeType::Table(ref table) = node.node_type {
                 fn matches_path(
                     ctx: &CellContext,
@@ -5508,20 +5508,19 @@ impl DocumentCore {
                     false
                 }
 
-                // 펼친 래퍼의 칸에는 글이 없으므로 표의 주소로 견준다.
-                let wrapper = node.transparent_wrapper
-                    && match &table.cell_context {
-                        Some(ctx) => matches_path(ctx, parent_para, path),
-                        None => {
-                            table.para_index == Some(parent_para)
-                                && matches!(path, [(control, ..)] if table.control_index == Some(*control))
-                        }
-                    };
+                // 표나 그림만 든 칸, 펼친 래퍼의 칸에는 글이 없으므로 표의 주소로도 견준다.
+                let addressed = match &table.cell_context {
+                    Some(ctx) => matches_path(ctx, parent_para, path),
+                    None => {
+                        table.para_index == Some(parent_para)
+                            && matches!(path, [(control, ..)] if table.control_index == Some(*control))
+                    }
+                };
                 // 구역마다 문단 번호를 다시 매기므로 다른 구역의 같은 번호 표를 거른다.
                 let own_section = section.is_none()
                     || table.section_index.is_none()
                     || table.section_index == section;
-                if own_section && (wrapper || check_table_match(node, parent_para, path)) {
+                if own_section && (addressed || check_table_match(node, parent_para, path)) {
                     // 편집 영역을 제외한 원래 본문 셀 번호를 유지한다.
                     for (cell_idx, child) in node
                         .children
