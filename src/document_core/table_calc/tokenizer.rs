@@ -206,10 +206,13 @@ fn tokenize_with_spans(input: &str) -> Vec<(Token, Range<usize>)> {
     tokens
 }
 
+/// 셀이 없어진 주소를 옮길 0부터 센 행. 행의 수가 `u16`이라 표는 이 행(`A65536`)에 닿지 못한다.
+const GONE_ROW: u16 = u16::MAX;
+
 /// 표에서 셀이 시작하지 않는 행을 지울 때 식의 셀 주소가 같은 셀을 가리키게 고친 식. 고칠 것이 없으면 없다.
 /// `ctx`는 지우기 전의 표와 식이 든 셀이고, `above`는 경계 번호마다 그 위에 남는 행의 수다. 범위는 남은 행으로 좁히고,
-/// 지운 행만 가리키던 주소와 범위는 표 바로 아래의 없는 행으로 옮긴다. 셀이 없던 자리는 옮겨도 셀이 없으므로 다시 계산한
-/// 값과 오류가 모두 그대로다. 표 밖 주소와 읽을 수 없는 식은 그대로 둔다.
+/// 지운 행만 가리키던 주소와 범위는 어느 표에도 없는 행(`GONE_ROW`)으로 옮긴다. 셀이 없던 자리는 옮겨도 셀이 없으므로
+/// 다시 계산한 값과 오류가 모두 그대로고, 아래에 행을 더해도 되살아나지 않는다. 표 밖 주소와 읽을 수 없는 식은 그대로 둔다.
 ///
 /// 지운 행의 자리는 모두 위에서 시작한 병합 셀이 덮는다. 범위로 자기 셀이나 서로 참조해 값을 내지 않는 식
 /// (`refers_back`)은 범위를 그 병합 셀이 남은 가장 가까운 윗행으로 옮겨 참조를 지킨다. 그러지 않으면 오류나 멈춘 결과가
@@ -238,7 +241,7 @@ pub(crate) fn formula_after_row_removal(
             return text.iter().collect::<String>();
         }
         let column = text.iter().take_while(|ch| !ch.is_ascii_digit());
-        format!("{}{}", column.collect::<String>(), row + 1)
+        format!("{}{}", column.collect::<String>(), u32::from(row) + 1)
     };
     let mut out = String::new();
     let mut copied = 0;
@@ -258,7 +261,7 @@ pub(crate) fn formula_after_row_removal(
             let gone = low > high || above[low] == above[high + 1];
             let range = at - first > 1;
             let place = |row: usize| match row {
-                _ if row >= rows || gone && !(refers_back && range) => above[rows],
+                _ if row >= rows || gone && !(refers_back && range) => GONE_ROW,
                 _ if row == low && !refers_back => above[low],
                 _ => kept_at_or_above(row),
             };
@@ -385,38 +388,47 @@ mod tests {
             ("=SUM(A5:A2)", Some("=SUM(A3:A2)")),
             ("=SUM(?1:?6)+A?", Some("=SUM(?1:?4)+A?")),
             ("=SUM(A?:A3)", Some("=SUM(A?:A2)")),
-            ("=A2+A3", Some("=A5+A2")),
+            ("=A2+A3", Some("=A65536+A2")),
             // 함수 이름·방향·표 밖 주소·읽을 수 없는 식은 그대로다.
             ("=LOG10(A6)+SUM(ABOVE)", Some("=LOG10(A4)+SUM(ABOVE)")),
             ("=A7", None),
             ("=A6#", None),
             // 읽지 못하던 식은 읽을 수 있게 되지 않는다.
-            ("=Z2", Some("=Z5")),
-            ("=MIN(Z2,A3)", Some("=MIN(Z5,A2)")),
-            ("=A2:A2", Some("=A5:A5")),
-            ("=ABS(A5:A5)", None),
-            // 지운 행만 가리키던 주소와 범위는 표 바로 아래의 없는 행으로 옮긴다.
+            ("=Z2", Some("=Z65536")),
+            ("=MIN(Z2,A3)", Some("=MIN(Z65536,A2)")),
+            ("=A2:A2", Some("=A65536:A65536")),
+            ("=ABS(A5:A5)", Some("=ABS(A65536:A65536)")),
+            // 지운 행만 가리키던 주소와 범위는 어느 표에도 없는 행으로 옮긴다.
             (
                 "=SUM(A2:C2)+PRODUCT(A5:C5)",
-                Some("=SUM(A5:C5)+PRODUCT(A5:C5)"),
+                Some("=SUM(A65536:C65536)+PRODUCT(A65536:C65536)"),
             ),
             ("=SUM(A3:C9)+MAX(C9:A5)", Some("=SUM(A2:C9)+MAX(C9:A4)")),
-            ("=PRODUCT(A2,B3)", Some("=PRODUCT(A5,B2)")),
-            ("=PRODUCT(A2:B2, B3)", Some("=PRODUCT(A5:B5, B2)")),
-            ("=avg(B3, A2, A5, C6)", Some("=avg(B2, A5, A5, C4)")),
-            ("=COUNT(B1,A2)*2", Some("=COUNT(B1,A5)*2")),
-            ("=MAX((A2),+A5,-A2,B4)", Some("=MAX((A5),+A5,-A5,B3)")),
-            ("=MIN(A2+1,SUM(A5,A3))", Some("=MIN(A5+1,SUM(A5,A2))")),
-            ("=SUM(A2:A2,B3)", Some("=SUM(A5:A5,B2)")),
-            ("=SUM(A2,A5:C5)", Some("=SUM(A5,A5:C5)")),
-            ("=MIN(A2, A5)+MAX(A2)", Some("=MIN(A5, A5)+MAX(A5)")),
-            ("=SUM(A2)", Some("=SUM(A5)")),
+            ("=PRODUCT(A2,B3)", Some("=PRODUCT(A65536,B2)")),
+            ("=PRODUCT(A2:B2, B3)", Some("=PRODUCT(A65536:B65536, B2)")),
+            ("=avg(B3, A2, A5, C6)", Some("=avg(B2, A65536, A65536, C4)")),
+            ("=COUNT(B1,A2)*2", Some("=COUNT(B1,A65536)*2")),
+            (
+                "=MAX((A2),+A5,-A2,B4)",
+                Some("=MAX((A65536),+A65536,-A65536,B3)"),
+            ),
+            (
+                "=MIN(A2+1,SUM(A5,A3))",
+                Some("=MIN(A65536+1,SUM(A65536,A2))"),
+            ),
+            ("=SUM(A2:A2,B3)", Some("=SUM(A65536:A65536,B2)")),
+            ("=SUM(A2,A5:C5)", Some("=SUM(A65536,A65536:C65536)")),
+            (
+                "=MIN(A2, A5)+MAX(A2)",
+                Some("=MIN(A65536, A65536)+MAX(A65536)"),
+            ),
+            ("=SUM(A2)", Some("=SUM(A65536)")),
             ("=+count((a5))", Some("=+count((a5))")),
             ("=PRODUCT(+B2)", Some("=PRODUCT(+B5)")),
             ("=MAX(A3)", Some("=MAX(A2)")),
             (
                 "=COUNT(A2)+AVG(A2:C2)+PRODUCT(A5,A2)",
-                Some("=COUNT(A5)+AVG(A5:C5)+PRODUCT(A5,A5)"),
+                Some("=COUNT(A65536)+AVG(A65536:C65536)+PRODUCT(A65536,A65536)"),
             ),
         ] {
             let ctx = TableContext {
@@ -459,8 +471,8 @@ mod tests {
         // 값을 내지 않는 식은 지운 행의 자리를 덮던 윗행의 병합 셀을 계속 참조한다. 식은 0부터 0·3행에 있다.
         for (current_row, formula, want) in [
             (0, "=SUM(A2:A3)", "=SUM(A1:A2)"),
-            (0, "=A2+A3", "=A5+A2"),
-            (0, "=SUM(A2,A2:A3)", "=SUM(A5,A1:A2)"),
+            (0, "=A2+A3", "=A65536+A2"),
+            (0, "=SUM(A2,A2:A3)", "=SUM(A65536,A1:A2)"),
             (0, "=SUM(BELOW)", "=SUM(?1:?4)"),
             (3, "=SUM(A3:B5)+SUM(BELOW)", "=SUM(A2:B3)+SUM(?3:?4)"),
             (3, "=SUM(A5:A5,ABOVE)", "=SUM(A3:A3,ABOVE)"),

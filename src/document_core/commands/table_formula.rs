@@ -1170,23 +1170,21 @@ impl DocumentCore {
             .zip(&cyclic)
             .zip(&invalid)
             .map(|((f, &cycle), &invalid)| {
-                if invalid {
-                    return true;
-                }
                 let Some(refs) = &f.refs else {
                     return false;
                 };
-                !cycle
+                // 자기 셀을 참조하는 식의 결과를 손으로 고친 것은 그 식이 쓰는 셀을 고친 것이 아니다.
+                (invalid || !cycle)
                     && (f.text == f.last_result
                         || edited_cell.is_none_or(|edited| {
-                            refs.cells.iter().any(|&r| covers(table, edited, r))
+                            edited != f.cell && refs.cells.iter().any(|&r| covers(table, edited, r))
                         }))
             })
             .collect();
         // 오류로 정해진 식은 먼저 적어, 그 셀을 읽는 앞쪽 식도 새 글로 계산한다.
-        let mut results: Vec<String> = (formulas.iter().zip(&invalid))
-            .map(|(f, &invalid)| {
-                if invalid {
+        let mut results: Vec<String> = (formulas.iter().zip(&invalid).zip(&active))
+            .map(|((f, &invalid), &active)| {
+                if invalid && active {
                     INVALID_RESULT_TEXT.to_string()
                 } else {
                     f.text.clone()

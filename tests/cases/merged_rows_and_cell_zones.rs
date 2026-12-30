@@ -777,7 +777,7 @@ fn formulas_read_the_same_cells_after_empty_rows_are_dropped() {
         (16, "=A4+B4", "=A3+B3"),
         (17, "=SUM(A4:C4)", "=SUM(A3:C3)"),
         (18, "=SUM(A1:C5)", "=SUM(A1:C4)"),
-        (19, "=A3+B4", "=A7+B3"),
+        (19, "=A3+B4", "=A65536+B3"),
     ];
     for (index, formula, _) in &formulas {
         core.set_table_cell_formula(0, para, control, *index, formula, "%g,")
@@ -923,11 +923,11 @@ fn files_with_the_old_row_record_keep_imported_borders_editable() {
             })
             .collect()
     };
-    let want = [
+    let mut want = [
         ("=A3+B3", "30"),
         ("=SUM(A3:C3)", "60"),
         ("=SUM(A1:C4)", "66"),
-        ("=0+B3", "20"),
+        ("=A65536+B3", "20"),
         ("=SUM(A2:B3)", "30"),
     ]
     .map(|(formula, text)| (formula.to_string(), text.to_string()));
@@ -944,6 +944,7 @@ fn files_with_the_old_row_record_keep_imported_borders_editable() {
         .unwrap();
     core.recalculate_table_formulas(0, para, control, None, true)
         .unwrap();
+    want[3].1 = "잘못된 계산식".to_string();
     assert_eq!(formulas(&core), want, "다시 계산");
 }
 
@@ -981,10 +982,10 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
             .collect::<Vec<_>>()
     };
     let want = [
-        ("=MIN(A7,A4)+COUNT(A7:C7,B4)", "잘못된 계산식"),
-        ("=MAX(A7)", "잘못된 계산식"),
+        ("=MIN(A65536,A4)+COUNT(A65536:C65536,B4)", "잘못된 계산식"),
+        ("=MAX(A65536)", "잘못된 계산식"),
         ("=A4+B4", "30"),
-        ("=PRODUCT(A7,B4)", "잘못된 계산식"),
+        ("=PRODUCT(A65536,B4)", "잘못된 계산식"),
     ]
     .map(|(formula, text)| (formula.to_string(), text.to_string()));
     type Edit = fn(&mut DocumentCore, usize, usize);
@@ -1012,6 +1013,131 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
         core.recalculate_table_formulas(0, para, control, None, true)
             .unwrap();
         assert_eq!(formulas(&core), want, "{name}");
+    }
+    // 아래에 줄을 더하고 써도 셀이 없어진 주소는 되살아나지 않는다.
+    let (mut core, para, control) = old_file("old-empty-row-formulas.hwp");
+    for row in [5, 6] {
+        core.insert_table_row_native(0, para, control, row, true)
+            .unwrap();
+        let cell = grid_cell(&core, row + 1, 0);
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "100")
+            .unwrap();
+    }
+    let [hwp, hwpx] = [core.export_hwp_native(), core.export_hwpx_native()]
+        .map(|bytes| DocumentCore::from_bytes(&bytes.unwrap()).unwrap());
+    for (name, mut core) in [("그대로", core), ("hwp", hwp), ("hwpx", hwpx)] {
+        core.recalculate_table_formulas(0, para, control, None, true)
+            .unwrap();
+        assert_eq!(formulas(&core), want, "줄을 더한 뒤 {name}");
+    }
+}
+
+/// 첫 표에서 그 자리에서 시작하는 셀의 번호.
+fn grid_cell(core: &DocumentCore, row: u16, col: u16) -> usize {
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    (found[0].cells.iter())
+        .position(|cell| (cell.row, cell.col) == (row, col))
+        .unwrap()
+}
+
+fn first_table_texts(core: &DocumentCore) -> Vec<String> {
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    (found[0].cells.iter())
+        .map(|cell| cell.paragraphs[0].text.clone())
+        .collect()
+}
+
+/// 셀이 없어졌거나 자기 셀을 참조해 오류인 식도 손으로 고치거나 지운 결과는 그 식이 쓰는 셀을 고칠 때까지 둔다.
+#[test]
+fn a_hand_edited_result_of_a_wrong_formula_is_kept() {
+    type Edit = fn(&mut DocumentCore, usize, &Path);
+    let edits: [(&str, Edit); 3] = [
+        ("=SUM(A4)", |core, para, path| {
+            core.delete_table_row_native(0, para, path[0].0, 3).unwrap();
+        }),
+        ("=SUM(A4)", |core, para, path| {
+            merge(core, para, path, (2, 0, 3, 0))
+        }),
+        ("=SUM(C1:C2)", |core, para, path| {
+            merge(core, para, path, (0, 1, 0, 2))
+        }),
+    ];
+    for (index, (formula, edit)) in edits.into_iter().enumerate() {
+        let (mut core, para, path) = new_table(4, 3);
+        let control = path[0].0;
+        core.insert_text_in_cell_native(0, para, control, 9, 0, 0, "5")
+            .unwrap();
+        core.set_table_cell_formula(0, para, control, 1, formula, "%g")
+            .unwrap();
+        edit(&mut core, para, &path);
+        core.recalculate_table_formulas(0, para, control, None, true)
+            .unwrap();
+        let wrong = first_table_texts(&core)[1].clone();
+        assert_eq!(wrong, "잘못된 계산식", "{index}");
+        core.delete_text_in_cell_native(0, para, control, 1, 0, 0, wrong.chars().count())
+            .unwrap();
+        core.recalculate_table_formulas(0, para, control, Some(1), true)
+            .unwrap();
+        assert_eq!(first_table_texts(&core)[1], "", "{index}: 지운 결과");
+        core.insert_text_in_cell_native(0, para, control, 1, 0, 0, "777")
+            .unwrap();
+        for bytes in [
+            None,
+            Some(core.export_hwp_native()),
+            Some(core.export_hwpx_native()),
+        ] {
+            let mut reopened;
+            let core = match bytes {
+                Some(bytes) => {
+                    reopened = DocumentCore::from_bytes(&bytes.unwrap()).unwrap();
+                    &mut reopened
+                }
+                None => &mut core,
+            };
+            // 고친 셀, 그 뒤 식과 상관없는 A1.
+            for edited in [1, 0] {
+                core.recalculate_table_formulas(0, para, control, Some(edited), true)
+                    .unwrap();
+                assert_eq!(first_table_texts(core)[1], "777", "{index}: {edited}");
+            }
+        }
+    }
+}
+
+/// 모든 줄을 가로로 합쳐 한 칸짜리 표가 되면 B열부터는 셀이 없다. 범위는 그 자리를 건너뛰고 셀 하나를 가리킨 식은 오류다.
+#[test]
+fn formulas_keep_working_after_the_table_becomes_one_column() {
+    let (mut core, para, path) = new_table(7, 3);
+    let control = path[0].0;
+    for (cell, text) in [(0, "1"), (3, "2"), (6, "3")] {
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 0, text)
+            .unwrap();
+    }
+    for (cell, formula) in [
+        (9, "=SUM(A1:C3)"),
+        (12, "=A1+B2"),
+        (15, "=SUM(A1:C1)+A2"),
+        (18, "=MAX(A2,B2,C2)"),
+    ] {
+        core.set_table_cell_formula(0, para, control, cell, formula, "%g")
+            .unwrap();
+    }
+    for row in 0..7 {
+        merge(&mut core, para, &path, (row, 0, row, 2));
+    }
+    assert_eq!(grid(&core).0, (7, 1));
+    core.insert_text_in_cell_native(0, para, control, 0, 0, 1, "00")
+        .unwrap();
+    let [hwp, hwpx] = [core.export_hwp_native(), core.export_hwpx_native()]
+        .map(|bytes| DocumentCore::from_bytes(&bytes.unwrap()).unwrap());
+    let wrong = "잘못된 계산식";
+    for (name, mut core) in [("그대로", core), ("hwp", hwp), ("hwpx", hwpx)] {
+        core.recalculate_table_formulas(0, para, control, Some(0), true)
+            .unwrap();
+        let want = ["100", "2", "3", "105", wrong, "102", wrong];
+        assert_eq!(first_table_texts(&core), want, "{name}");
     }
 }
 
