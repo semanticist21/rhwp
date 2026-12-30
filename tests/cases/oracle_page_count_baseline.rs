@@ -275,6 +275,18 @@ fn partition_rows(
     buckets.into_iter().map(|(_, rows)| rows).collect()
 }
 
+/// 모아 찍기로 적힌 문서는 인쇄 PDF와 견줄 수 없어 원장에 두지 않는다. 한컴 2024(13.0.0.4132) 화면에서 센 쪽수다.
+#[test]
+fn two_up_documents_keep_the_page_count_of_the_hancom_screen() {
+    for (path, pages) in [
+        ("samples/docs1264/weekly_work_plan.hwpx", 21),
+        ("samples/issue10846/disaster-headquarters-annex.hwp", 14),
+    ] {
+        let (got, nup) = measure(&repo_root().join(path)).expect(path);
+        assert_eq!((got, nup), (pages, true), "{path}");
+    }
+}
+
 fn page_counts_do_not_drift_from_hancom_oracle_partition(part: usize) {
     let baseline = load_baseline();
     let root = repo_root();

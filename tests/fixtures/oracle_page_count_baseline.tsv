@@ -1214,7 +1214,6 @@ samples/docs873/road-hierarchy.hwp	96	96
 # 검증한 과거 경로: pdf/issue10914/one-cell-row-list-table-2020.pdf (desktop_hancom_print), 원본·PDF SHA와 쪽수 고정.
 samples/issue10914/one-cell-row-list-table.hwp	10	10
 # 한컴 2024(13.0.0.4132)에서 저장본을 열어 센 쪽수. 측정: 2026-12-30, devel 병합으로 쪽수가 바뀐 표본(hancom.tsv).
-samples/docs1264/weekly_work_plan.hwpx	21	21
 samples/docs1265/kiat_platform_rfp.hwpx	76	76
 samples/docs1271/20618283.hwpx	2	2
 samples/docs1288/1068710.hwpx	32	32
@@ -1226,7 +1225,6 @@ samples/issue10692/deferred-pictures-sum-over-page.hwpx	3	3
 samples/issue10693/square-wrap-then-next-page-short-table.hwpx	2	2
 samples/issue10693/square-wrap-then-next-page-table.hwpx	3	3
 samples/issue10791/regulatory-impact-analysis.hwp	40	40
-samples/issue10846/disaster-headquarters-annex.hwp	14	14
 samples/issue7441/page.hwp	3	3
 samples/issue7857/repacked-base.hwpx	5	5
 samples/issue8832/food.hwp	3	3
