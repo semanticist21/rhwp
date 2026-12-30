@@ -92,7 +92,12 @@ impl DocumentCore {
                     && table.layout_page_break() == TablePageBreak::RowBreak
                     && continuous_lines(&cell.paragraphs[first..])
             }) {
-                self.collect_cell_page_starts(host, path, &cell.paragraphs, first, starts);
+                let mut found = Vec::new();
+                self.collect_cell_page_starts(host, path, &cell.paragraphs, first, &mut found);
+                // 이미 원점에 있는 줄은 고칠 것이 없다. 남기면 되감김을 풀라는 뜻이 된다.
+                starts.extend(found.into_iter().filter(|start| {
+                    cell.paragraphs[start.3].line_segs[start.4].vertical_pos != 0
+                }));
             } else if edited
                 && if path.len() > 1 {
                     table.row_count == 1
