@@ -648,7 +648,8 @@ fn float_table_width_and_cells_survive_and_unmarked_and_inline_tables_keep_decla
         else {
             unreachable!()
         };
-        assert!(table.common.treat_as_char);
+        // 앱에서 복사했거나 글줄에 든 표만 글자처럼 둔다.
+        assert_eq!(table.common.treat_as_char, !marker.is_empty());
         // 한컴 12.30처럼 본문보다 넓게 선언한 표도 줄이지 않는다.
         assert_eq!(table.common.width, 61003);
         assert_eq!(
@@ -873,7 +874,8 @@ fn parsed_float_ids_are_fresh_across_existing_siblings_and_child_contexts() {
                 .export_control_html_native(0, 1, &[], outer_index)
                 .unwrap();
             assert_eq!(html.matches("data-rhwp-paragraph=\"objects\"").count(), 2);
-            assert_eq!(metadata_values(&html).len(), 4);
+            // 개체 넷과, 한컴처럼 띄운 바깥 표
+            assert_eq!(metadata_values(&html).len(), 5);
             assert_eq!(format!("{:?}", target.document()), before);
             assert_eq!(target.serialize_event_log(), events);
             let mut recopied = blank();

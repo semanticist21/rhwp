@@ -1079,7 +1079,17 @@ impl DocumentCore {
                     .ok(),
                 path[path.len() - 1].1,
             );
-            let mut parsed = self.parse_html_to_paragraphs(html, width)?;
+            self.html_tables_inline =
+                self.document
+                    .sections
+                    .get(section_idx)
+                    .is_some_and(|section| {
+                        Self::cell_path_terminates_at_textbox(section, parent_para_idx, path)
+                            .is_ok_and(|text_box| text_box)
+                    });
+            let parsed = self.parse_html_to_paragraphs(html, width);
+            self.html_tables_inline = false;
+            let mut parsed = parsed?;
             super::clipboard::place_floats_for_note(&mut parsed);
             parsed
         };
@@ -1384,13 +1394,18 @@ impl DocumentCore {
                                     let parsed_count = paragraphs.len();
                                     let para_shape_id = para.para_shape_id;
                                     paragraphs.push(para);
-                                    self.parse_table_html_at_depth(
+                                    // 앱이 글줄에 든 표로 적은 것이다. 배치 속성이 없어도 글자처럼 둔다.
+                                    let inline =
+                                        std::mem::replace(&mut self.html_tables_inline, true);
+                                    let parsed = self.parse_table_html_at_depth(
                                         &mut paragraphs,
                                         &run,
                                         width,
                                         depth,
                                         Some(para_shape_id),
-                                    )?;
+                                    );
+                                    self.html_tables_inline = inline;
+                                    parsed?;
                                     if paragraphs.len() != parsed_count + 2 {
                                         return Err(HwpError::RenderError(
                                             "문단 안 표의 내용이 올바르지 않습니다".to_string(),

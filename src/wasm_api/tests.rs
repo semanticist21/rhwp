@@ -5293,15 +5293,15 @@ fn test_paste_html_table_as_control() {
         assert!(cell_texts.iter().any(|t| t.contains("셀3")), "셀3 포함");
         assert!(cell_texts.iter().any(|t| t.contains("셀4")), "셀4 포함");
 
-        // 기본 인라인 배치(Page/Para, flowWithText=false)와 저장 헤더의 비트가 일치한다.
-        assert_eq!(tbl.attr, 0x002A0309, "공개 기본 배치의 attr");
-        assert_eq!(tbl.common.attr, 0x002A0309);
-        assert_eq!(tbl.common.vert_rel_to, crate::model::shape::VertRelTo::Page);
+        // 한컴처럼 문단에 띄운 배치(Para/Para, flowWithText)와 저장 헤더의 비트가 일치한다.
+        assert_eq!(tbl.attr, 0x082A2310, "공개 기본 배치의 attr");
+        assert_eq!(tbl.common.attr, 0x082A2310);
+        assert_eq!(tbl.common.vert_rel_to, crate::model::shape::VertRelTo::Para);
         assert_eq!(tbl.common.horz_rel_to, crate::model::shape::HorzRelTo::Para);
-        assert!(!tbl.common.flow_with_text);
+        assert!(tbl.common.flow_with_text);
         assert_eq!(
             u32::from_le_bytes(tbl.raw_ctrl_data[0..4].try_into().unwrap()),
-            0x002A0309
+            0x082A2310
         );
         assert_eq!(
             tbl.raw_table_record_attr, 0x04000006,
@@ -18384,31 +18384,8 @@ fn test_parse_table_html_save() {
         );
     }
 
-    // DIFF-8: 표 컨테이너 문단 LineSeg
-    assert!(
-        !table_para.line_segs.is_empty(),
-        "DIFF-8: 표 문단 line_segs 비어있음"
-    );
-    eprintln!(
-        "  DIFF-8: line_seg h={} tw={} seg_w={} tag=0x{:08X}",
-        table_para.line_segs[0].line_height,
-        table_para.line_segs[0].text_height,
-        table_para.line_segs[0].segment_width,
-        table_para.line_segs[0].tag
-    );
-    assert!(
-        table_para.line_segs[0].line_height > 0,
-        "DIFF-8: line_height > 0"
-    );
-    assert!(
-        table_para.line_segs[0].segment_width > 0,
-        "DIFF-8: seg_width > 0"
-    );
-    assert_eq!(
-        table_para.line_segs[0].tag,
-        LineSeg::TAG_SINGLE_SEGMENT_LINE | LineSeg::TAG_IMPLEMENTATION_PROPERTY,
-        "DIFF-8: HTML 호스트는 단일 합성 줄이다"
-    );
+    // DIFF-8: 띄운 표만 든 빈 문단은 표 상자가 자리를 갖는다. 글줄을 합성하지 않는다.
+    assert!(table_para.line_segs.is_empty(), "DIFF-8: 표 문단 line_segs");
 
     // 삽입 및 저장
     doc.document.sections[0]
