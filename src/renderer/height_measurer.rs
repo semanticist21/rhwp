@@ -1313,7 +1313,7 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
         .fold(0.0f64, f64::max)
 }
 
-/// 이번에 고친 칸이 차지한 행들이 그 칸에 적힌 높이보다 커졌는가. 이때 표 높이(sz)는 고치기 전이나 앞 편집의
+/// 이번에 줄이 늘거나 준 칸이 차지한 행들이 그 칸에 적힌 높이보다 큰가. 이때 표 높이(sz)는 고치기 전이나 앞 편집의
 /// 값이므로 그 높이에 맞춰 행을 누르지 않는다. 한컴은 고친 행만 키우고 표 높이를 행 높이의 합으로 다시 정한다.
 pub(crate) fn edited_cell_outgrew_rows(
     table: &Table,
@@ -1329,7 +1329,7 @@ pub(crate) fn edited_cell_outgrew_rows(
         let gaps = cell_spacing * f64::from(cell.row_span.saturating_sub(1));
         cell.height < 0x8000_0000
             && rows.sum::<f64>() + gaps > hwpunit_to_px(cell.height as i32, dpi) + 0.5
-            && cell.has_edited_lines()
+            && cell.line_frame_edited()
     })
 }
 
