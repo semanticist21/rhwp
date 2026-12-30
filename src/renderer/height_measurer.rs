@@ -7,8 +7,8 @@ mod reflow_cell_frames;
 mod rowspan_block;
 mod table_wrapper;
 pub(crate) use table_wrapper::{
-    one_row_table_exceeds_page, sole_nested_table_in_paragraph, unrestricted_wrapper_frame,
-    unstored_tac_wrapper_shares_anchor_line, whole_table_frame_height,
+    one_row_table_exceeds_page, one_row_table_splits_at_lines, sole_nested_table_in_paragraph,
+    unrestricted_wrapper_frame, unstored_tac_wrapper_shares_anchor_line, whole_table_frame_height,
     wrapper_owns_paint_or_horizontal_frame, TableWrapperVerticalFrame,
 };
 
@@ -7377,7 +7377,7 @@ let body_height=match nested_body_heights
 if let Some(rows) = text_host_table_split_count(&cell.paragraphs, pi) { return Some(rows); }
 let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(t.as_ref()),_=>None});
  let first=tables.next();
- if p.text.trim().is_empty() && tables.next().is_none(){first.filter(|table|table.row_count>=2 || one_row_table_exceeds_page(table)).map(|table|usize::from(table.row_count).max(2))}else{None}
+ if p.text.trim().is_empty() && tables.next().is_none(){first.filter(|table|table.row_count>=2 || one_row_table_splits_at_lines(table)).map(|table|usize::from(table.row_count).max(2))}else{None}
                         })
                         .next()
                         .unwrap_or(0)

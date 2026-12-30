@@ -566,17 +566,13 @@ fn lines_below_a_pasted_table_are_saved_where_hancom_saves_them() {
     }
 }
 
+/// 한컴 2024 `i6-w900cs10`: 본문(42520)보다 넓은 폭을 준 표도 줄이지 않는다.
 #[test]
-fn wide_pasted_table_stays_in_the_column() {
+fn wide_pasted_table_keeps_its_width() {
     let mut core = with_text("가나");
-    let html = TWO.replacen("<table", r#"<table width="2000""#, 1);
+    let html = TWO.replacen("<table", r#"<table width="900""#, 1);
     core.paste_html_native(0, 0, 1, &html).expect("paste");
-    let table = body_tables(&core)[0];
-    assert!(
-        table.common.width + 2 * 141 <= 42520,
-        "{}",
-        table.common.width
-    );
+    assert_eq!(body_tables(&core)[0].common.width, 67500);
     assert_rows(&core, 2, 1, "넓은 표");
 }
 

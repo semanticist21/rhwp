@@ -19802,7 +19802,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                 if nested_tables.len() == 1
                     && !nested_tables[0].common.treat_as_char
                     && (nested_tables[0].row_count >= 2
-                        || crate::renderer::height_measurer::one_row_table_exceeds_page(
+                        || crate::renderer::height_measurer::one_row_table_splits_at_lines(
                             nested_tables[0],
                         ))
                     && !matches!(
@@ -20111,7 +20111,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     // 원본 조각에 있다. 측정 높이 차이만으로 이를 다시 자르지 않는다.
                                     // 한 쪽을 넘는 한 행짜리 표에는 행 사이 컷이 없다.
                                     reflow_child_frames
-                                        || crate::renderer::height_measurer::one_row_table_exceeds_page(nt)
+                                        || crate::renderer::height_measurer::one_row_table_splits_at_lines(nt)
                                         || (!row_has_plain_source_boundary
                                             && stored_object_frame_row.is_none()
                                             && rh > row_declared_px + 0.5),

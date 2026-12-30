@@ -278,7 +278,10 @@ impl DocumentCore {
         );
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let declared = i64::from(table.common.height);
-        let block_float = crate::renderer::float_placement::is_para_topbottom_float(&table.common);
+        // 여러 쪽에 걸친 자리차지 표의 높이는 첫 쪽 조각이다. 한컴 2024는 행을 넣거나 지워도 표가 그보다 길면
+        // 그대로 두고(70행 63726 → 71행·69행 63726), 한 쪽에 들어가면 표 전체를 적는다(40행 59280).
+        let holds_piece = crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+            && table.holds_first_page_height();
         let held_rows = declared >= i64::from(table.edited_row_height_sum(&[]));
         // 수식·각주처럼 표가 아닌 개체와 함께 쓰는 줄은 표 높이만으로 다시 정하지 못한다.
         let line_shared_with_object = {
@@ -291,17 +294,6 @@ impl DocumentCore {
                     && control_line_seg_index(host, index) == line
             })
         };
-        // 여러 쪽에 걸친 자리차지 표의 높이는 첫 쪽 조각이다. 한컴 2024는 행을 넣거나 지워도 표가 그보다 길면
-        // 그대로 두고(70행 63726 → 71행·69행 63726), 한 쪽에 들어가면 표 전체를 적는다(40행 59280).
-        let holds_piece = block_float
-            && before.is_some_and(|content| content > declared + 10)
-            && self.document.sections[section_idx].paragraphs[parent_para_idx]
-                .controls
-                .get(control_idx)
-                .is_some_and(|control| {
-                    matches!(control, Control::Table(table)
-                        if self.body_table_is_split(section_idx, parent_para_idx, control_idx, table))
-                });
         let counts =
             self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
         // 행 높이가 고르지 않은 표에서도 바뀐 행 내용만큼 선언 높이를 고친다.

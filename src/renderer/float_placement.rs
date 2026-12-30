@@ -14389,8 +14389,10 @@ pub(crate) fn stored_cell_content_extent_hu(paragraphs: &[Paragraph]) -> Option<
     let para = paragraphs.last()?;
     let last = para.line_segs.last()?;
     let end = last.vertical_pos.checked_add(last.line_height)?;
-    // 글 없는 마지막 문단의 자리차지 표는 제 줄보다 아래까지 놓인다.
-    Some(block_table_host_end(para).map_or(end, |table| table.max(end)))
+    // 앞의 글 문단과 함께 쌓이는 마지막 표는 제 줄보다 아래까지 놓인다.
+    let below = block_table_host_end(para)
+        .filter(|_| reflow_block_cell::stacks_with_text_host(paragraphs, paragraphs.len() - 1));
+    Some(below.map_or(end, |table| table.max(end)))
 }
 
 /// 첫 줄을 수용한 가로 칸의 같은 줄 사다리가 선언한 칸 끝을 넘어가는지 확인한다.

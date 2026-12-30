@@ -93,7 +93,7 @@ pub(crate) fn reflow_host_line_height(
 
 /// 글 없는 저장 문단의 표가 글 문단의 표와 함께 쌓이는가. 뒤에 아직 밀지 않은 글 문단의 표가 있거나 앞의 표가
 /// 제 글줄을 민 칸이다. 마지막 표는 저장 줄보다 길어 줄 끝만으로 칸 내용의 끝을 알 수 없다.
-fn stacks_with_text_host(paragraphs: &[Paragraph], index: usize) -> bool {
+pub(super) fn stacks_with_text_host(paragraphs: &[Paragraph], index: usize) -> bool {
     let holds_text = |at: usize| !paragraphs[at].text.trim().is_empty();
     super::block_table_host_end(&paragraphs[index]).is_some()
         && ((index + 1..paragraphs.len()).any(|next| {

@@ -274,10 +274,6 @@ impl LayoutEngine {
             } else {
                 0.0
             };
-            // 행 사이에서 다음 쪽으로 이어지는 조각도 바깥 아래 여백을 닫는다.
-            let closes_page = recursive_cut
-                .as_ref()
-                .is_some_and(|cut| self.nested_row_continued_outer_bottom(child, cut).is_some());
             let object = offset
                 + body
                 + hwpunit_to_px(
@@ -285,7 +281,7 @@ impl LayoutEngine {
                         i32::from(child.outer_margin_top)
                     } else {
                         0
-                    } + if owns_end || repeats_outer_frame || closes_page {
+                    } + if owns_end || repeats_outer_frame {
                         i32::from(child.outer_margin_bottom)
                     } else {
                         0

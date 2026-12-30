@@ -3,7 +3,7 @@
 use crate::model::paragraph::LineSeg;
 use crate::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
 use crate::model::style::{Alignment, BorderLineType};
-use crate::model::table::{Table, TablePageBreak};
+use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::float_placement::signed_hwpunit;
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::style_resolver::ResolvedStyleSet;
@@ -54,16 +54,37 @@ pub(crate) fn wrapper_owns_paint_or_horizontal_frame(
 const BLANK_BODY_HEIGHT: i32 = 65_762;
 
 /// 한 쪽을 넘는 한 행짜리 나눔 표인가. 행 사이에는 나눌 자리가 없으므로 그 행의 글줄에서 나눈다.
-/// 글줄 위치를 저장한 표와 편집으로 다시 짠 표는 저장 위치와 재조판 컷이 나눌 자리를 정한다.
 /// ponytail: 본문 높이는 [`inline_child_exceeds_page`]와 같이 A4 세로로 본다.
 pub(crate) fn one_row_table_exceeds_page(table: &Table) -> bool {
     !table.common.treat_as_char
         && table.row_count == 1
         && table.layout_page_break() == TablePageBreak::RowBreak
         && signed_hwpunit(table.common.height) > BLANK_BODY_HEIGHT
-        && (table.cells.iter())
-            .flat_map(|cell| &cell.paragraphs)
-            .all(crate::renderer::para_has_no_stored_line_segs)
+}
+
+/// 글 없는 문단의 한 행짜리 표를 그 행의 글줄에서 새로 나눌 것인가. 붙인 표처럼 줄 위치가 쪽에서 되감기지 않은
+/// 표만 본다. 한컴이 쪽마다 되감아 저장한 표는 그 자리가, 저장 줄이 없는 표는 재조판 컷이 나눌 자리를 정한다.
+pub(crate) fn one_row_table_splits_at_lines(table: &Table) -> bool {
+    one_row_table_exceeds_page(table) && table.cells.iter().all(has_unsplit_stored_lines)
+}
+
+/// 칸의 줄이 모두 저장 줄이고 위치가 되감기지 않는가. 붙인 직후에는 문단마다 0에서 시작한다.
+fn has_unsplit_stored_lines(cell: &Cell) -> bool {
+    let mut lines = (cell.paragraphs.iter()).flat_map(|paragraph| &paragraph.line_segs);
+    let grows = |lines: &[LineSeg]| {
+        lines
+            .windows(2)
+            .all(|pair| pair[0].vertical_pos < pair[1].vertical_pos)
+    };
+    let firsts = || (cell.paragraphs.iter()).map(|paragraph| paragraph.line_segs.first());
+    lines.all(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
+        && firsts().all(|line| line.is_some())
+        && cell.paragraphs.iter().all(|p| grows(&p.line_segs))
+        && (firsts().flatten().all(|line| line.vertical_pos == 0)
+            || cell.paragraphs.windows(2).all(|pair| {
+                pair[0].line_segs.last().map(|line| line.vertical_pos)
+                    < pair[1].line_segs.first().map(|line| line.vertical_pos)
+            }))
 }
 
 /// 글자 취급 자식 하나가 한 쪽을 넘는지. 프레임 경로는 그런 자식을 행에서 자르지 못해 뒷줄이 종이 밖으로 나가므로,
