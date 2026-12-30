@@ -566,18 +566,25 @@ fn canonicalize_bin_item_refs(
         super::partial_read::mark_missing(&format!("BinData/{id}"), &"목록에도 파일 안에도 없다");
     }
     if xml.contains("chartIDRef=") {
-        // 차트는 번호가 아니라 경로로 찾으므로 다른 차트와 바뀌지 않는다. 없는 것만 알린다.
+        // 차트는 번호가 아니라 경로로 찾으므로 다른 차트와 바뀌지 않는다. 없는 것은 알리고, 읽지 않는 것은
+        // 참조를 비워 대체 OLE로 그리고 저장하게 한다. 저장본에 없는 파일을 가리키지 않는다.
         xml = canonicalize_ref_attr(&xml, "chartIDRef=\"", |_| true, &mut |path| {
             // 차트는 파일 이름의 번호로 읽으므로 폴더를 빼고 적은 참조도 `Chart/`에서 찾는다.
             let in_folder = || format!("Chart/{}", path.rsplit('/').next().unwrap_or_default());
             if !path.is_empty() && !entries.contains(path) && !entries.contains(&in_folder()) {
                 super::partial_read::mark_missing(path, &"파일 안에 없다");
             }
-            path.to_owned()
+            let number = section::chart_number(path);
+            let read = CHART_NUMBERS.contains(&number)
+                && entries.contains(&format!("Chart/chart{number}.xml"));
+            if read { path } else { "" }.to_owned()
         });
     }
     xml
 }
+
+/// 읽는 `Chart/chartN.xml`의 번호.
+const CHART_NUMBERS: std::ops::RangeInclusive<u16> = 1..=64;
 
 /// header.xml 은 그림 참조(`img`/`image`: 테두리·배경의 그림 채우기, 그림 글머리표)만 정규화한다.
 /// 이 참조도 숫자만 뽑아 쓰므로 매니페스트 이름 번호가 위치와 어긋나면(rhwp 가 내보낸
@@ -1258,7 +1265,7 @@ fn parse_hwpx_package(
     // section 파서에서 <hp:chart chartIDRef="Chart/chartN.xml">를 만나면 동일 ID의 OleShape 생성
     // [#9884] 지운 차트를 뺀 저장본은 번호에 빈 자리가 있다(예: chart2~4 만). 빈 번호에서
     // 멈추면 뒤 차트를 모두 잃으므로 건너뛴다.
-    for n in 1..=64u16 {
+    for n in CHART_NUMBERS {
         let path = format!("Chart/chart{}.xml", n);
         if let Ok(data) = reader.read_file_bytes(&path) {
             bin_data_content.push(BinDataContent {
@@ -1542,7 +1549,7 @@ mod tests {
         let xml = r#"<hc:img binaryItemIDRef="image1"/><hc:img binaryItemIDRef=""/><hp:ole binaryItemIDRef="ole2"/><hp:video fileIDRef="video1" imageIDRef="image7"/><hp:presentation soundIDRef="sound1"/><hp:chart chartIDRef="Chart/chart1.xml"/><hp:chart chartIDRef="Chart/chart2.xml"/>"#;
         assert_eq!(
             canonicalize_bin_item_refs(xml, &mut items, &entries),
-            r#"<hc:img binaryItemIDRef=""/><hc:img binaryItemIDRef=""/><hp:ole binaryItemIDRef="image2"/><hp:video fileIDRef="" imageIDRef="image1"/><hp:presentation soundIDRef=""/><hp:chart chartIDRef="Chart/chart1.xml"/><hp:chart chartIDRef="Chart/chart2.xml"/>"#
+            r#"<hc:img binaryItemIDRef=""/><hc:img binaryItemIDRef=""/><hp:ole binaryItemIDRef="image2"/><hp:video fileIDRef="" imageIDRef="image1"/><hp:presentation soundIDRef=""/><hp:chart chartIDRef="Chart/chart1.xml"/><hp:chart chartIDRef=""/>"#
         );
         assert_eq!(items[1].href, "BinData/ole2.ole");
         assert_eq!(

@@ -595,6 +595,99 @@ fn a_chart_is_missing_only_when_it_cannot_be_read() {
             missing,
             "{reference} {files:?}"
         );
+        if missing {
+            assert_saves(&package, reference);
+        }
+    }
+}
+
+/// `dir` 아래의 차트가 든 HWPX.
+fn chart_files(dir: &std::path::Path, out: &mut Vec<(String, Package)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            chart_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "hwpx") {
+            let package = Package::read(std::fs::read(&path).unwrap());
+            if package.0.iter().any(|(name, _)| name.starts_with("Chart/")) {
+                out.push((path.display().to_string(), package));
+            }
+        }
+    }
+}
+
+/// 본문이 가리키는 차트 파트.
+fn chart_refs(package: &Package) -> Vec<String> {
+    let sections = package.0.iter().filter(|(name, _)| {
+        name.starts_with("Contents/section") || name.starts_with("Contents/masterpage")
+    });
+    sections
+        .flat_map(|(_, data)| {
+            let xml = std::str::from_utf8(data).unwrap();
+            let refs = xml.split("chartIDRef=\"").skip(1);
+            refs.map(|rest| rest.split('"').next().unwrap().to_owned())
+        })
+        .collect()
+}
+
+/// 차트 목록의 자료와 쪽마다 그린 SVG.
+fn chart_view(bytes: &[u8]) -> (Vec<serde_json::Value>, Vec<String>) {
+    let core = DocumentCore::from_bytes(bytes).unwrap();
+    let list: serde_json::Value =
+        serde_json::from_str(&core.list_charts_native().unwrap()).unwrap();
+    let data = (0..list.as_array().unwrap().len()).map(|index| {
+        let mut data: serde_json::Value =
+            serde_json::from_str(&core.get_chart_data_by_index_native(index).unwrap()).unwrap();
+        assert_eq!(data["ok"], true, "{data}");
+        serde_json::json!([data["labels"].take(), data["series"].take()])
+    });
+    let data = data.collect();
+    let pages = (0..core.page_count()).map(|page| core.render_page_svg_native(page).unwrap());
+    (data, pages.collect())
+}
+
+#[test]
+fn saved_copy_of_a_document_without_its_chart_part_opens_whole() {
+    let mut files = Vec::new();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for dir in [
+        "chart_blank_value",
+        "container_charts",
+        "hancom_chart_insert",
+        "inline-control-move",
+    ] {
+        chart_files(&fixtures.join(dir), &mut files);
+    }
+    assert!(files.len() > 20, "{}", files.len());
+    for (name, package) in files {
+        let refs = chart_refs(&package);
+        assert!(!refs.is_empty(), "{name}");
+        // 온전한 차트는 그대로 쓴다.
+        let core = DocumentCore::from_bytes(&package.bytes()).unwrap();
+        let whole = Package::read(core.export_hwpx_native().unwrap());
+        assert_eq!(chart_refs(&whole), refs, "{name}");
+        // 첫 차트만 없어도 나머지는 그대로다.
+        let first = package.clone().without(&[refs[0].as_str()]);
+        let core = DocumentCore::from_bytes(&first.bytes()).unwrap();
+        let saved = Package::read(core.export_hwpx_native().unwrap());
+        assert_eq!(chart_refs(&saved), refs[1..], "{name}");
+
+        let all: Vec<&str> = refs.iter().map(String::as_str).collect();
+        let lost = package.without(&all);
+        assert!(lost.open(&name).partially_read, "{name}");
+        assert_saves(&lost, &name);
+        let core = DocumentCore::from_bytes(&lost.bytes()).unwrap();
+        let saved = core.export_hwpx_native().unwrap();
+        assert_eq!(chart_refs(&Package::read(saved.clone())), [""; 0], "{name}");
+        // 대체 OLE의 자료로 읽고 그린다. 저장한 뒤 다시 열어도 같다.
+        let (data, drawn) = chart_view(&lost.bytes());
+        assert_eq!(data.len(), refs.len(), "{name}");
+        assert!(!drawn.concat().contains("BinData #"), "{name}: 틀만 그렸다");
+        for (format, saved) in [("HWPX", saved), ("HWP", core.export_hwp_native().unwrap())] {
+            let (saved_data, saved_drawn) = chart_view(&saved);
+            assert_eq!(saved_data, data, "{name}: {format}");
+            assert!(saved_drawn == drawn, "{name}: {format} 모양이 다르다");
+        }
     }
 }
 
