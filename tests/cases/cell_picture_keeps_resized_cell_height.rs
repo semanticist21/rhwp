@@ -541,7 +541,8 @@ fn a_row_of_a_table_stored_taller_than_it_reopens_as_edited_after_a_cell_picture
             .expect("그림 지우기");
         let deleted_row = first_cell(&doc, 1).1;
         assert!(
-            (deleted_row - 1282.0 * 96.0 / 7200.0).abs() <= 0.5,
+            // 글 두 줄(1600 + 1000)과 위아래 안 여백 282.
+            (deleted_row - 2882.0 * 96.0 / 7200.0).abs() <= 0.5,
             "{deleted_row:.1}"
         );
         let deleted = [

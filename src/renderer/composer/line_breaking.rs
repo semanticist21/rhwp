@@ -12,6 +12,7 @@ use crate::model::paragraph::{
     CharShapeRef, ColumnBreakType, FlowedStoredOrigin, LineSeg, Paragraph, SpaceMetric,
 };
 use crate::model::style::{Alignment, HeadType, LineSpacingType};
+use crate::renderer::cell_object_box::ObjectBox;
 use crate::renderer::equation_tac_flow::indent_leaves_line_room_hwp;
 use crate::renderer::layout::{
     estimate_text_width, glyph_letter_spacing_advance, hancom_regenerated_space_width, is_cjk_char,
@@ -8359,6 +8360,7 @@ pub(crate) fn layout_picture_band(
         false,
         None,
         false,
+        false,
     )
 }
 
@@ -8385,6 +8387,7 @@ pub(crate) fn layout_edited_picture_band(
         false,
         None,
         true,
+        false,
     )
 }
 
@@ -8417,6 +8420,7 @@ pub(crate) fn layout_container_picture_band(
         true,
         None,
         false,
+        split_by_topbottom,
     )
 }
 
@@ -8446,6 +8450,7 @@ pub(crate) fn layout_deferred_container_picture_band(
                 true,
                 Some(start_index),
                 false,
+                false,
             )
         })
         .flatten()
@@ -8467,6 +8472,8 @@ fn layout_picture_band_impl(
     // 편집이 그림 옆으로 올린 뒤 문단도 위·아래 간격과 자기 여백으로 받는가. 연 문서의 띠는
     // 받지 않는다(#6970 한컴 대조).
     spaced_successors: bool,
+    // 편집한 칸의 개체를 한컴 규칙대로 쌓는가. 연 문서의 띠는 그림을 한 장만 받는다.
+    stacks: bool,
 ) -> Option<PictureBandLayout> {
     let start_index = deferred_start.unwrap_or(host_index);
     let host = paragraphs.get(host_index)?;
@@ -8500,7 +8507,7 @@ fn layout_picture_band_impl(
     let host_paragraph_horizontal =
         picture_band_paragraph_reference(&column_horizontal, host_margin_left)?;
 
-    // 그림은 한 장만 받는다. [#8399] 어울림 도형은 개수와 관계없이 각자 밴드를 더한다.
+    // 쌓지 않는 띠는 그림을 한 장만 받는다. [#8399] 어울림 도형은 개수와 관계없이 각자 밴드를 더한다.
     let band_objects: Vec<(usize, &Control)> = host
         .controls
         .iter()
@@ -8508,11 +8515,12 @@ fn layout_picture_band_impl(
         .filter(|(_, control)| control_owns_body_band(control) || splits(host, control))
         .collect();
     if band_objects.is_empty()
-        || band_objects
-            .iter()
-            .filter(|(_, control)| matches!(control, Control::Picture(_)))
-            .count()
-            > 1
+        || (!stacks
+            && band_objects
+                .iter()
+                .filter(|(_, control)| matches!(control, Control::Picture(_)))
+                .count()
+                > 1)
     {
         return None;
     }
@@ -8548,6 +8556,8 @@ fn layout_picture_band_impl(
         .map_or(0, |style| px_to_hwpunit(style.spacing_before, dpi));
     let mut exclusions = Vec::with_capacity(band_objects.len());
     let mut splits_text = false;
+    let mut placed: Vec<ObjectBox> = Vec::new();
+    let area_width = i64::from(column_horizontal.end);
     for (control_index, control) in band_objects {
         let raw_start = raw_positions.get(control_index).copied()?;
         let anchor_top = match deferred_start {
@@ -8557,7 +8567,7 @@ fn layout_picture_band_impl(
                 .rfind(|row| row.text_start <= raw_start)
                 .map(|row| row.vertical_pos)?,
         };
-        let exclusion = match control {
+        let mut exclusion = match control {
             control if splits(host, control) => {
                 splits_text = true;
                 // 첫 줄에 걸린 자리차지 개체는 문단 위 간격 앞, 문단 위끝에 놓인다. 한컴 12.30은 글을
@@ -8601,6 +8611,20 @@ fn layout_picture_band_impl(
             ),
             _ => None,
         }?;
+        let object = (stacks.then(|| ObjectBox::new(control, area_width))).flatten();
+        if let Some(mut object) = object {
+            // 옆으로 칸을 벗어난 자리차지 개체는 이 칸의 글을 밀지 않는다.
+            if !object.square && object.beside(0, area_width) {
+                continue;
+            }
+            object.move_down(i64::from(anchor_top));
+            let top = object.top;
+            object.stack_below(&placed);
+            let down = i32::try_from(object.top - top).ok()?;
+            exclusion.vertical.start += down;
+            exclusion.vertical.end += down;
+            placed.push(object);
+        }
         exclusions.push(exclusion);
     }
     if splits_text && !in_area && exclusions.len() > 1 {

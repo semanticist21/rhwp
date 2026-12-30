@@ -251,9 +251,9 @@ fn grids(doc: &DocumentCore) -> Vec<Grid> {
 /// 한/글 2024는 0으로 둔다(2020이 20 크게 적은 표를 2024에서 고치면 80짜리 행이 그대로 남아 행의 합과 같다).
 fn assert_matches_hancom(doc: &DocumentCore, c: &Case, why: &str) {
     let mut expected = grids(&hancom(c.sample, c.start, c.op));
-    if c.sample == "merged" {
-        expected[0].3 -= 100;
-    }
+    let (rows, cells) = (expected[0].0, &expected[0].4);
+    let bare = |row: u16| !cells.iter().any(|cell| cell.0 == row && cell.2 == 1);
+    expected[0].3 -= 100 * (0..rows).filter(|&row| bare(row)).count() as u32;
     assert_eq!(
         grids(doc),
         expected,

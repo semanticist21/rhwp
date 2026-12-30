@@ -1,0 +1,102 @@
+//! 칸에 놓은 개체의 자리를 정하는 한컴 규칙. 칸 높이와 칸 글의 줄이 같은 자리를 읽는다.
+
+use crate::model::control::Control;
+use crate::model::shape::{CommonObjAttr, HorzAlign, TextWrap, VertAlign, VertRelTo};
+
+/// 칸 안쪽 왼쪽 위에서 잰 개체 상자(바깥 여백 포함).
+pub(crate) struct ObjectBox {
+    pub(crate) left: i64,
+    pub(crate) right: i64,
+    pub(crate) top: i64,
+    pub(crate) bottom: i64,
+    /// 어울림. 글줄이 개체를 비켜 접힌다.
+    pub(crate) square: bool,
+    /// 앞서 놓인 같은 갈래의 개체와 겹치면 그 아래로 내려간다.
+    pub(crate) stacks: bool,
+}
+
+impl ObjectBox {
+    /// 칸 높이에 드는 개체의 상자. 글 앞·뒤로 놓은 개체도 든다. `쪽 영역 안으로 제한`을 끈 개체와 쪽·종이에 붙은
+    /// 개체는 칸을 벗어나므로 들지 않는다. 세로 자리는 닻 줄에서 잰 값이고 줄 위로는 올라가지 않는다.
+    /// ponytail: 가로 자리는 기준과 관계없이 칸 안쪽에서 잰다. 문단 왼쪽 여백이 다른 두 개체의 겹침만 달라진다.
+    pub(crate) fn new(control: &Control, width: i64) -> Option<Self> {
+        let common = common(control)?;
+        if common.treat_as_char || !common.flow_with_text || common.vert_rel_to != VertRelTo::Para {
+            return None;
+        }
+        let margin = outer_margin(control)?;
+        let [margin_left, margin_right, margin_top, margin_bottom] = margin.map(i64::from);
+        let box_width = i64::from(common.width) + margin_left + margin_right;
+        let offset = i64::from(common.horizontal_offset as i32);
+        let left = match common.horz_align.on_page(0) {
+            HorzAlign::Right => width - box_width - offset,
+            HorzAlign::Center => (width - box_width) / 2 + offset,
+            _ => offset,
+        };
+        let top = match common.vert_align {
+            VertAlign::Top => i64::from(common.vertical_offset as i32).max(0),
+            _ => 0,
+        };
+        let square = common.text_wrap == TextWrap::Square;
+        Some(Self {
+            left,
+            right: left + box_width,
+            top,
+            bottom: top + margin_top + i64::from(common.height) + margin_bottom,
+            square,
+            stacks: !common.allow_overlap && (square || common.text_wrap == TextWrap::TopAndBottom),
+        })
+    }
+
+    pub(crate) fn move_down(&mut self, by: i64) {
+        self.top += by;
+        self.bottom += by;
+    }
+
+    /// 앞서 놓인 개체와 겹치면 그 아래 끝으로 내려간다. 위에 있는 개체부터 본다.
+    pub(crate) fn stack_below(&mut self, placed: &[Self]) {
+        if !self.stacks {
+            return;
+        }
+        let mut earlier: Vec<&Self> = placed.iter().filter(|earlier| earlier.stacks).collect();
+        earlier.sort_by_key(|earlier| earlier.top);
+        for earlier in earlier {
+            if self.overlaps(earlier) {
+                self.move_down(earlier.bottom - self.top);
+            }
+        }
+    }
+
+    pub(crate) fn beside(&self, left: i64, right: i64) -> bool {
+        self.right <= left || right <= self.left
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        !self.beside(other.left, other.right) && self.top < other.bottom && other.top < self.bottom
+    }
+}
+
+/// 개체의 바깥 여백(왼쪽, 오른쪽, 위, 아래). 표는 제 자리에 적는다.
+fn outer_margin(control: &Control) -> Option<[i16; 4]> {
+    if let Control::Table(table) = control {
+        return Some([
+            table.outer_margin_left,
+            table.outer_margin_right,
+            table.outer_margin_top,
+            table.outer_margin_bottom,
+        ]);
+    }
+    let margin = &common(control)?.margin;
+    Some([margin.left, margin.right, margin.top, margin.bottom])
+}
+
+fn common(control: &Control) -> Option<&CommonObjAttr> {
+    match control {
+        Control::Table(table) => Some(&table.common),
+        Control::Shape(shape) => Some(shape.common()),
+        Control::Picture(picture) => Some(&picture.common),
+        Control::Equation(equation) => Some(&equation.common),
+        Control::Form(form) => Some(&form.common),
+        _ => None,
+    }
+}
