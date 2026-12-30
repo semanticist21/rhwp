@@ -3,6 +3,8 @@
 //! 1. 행은 한 줄짜리 칸마다 칸 높이(cellSz)와 칸 내용의 아래 끝 + 위아래 안 여백 가운데 큰 값이다.
 //! 2. 합친 칸이 걸친 행보다 크면 모자란 만큼을 마지막 행에 준다. 마지막 행이 위인 칸부터 준다.
 //! 3. 표는 행의 합에 칸 간격 × (행 수 + 1)을 더한 값이다.
+//! 4. 문단에 붙은 개체는 닻이 놓인 줄의 위 끝 + max(0, 세로 오프셋)에 놓이고, 위아래 바깥 여백까지가 내용이다. 겹침을
+//!    허용하지 않는 어울림·자리 차지 개체는 앞선 같은 갈래의 개체와 겹치면 그 아래 끝으로 내려간다.
 //!
 //! 한컴 2024가 편집 뒤 저장한 표와 저장소 견본의 글자처럼 취급한 표가 이 값으로 닫힌다(2026-12-30 확인).
 
@@ -10,9 +12,10 @@ use super::commands::text_editing::wrap_cell_around_objects;
 use super::tac_host_rows::{is_page_square, move_block_below, resize_host_line, Flow};
 use super::DocumentCore;
 use crate::model::control::Control;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{
-    Caption, CaptionDirection, CommonObjAttr, ShapeObject, VertAlign, VertRelTo,
+    Caption, CaptionDirection, CommonObjAttr, HorzAlign, ShapeObject, TextWrap, VertAlign,
+    VertRelTo,
 };
 use crate::model::table::{Cell, Table};
 use crate::renderer::composer::{caption_height_px_in_context, inline_control_occupied_size_hwp};
@@ -65,54 +68,156 @@ fn cell_height(table: &Table, cell: &Cell) -> i64 {
     } else {
         &table.padding
     };
-    let need =
-        content_bottom(&cell.paragraphs) + i64::from(padding.top) + i64::from(padding.bottom);
+    let width = i64::from(cell.width) - i64::from(padding.left) - i64::from(padding.right);
+    let need = content_bottom(&cell.paragraphs, width)
+        + i64::from(padding.top)
+        + i64::from(padding.bottom);
     declared.max(need)
 }
 
-/// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자(바깥 여백 포함)의 끝 가운데 가장
-/// 아래다. 글 앞·뒤로 놓은 개체도 센다. `쪽 영역 안으로 제한`을 끈 개체와 쪽·종이에 붙은 개체는 칸을 벗어나므로 세지
-/// 않는다.
-fn content_bottom(paragraphs: &[Paragraph]) -> i64 {
+/// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자의 끝 가운데 가장 아래다.
+fn content_bottom(paragraphs: &[Paragraph], width: i64) -> i64 {
     let (mut bottom, mut above) = (0, 0);
+    let mut placed: Vec<ObjectBox> = Vec::new();
     for para in paragraphs {
-        // 개체는 문단 위 끝에서 잰다. 첫 줄은 문단 위 간격이나 자리를 차지한 개체만큼 그보다 아래에 있을 수 있고, 다음
-        // 쪽에 놓인 문단은 첫 줄이 앞 문단의 끝보다 위에 있다.
-        let mut top = above;
-        if let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) {
-            top = above.min(i64::from(first.vertical_pos));
-            above = i64::from(last.vertical_pos)
-                + i64::from(last.line_height)
-                + i64::from(last.line_spacing);
+        let first = para.line_segs.first().map(|line| line.vertical_pos);
+        if first.is_some_and(|first| i64::from(first) < above) {
+            // 줄 자리가 되감기면 다음 쪽에 놓인 조각이다. 앞 쪽 개체와는 겹치지 않는다.
+            placed.clear();
         }
-        let lines = (para.line_segs.iter())
-            .map(|line| i64::from(line.vertical_pos) + i64::from(line.line_height));
-        let objects = (para.controls.iter())
-            .filter_map(|control| Some((common(control)?, outer_margins(control)?)))
-            .filter(|(common, _)| {
-                !common.treat_as_char
-                    && common.flow_with_text
-                    && common.vert_rel_to == VertRelTo::Para
-            })
-            .map(|(common, margins)| {
-                let offset = match common.vert_align {
-                    VertAlign::Top => i64::from(common.vertical_offset as i32),
-                    _ => 0,
-                };
-                (top + offset).max(0) + i64::from(common.height) + margins
-            });
-        bottom = lines.chain(objects).fold(bottom, i64::max);
+        for (index, control) in para.controls.iter().enumerate() {
+            let Some(mut object) = ObjectBox::new(control, width) else {
+                continue;
+            };
+            object.move_down(anchor_top(para, index, above, &object));
+            if object.stacks {
+                placed.sort_by_key(|earlier| earlier.top);
+                for earlier in &placed {
+                    if object.overlaps(earlier) {
+                        object.move_down(earlier.bottom - object.top);
+                    }
+                }
+            }
+            bottom = bottom.max(object.bottom);
+            if object.stacks {
+                placed.push(object);
+            }
+        }
+        for line in &para.line_segs {
+            bottom = bottom.max(i64::from(line.vertical_pos) + i64::from(line.line_height));
+        }
+        above = para.line_segs.last().map_or(above, line_end);
     }
     bottom
 }
 
-/// 개체의 위아래 바깥 여백을 더한 값. 표는 제 자리에 적는다.
-fn outer_margins(control: &Control) -> Option<i64> {
-    let (top, bottom) = match control {
-        Control::Table(table) => (table.outer_margin_top, table.outer_margin_bottom),
-        _ => common(control).map(|common| (common.margin.top, common.margin.bottom))?,
+/// 칸 안쪽 왼쪽 위에서 잰 개체 상자(바깥 여백 포함).
+struct ObjectBox {
+    left: i64,
+    right: i64,
+    top: i64,
+    bottom: i64,
+    /// 어울림. 글줄이 개체를 비켜 접힌다.
+    square: bool,
+    /// 앞서 놓인 같은 갈래의 개체와 겹치면 그 아래로 내려간다.
+    stacks: bool,
+}
+
+impl ObjectBox {
+    /// 칸 높이에 드는 개체의 상자. 글 앞·뒤로 놓은 개체도 든다. `쪽 영역 안으로 제한`을 끈 개체와 쪽·종이에 붙은
+    /// 개체는 칸을 벗어나므로 들지 않는다. 세로 자리는 닻 줄에서 잰 값이고 줄 위로는 올라가지 않는다.
+    /// ponytail: 가로 자리는 기준과 관계없이 칸 안쪽에서 잰다. 문단 왼쪽 여백이 다른 두 개체의 겹침만 달라진다.
+    fn new(control: &Control, width: i64) -> Option<Self> {
+        let common = common(control)?;
+        if common.treat_as_char || !common.flow_with_text || common.vert_rel_to != VertRelTo::Para {
+            return None;
+        }
+        let margin = outer_margin(control)?;
+        let [margin_left, margin_right, margin_top, margin_bottom] = margin.map(i64::from);
+        let box_width = i64::from(common.width) + margin_left + margin_right;
+        let offset = i64::from(common.horizontal_offset as i32);
+        let left = match common.horz_align.on_page(0) {
+            HorzAlign::Right => width - box_width - offset,
+            HorzAlign::Center => (width - box_width) / 2 + offset,
+            _ => offset,
+        };
+        let top = match common.vert_align {
+            VertAlign::Top => i64::from(common.vertical_offset as i32).max(0),
+            _ => 0,
+        };
+        let square = common.text_wrap == TextWrap::Square;
+        Some(Self {
+            left,
+            right: left + box_width,
+            top,
+            bottom: top + margin_top + i64::from(common.height) + margin_bottom,
+            square,
+            stacks: !common.allow_overlap && (square || common.text_wrap == TextWrap::TopAndBottom),
+        })
+    }
+
+    fn move_down(&mut self, by: i64) {
+        self.top += by;
+        self.bottom += by;
+    }
+
+    fn beside(&self, left: i64, right: i64) -> bool {
+        self.right <= left || right <= self.left
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        !self.beside(other.left, other.right) && self.top < other.bottom && other.top < self.bottom
+    }
+}
+
+/// 개체 닻이 놓인 줄의 위 끝. 저장된 줄은 개체가 민 뒤의 자리라 앞 줄의 끝에서 잰다. 첫 줄은 문단 위 간격만큼도 아래에
+/// 있을 수 있어 앞 문단의 끝에서 잰다.
+fn anchor_top(para: &Paragraph, control: usize, above: i64, object: &ObjectBox) -> i64 {
+    let lines = &para.line_segs;
+    let same_row = |a: usize, b: usize| lines[a].vertical_pos == lines[b].vertical_pos;
+    // 개체 양옆으로 갈라진 줄 조각은 한 줄이다.
+    let row_start = |mut line: usize| {
+        while line > 0 && same_row(line - 1, line) {
+            line -= 1;
+        }
+        line
     };
-    Some(i64::from(top) + i64::from(bottom))
+    let mut row = row_start(control_line_seg_index(para, control).unwrap_or(0));
+    // 어울림 개체가 제 줄을 좁히면 닻 글자가 다음 줄로 밀린다. 개체는 처음 좁힌 줄에 있다.
+    while object.square && row > 0 {
+        let previous = row_start(row - 1);
+        let narrowed = lines[previous..row].iter().all(|line| {
+            let left = i64::from(line.column_start);
+            object.beside(left, left + i64::from(line.segment_width))
+        });
+        if !narrowed || lines[previous].vertical_pos > lines[row].vertical_pos {
+            break;
+        }
+        row = previous;
+    }
+    let above = row
+        .checked_sub(1)
+        .map_or(above, |last| line_end(&lines[last]));
+    (lines.get(row)).map_or(above, |line| above.min(i64::from(line.vertical_pos)))
+}
+
+/// 다음 줄이 시작하는 자리.
+fn line_end(line: &LineSeg) -> i64 {
+    i64::from(line.vertical_pos) + i64::from(line.line_height) + i64::from(line.line_spacing)
+}
+
+/// 개체의 바깥 여백(왼쪽, 오른쪽, 위, 아래). 표는 제 자리에 적는다.
+fn outer_margin(control: &Control) -> Option<[i16; 4]> {
+    if let Control::Table(table) = control {
+        return Some([
+            table.outer_margin_left,
+            table.outer_margin_right,
+            table.outer_margin_top,
+            table.outer_margin_bottom,
+        ]);
+    }
+    let margin = &common(control)?.margin;
+    Some([margin.left, margin.right, margin.top, margin.bottom])
 }
 
 fn common(control: &Control) -> Option<&CommonObjAttr> {
