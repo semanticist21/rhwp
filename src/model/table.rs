@@ -360,6 +360,13 @@ fn checked_table_span_end(start: u16, span: u16, axis: &str) -> Result<u16, Stri
     checked_table_u16_add(start, span, &format!("셀 {axis} 범위"))
 }
 
+/// `start`에서 `span`개를 걸친 줄·칸의 크기.
+fn span_tracks(sizes: &[HwpUnit], start: u16, span: u16) -> &[HwpUnit] {
+    let start = usize::from(start).min(sizes.len());
+    let end = (start + usize::from(span)).min(sizes.len());
+    &sizes[start..end]
+}
+
 /// 세로 정렬
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
 pub enum VerticalAlign {
@@ -954,6 +961,29 @@ impl Table {
     /// The physical space between the row or column cores owned by a span.
     pub(crate) fn inner_cell_spacing_hu(&self, span: usize) -> i64 {
         i64::from(self.cell_spacing).saturating_mul(span.saturating_sub(1) as i64)
+    }
+
+    /// 줄이나 칸 `count`개가 이어진 방향에서 간격이 차지하는 크기. 한컴은 첫 칸 앞과 마지막 칸 뒤에도 간격을
+    /// 두고, 표 크기에는 칸 크기 합에 이 값을 더해 적는다(2024 실측: 간격 850인 4×3 표 27000×12000 → 30400×16250).
+    pub(crate) fn grid_cell_spacing_hu(&self, count: u16) -> HwpUnit {
+        self.spacing_hu()
+            .saturating_mul(HwpUnit::from(count).saturating_add(1))
+    }
+
+    fn spacing_hu(&self) -> HwpUnit {
+        HwpUnit::try_from(self.cell_spacing).unwrap_or(0)
+    }
+
+    /// 걸친 줄·칸을 하나 넣거나 뺄 때 병합 셀의 저장 크기에서 함께 바뀌는 간격. 한컴은 간격을 정한 뒤 합친 셀에만
+    /// 사이 간격을 넣어 적으므로(6850과 6000), 걸친 크기 합 `tracks`와 견주어 어느 쪽인지 가린다.
+    fn span_spacing_hu(&self, size: HwpUnit, tracks: &[HwpUnit]) -> HwpUnit {
+        let sum: u64 = tracks.iter().map(|&track| u64::from(track)).sum();
+        let gaps = u64::from(self.spacing_hu()) * tracks.len().saturating_sub(1) as u64;
+        if gaps > 0 && u64::from(size) > sum + gaps / 2 {
+            self.spacing_hu()
+        } else {
+            0
+        }
     }
 
     #[cfg(test)]
@@ -1793,12 +1823,19 @@ impl Table {
     ///   [12..16] width, [16..20] height, [20..24] z_order,
     ///   [24..32] outer_margin (i16×4), [32..36] instance_id
     pub fn update_ctrl_dimensions(&mut self) {
-        let total_width = self
-            .base_grid_column_widths()
-            .into_iter()
-            .fold(0, HwpUnit::saturating_add);
-        let total_height = self.get_row_heights().iter().sum();
-        self.sync_ctrl_dimensions(total_width, total_height);
+        let total_width = self.base_grid_column_widths().into_iter().fold(
+            self.grid_cell_spacing_hu(self.col_count),
+            HwpUnit::saturating_add,
+        );
+        self.sync_ctrl_dimensions(total_width, self.stored_row_height_sum());
+    }
+
+    /// 저장한 줄 높이와 간격을 더한 표 높이.
+    fn stored_row_height_sum(&self) -> HwpUnit {
+        self.get_row_heights().into_iter().fold(
+            self.grid_cell_spacing_hu(self.row_count),
+            HwpUnit::saturating_add,
+        )
     }
 
     fn sync_ctrl_dimensions(&mut self, total_width: HwpUnit, total_height: HwpUnit) {
@@ -1833,12 +1870,24 @@ impl Table {
     /// 합보다 작다. 내용이 자라도 표 전체 높이로 바꾸지 않는다.
     pub(crate) fn holds_first_page_height(&self) -> bool {
         const ROUNDING_HU: u32 = 10;
+        let rows = self.edited_row_height_sum(&[]);
+        // 간격을 표 높이에 적지 않던 옛 저장본은 줄 높이의 합만 담고 있다. 조각으로 읽지 않는다.
+        let gaps = self.grid_cell_spacing_hu(self.row_count);
+        let unspaced =
+            gaps > 0 && rows.saturating_sub(gaps).abs_diff(self.common.height) <= ROUNDING_HU;
         !self.common.treat_as_char
             && self.layout_page_break() != TablePageBreak::None
-            && self.edited_row_height_sum(&[]) > self.common.height.saturating_add(ROUNDING_HU)
+            && rows > self.common.height.saturating_add(ROUNDING_HU)
+            && !unspaced
     }
 
-    /// 행 점유 합. `occupied`면 편집 전의 실제 점유로, 저장 높이보다 내용으로 자란 행(새 표의
+    /// 표 높이가 첫 쪽 조각임이 확실한 간격 있는 표인가. 조판은 이 높이로 표 전체가 들어가는지 정하거나 행을 줄이지
+    /// 않는다. 간격이 없는 표는 저장 줄과 행 경계로 가린다.
+    pub(crate) fn spaced_first_page_height(&self) -> bool {
+        self.cell_spacing > 0 && self.holds_first_page_height()
+    }
+
+    /// 행 점유와 간격의 합. `occupied`면 편집 전의 실제 점유로, 저장 높이보다 내용으로 자란 행(새 표의
     /// 최소 셀 높이 등)도 그린 높이로 센다.
     fn row_height_sum(&self, drawn_rows: &[HwpUnit], occupied: bool) -> HwpUnit {
         let drawn_rows = if drawn_rows.len() == usize::from(self.row_count) {
@@ -1863,30 +1912,117 @@ impl Table {
                 })
             })
             .collect();
-        let mut spans: Vec<(usize, usize, u64)> = self
-            .cells
-            .iter()
+        let spans = (self.cells.iter())
             .filter(|cell| cell.row_span > 1 && cell.height < 0x8000_0000)
-            .map(|cell| {
-                let span = usize::from(cell.row_span);
+            .map(|cell| (cell.row, cell.row_span, cell.height));
+        self.stretch_for_spans(&mut rows, spans);
+        let total: u64 =
+            rows.iter().sum::<u64>() + u64::from(self.grid_cell_spacing_hu(self.row_count));
+        total.min(u64::from(HwpUnit::MAX)) as HwpUnit
+    }
+
+    /// 병합 셀(시작, 걸친 수, 저장 크기)이 걸친 줄·칸의 합보다 크면 마지막 줄·칸을 모자란 만큼 키운다.
+    fn stretch_for_spans(
+        &self,
+        tracks: &mut [u64],
+        spans: impl Iterator<Item = (u16, u16, HwpUnit)>,
+    ) {
+        let mut spans: Vec<(usize, usize, u64)> = spans
+            .map(|(start, span, size)| {
+                let span = usize::from(span);
                 let inner = self.inner_cell_spacing_hu(span).max(0) as u64;
                 (
-                    usize::from(cell.row),
+                    usize::from(start),
                     span,
-                    u64::from(cell.height).saturating_sub(inner),
+                    u64::from(size).saturating_sub(inner),
                 )
             })
-            .filter(|&(row, span, _)| row + span <= rows.len())
+            .filter(|&(start, span, _)| start + span <= tracks.len())
             .collect();
-        spans.sort_by_key(|&(row, span, _)| (row + span, span));
-        for (row, span, height) in spans {
-            let sum: u64 = rows[row..row + span].iter().sum();
-            if height > sum {
-                rows[row + span - 1] += height - sum;
+        spans.sort_by_key(|&(start, span, _)| (start + span, span));
+        for (start, span, size) in spans {
+            let sum: u64 = tracks[start..start + span].iter().sum();
+            if size > sum {
+                tracks[start + span - 1] += size - sum;
             }
         }
-        let total: u64 = rows.iter().sum();
-        total.min(u64::from(HwpUnit::MAX)) as HwpUnit
+    }
+
+    /// 저장한 칸 너비와 간격을 더한 표 너비. 걸친 칸보다 넓은 병합 셀은 마지막 칸을 넓힌다.
+    fn stored_column_width_sum(&self) -> i64 {
+        let mut columns: Vec<u64> = (self.get_column_widths().into_iter())
+            .map(u64::from)
+            .collect();
+        let spans = (self.cells.iter())
+            .filter(|cell| cell.col_span > 1 && cell.width < 0x8000_0000)
+            .map(|cell| (cell.col, cell.col_span, cell.width));
+        self.stretch_for_spans(&mut columns, spans);
+        columns.iter().sum::<u64>() as i64 + i64::from(self.grid_cell_spacing_hu(self.col_count))
+    }
+
+    /// 칸 간격을 바꾸고 표 크기를 맞춘다. 한컴은 셀 크기를 두고 표 크기만 바꾼다. 간격을 넣어 적은 병합 셀은 간격을
+    /// 줄여도 그 크기를 지키므로 그 줄과 칸이 남는 만큼 커진다. `content_rows`는 줄마다 글이 필요로 하는 높이다.
+    pub(crate) fn set_cell_spacing(&mut self, spacing: i16, content_rows: &[HwpUnit]) {
+        if self.cell_spacing == spacing {
+            return;
+        }
+        // 표 높이가 첫 쪽 조각이면 전체 높이로 적는다. 조각 높이는 쪽을 나눈 뒤 저장할 때 다시 구한다.
+        let first_page = self.holds_first_page_height();
+        let columns = self.stored_column_width_sum();
+        // 간격을 표 너비에 적지 않던 옛 저장본은 칸 너비 합만 담고 있다.
+        let unspaced = i64::from(self.common.width)
+            + i64::from(self.grid_cell_spacing_hu(self.col_count))
+            == columns;
+        let rows = i64::from(self.occupied_row_sum(content_rows));
+        self.fit_spans_to_spacing(spacing);
+        self.cell_spacing = spacing;
+        let new_columns = self.stored_column_width_sum();
+        let new_rows = i64::from(self.occupied_row_sum(content_rows));
+        // 0은 크기를 정하지 않은 원문 표시다.
+        let resized = |size: HwpUnit, change: i64, least: i64| match size {
+            0 => 0,
+            size => (i64::from(size) + change).clamp(least, i64::from(HwpUnit::MAX)) as HwpUnit,
+        };
+        let width = if unspaced {
+            resized(self.common.width, 0, new_columns)
+        } else {
+            resized(self.common.width, new_columns - columns, 0)
+        };
+        let height = if first_page {
+            new_rows as HwpUnit
+        } else {
+            resized(self.common.height, new_rows - rows, new_rows)
+        };
+        self.sync_ctrl_dimensions(width, height);
+    }
+
+    /// 병합 셀로만 크기를 아는 줄·칸은 셀 크기에서 사이 간격을 빼 구한다. 간격이 바뀌어도 그 줄·칸의 크기가 그대로이게
+    /// 병합 셀에 바뀐 간격을 더한다.
+    fn fit_spans_to_spacing(&mut self, spacing: i16) {
+        let mut columns = vec![false; usize::from(self.col_count)];
+        for cell in self.cells.iter().filter(|cell| cell.col_span == 1) {
+            if let Some(known) = columns.get_mut(usize::from(cell.col)) {
+                *known |= cell.width > 0;
+            }
+        }
+        let rows: Vec<bool> = (self.get_raw_row_heights().iter())
+            .map(|&height| height > 0)
+            .collect();
+        let change = i64::from(spacing.max(0)) - i64::from(self.spacing_hu());
+        let fit = |size: &mut HwpUnit, known: &[bool], start: u16, span: u16| {
+            let known = known
+                .iter()
+                .skip(usize::from(start))
+                .take(usize::from(span));
+            if span > 1 && *size > 0 && *size < 0x8000_0000 && known.into_iter().any(|known| !known)
+            {
+                *size = (i64::from(*size) + change * i64::from(span - 1)).max(1) as HwpUnit;
+            }
+        };
+        for cell in &mut self.cells {
+            fit(&mut cell.width, &columns, cell.col, cell.col_span);
+            fit(&mut cell.height, &rows, cell.row, cell.row_span);
+        }
     }
 
     /// 여러 행의 저장 외곽 높이가 행 점유 합보다 크면 그 여유분을 편집 후에도 보존한다.
@@ -1955,7 +2091,7 @@ impl Table {
     fn proportional_row_heights(&self) -> Option<Vec<HwpUnit>> {
         let mut heights = self.get_row_heights();
         let raw_sum: u64 = heights.iter().map(|h| *h as u64).sum();
-        let target = self.common.height as u64;
+        let target = self.row_share_of_height();
         if heights.is_empty() || raw_sum == 0 || target <= raw_sum {
             return None;
         }
@@ -1967,9 +2103,18 @@ impl Table {
         Some(heights)
     }
 
+    /// 표 높이에서 간격을 뺀, 줄이 나눠 갖는 높이.
+    fn row_share_of_height(&self) -> u64 {
+        u64::from(
+            self.common
+                .height
+                .saturating_sub(self.grid_cell_spacing_hu(self.row_count)),
+        )
+    }
+
     pub(crate) fn stretched_row_heights(&self) -> Option<Vec<HwpUnit>> {
         let mut heights = self.proportional_row_heights()?;
-        let target = self.common.height as u64;
+        let target = self.row_share_of_height();
         let scaled_sum = heights.iter().map(|h| u64::from(*h)).sum::<u64>();
         if let Some(last) = heights.last_mut() {
             match target.cmp(&scaled_sum) {
@@ -2129,18 +2274,21 @@ impl Table {
         // 요청한 열 폭을 크기 갱신과 직렬화의 같은 소유 값으로 사용한다.
         let total_width = widths
             .iter()
-            .try_fold(0u32, |sum, width| sum.checked_add(*width))
+            .try_fold(self.grid_cell_spacing_hu(self.col_count), |sum, width| {
+                sum.checked_add(*width)
+            })
             .ok_or_else(|| "표 전체 열 폭이 HWPUNIT 범위를 넘습니다".to_string())?;
+        let spacing = self.spacing_hu();
         for cell in &mut self.cells {
             let c = cell.col as usize;
             if c >= widths.len() {
                 continue;
             }
             let end = (c + cell.col_span as usize).min(widths.len());
-            cell.width = widths[c..end].iter().sum();
+            let gaps = spacing.saturating_mul((end - c).saturating_sub(1) as HwpUnit);
+            cell.width = widths[c..end].iter().sum::<HwpUnit>().saturating_add(gaps);
         }
-        let total_height = self.get_row_heights().iter().sum();
-        self.sync_ctrl_dimensions(total_width, total_height);
+        self.sync_ctrl_dimensions(total_width, self.stored_row_height_sum());
         self.rebuild_grid();
         Ok(())
     }
@@ -2416,7 +2564,11 @@ impl Table {
         if let Some(new_row_height) = stretched_new_row_height {
             // 일반 표는 셀 저장 height보다 큰 표시 height를 별도로 가진다.
             // 행 추가 시 표시 기준 행 높이를 더해 표가 납작해지지 않도록 보존한다.
-            self.sync_ctrl_height(original_height.saturating_add(new_row_height));
+            self.sync_ctrl_height(
+                original_height
+                    .saturating_add(new_row_height)
+                    .saturating_add(self.spacing_hu()),
+            );
         }
 
         // 그리드 인덱스 재구축
@@ -2468,16 +2620,17 @@ impl Table {
 
         // 병합 셀 확장 + 기존 셀 시프트
         let mut covered_rows = vec![false; self.row_count as usize];
+        let span_gaps = self.column_span_gaps(&col_widths);
 
         // [#4264] row+row_span/col+col_span 은 파일에서 그대로 온 u16 이라
         // saturating_add 없이 더하면 오버플로 패닉한다(rebuild_grid()와 동일 원인).
-        for cell in &mut self.cells {
+        for (cell, gap) in self.cells.iter_mut().zip(span_gaps) {
             // 병합 셀이 삽입 지점을 걸치는 경우: col_span 확장
             if cell.col < target_col
                 && checked_table_span_end(cell.col, cell.col_span, "열")? > target_col
             {
                 cell.col_span = checked_table_u16_add(cell.col_span, 1, "셀 열 span")?;
-                cell.width += new_col_width;
+                cell.width += new_col_width + gap;
                 // 이 셀이 커버하는 행 표시
                 for r in cell.row..cell.row.saturating_add(cell.row_span).min(self.row_count) {
                     covered_rows[r as usize] = true;
@@ -2584,33 +2737,34 @@ impl Table {
             .copied()
             .unwrap_or(0);
 
+        let raw_heights = self.get_raw_row_heights();
+        let mut deleted_heights = (self.cells.iter())
+            .map(|cell| {
+                let rows = span_tracks(&raw_heights, cell.row, cell.row_span);
+                deleted_height + self.span_spacing_hu(cell.height, rows)
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
+
         // 삭제 행을 걸치는 병합 셀: row_span 축소, height 축소
         // [#4264] row/row_span은 파일에서 그대로 온 u16이라 saturating_add 없이
         // 더하면 오버플로 패닉한다(rebuild_grid()와 동일 원인).
         // [#9095] 병합 셀 height 는 덮는 행 높이의 합이므로 지운 행 높이만큼
         // 함께 줄인다. 줄이지 않으면 남은 행 높이를 병합 셀이 혼자 정한다.
-        for cell in &mut self.cells {
-            if cell.row < row_idx && cell.row.saturating_add(cell.row_span) > row_idx {
+        // 그 행에만 있는 셀은 지우고, 그 행에서 시작한 병합 셀은 아래에서 다음 행으로 옮긴다.
+        self.cells.retain_mut(|cell| {
+            let deleted_height = deleted_heights.next().unwrap_or(0);
+            if cell.row <= row_idx && cell.row.saturating_add(cell.row_span) > row_idx {
+                if cell.row_span == 1 {
+                    return false;
+                }
                 cell.row_span -= 1;
                 if cell.height > deleted_height {
                     cell.height -= deleted_height;
                 }
             }
-        }
-
-        // 삭제 대상 행의 셀 제거 (해당 행에 앵커가 있고 row_span==1인 셀)
-        self.cells
-            .retain(|cell| !(cell.row == row_idx && cell.row_span == 1));
-
-        // 삭제 행에 앵커가 있지만 row_span > 1인 병합 셀: 다음 행으로 이동, row_span 축소
-        for cell in &mut self.cells {
-            if cell.row == row_idx && cell.row_span > 1 {
-                cell.row_span -= 1;
-                if cell.height > deleted_height {
-                    cell.height -= deleted_height;
-                }
-            }
-        }
+            true
+        });
 
         // 삭제 행 아래 셀: row -= 1
         for cell in &mut self.cells {
@@ -2626,11 +2780,12 @@ impl Table {
         // 행 우선 순서 정렬
         self.cells.sort_by_key(|c| (c.row, c.col));
 
-        let row_height_sum = self.get_row_heights().iter().sum();
+        let row_height_sum = self.stored_row_height_sum();
         let total_height = stretched_deleted_row_height.map_or(row_height_sum, |deleted_height| {
             // 일반 표는 저장 행 높이보다 큰 외곽 높이를 가질 수 있다.
             original_height
                 .saturating_sub(deleted_height)
+                .saturating_sub(self.spacing_hu())
                 .max(row_height_sum)
         });
         if self.common.width == 0 {
@@ -2643,6 +2798,17 @@ impl Table {
         self.rebuild_grid();
 
         Ok(())
+    }
+
+    /// 셀마다 걸친 열을 하나 넣거나 뺄 때 함께 바뀌는 간격(`span_spacing_hu`).
+    fn column_span_gaps(&self, col_widths: &[HwpUnit]) -> Vec<HwpUnit> {
+        self.cells
+            .iter()
+            .map(|cell| {
+                let columns = span_tracks(col_widths, cell.col, cell.col_span);
+                self.span_spacing_hu(cell.width, columns)
+            })
+            .collect()
     }
 
     /// 열을 삭제한다.
@@ -2664,32 +2830,28 @@ impl Table {
         // 삭제 열의 폭 (셀 width 축소용)
         let col_widths = self.get_column_widths();
         let deleted_width = col_widths[col_idx as usize];
+        let mut deleted_widths = (self.column_span_gaps(&col_widths).into_iter())
+            .map(|gap| deleted_width + gap)
+            .collect::<Vec<_>>()
+            .into_iter();
 
         // 삭제 열을 걸치는 병합 셀: col_span 축소, width 축소
         // [#4264] col/col_span은 파일에서 그대로 온 u16이라 saturating_add 없이
         // 더하면 오버플로 패닉한다(rebuild_grid()와 동일 원인).
-        for cell in &mut self.cells {
-            if cell.col < col_idx && cell.col.saturating_add(cell.col_span) > col_idx {
+        // 그 열에만 있는 셀은 지우고, 그 열에서 시작한 병합 셀은 다음 열로 옮긴다.
+        self.cells.retain_mut(|cell| {
+            let deleted_width = deleted_widths.next().unwrap_or(0);
+            if cell.col <= col_idx && cell.col.saturating_add(cell.col_span) > col_idx {
+                if cell.col_span == 1 {
+                    return false;
+                }
                 cell.col_span -= 1;
                 if cell.width >= deleted_width {
                     cell.width -= deleted_width;
                 }
             }
-        }
-
-        // 삭제 대상 열의 셀 제거 (해당 열에 앵커가 있고 col_span==1인 셀)
-        self.cells
-            .retain(|cell| !(cell.col == col_idx && cell.col_span == 1));
-
-        // 삭제 열에 앵커가 있지만 col_span > 1인 병합 셀: 다음 열로 이동, col_span 축소
-        for cell in &mut self.cells {
-            if cell.col == col_idx && cell.col_span > 1 {
-                cell.col_span -= 1;
-                if cell.width >= deleted_width {
-                    cell.width -= deleted_width;
-                }
-            }
-        }
+            true
+        });
 
         // 삭제 열 오른쪽 셀: col -= 1
         for cell in &mut self.cells {
@@ -2788,15 +2950,20 @@ impl Table {
             ));
         }
 
-        // 열폭/행높이 합산 (원본 값 보존: 0은 fallback 없이 그대로 유지)
+        // 열폭/행높이 합산 (원본 값 보존: 0은 fallback 없이 그대로 유지). 한컴은 합친 칸 사이의 간격도 넣어 적는다.
         let col_widths = self.get_column_widths();
         let raw_row_heights = self.get_raw_row_heights();
         let new_width: HwpUnit = (start_col..=end_col)
             .map(|c| col_widths.get(c as usize).copied().unwrap_or(0))
-            .sum();
+            .sum::<HwpUnit>()
+            + self.spacing_hu() * HwpUnit::from(end_col - start_col);
         let new_height: HwpUnit = (start_row..=end_row)
             .map(|r| raw_row_heights.get(r as usize).copied().unwrap_or(0))
             .sum();
+        let new_height = match new_height {
+            0 => 0,
+            height => height + self.spacing_hu() * HwpUnit::from(end_row - start_row),
+        };
 
         // 비주 셀을 제거하며 (한컴 오피스와 동일하게 셀을 실제로 제거) 그 문단을 통째로
         // 옮긴다. 컨트롤·필드 범위와 빈 문단도 그대로 간다. 빈 셀(컨트롤 없는 빈 문단
@@ -2913,7 +3080,8 @@ impl Table {
                     .map(|c| col_widths[c as usize])
                     .collect()
             } else {
-                let each = orig_width / orig_col_span as u32;
+                let gaps = self.spacing_hu() * HwpUnit::from(orig_col_span - 1);
+                let each = orig_width.saturating_sub(gaps) / orig_col_span as u32;
                 vec![each; orig_col_span as usize]
             }
         };
@@ -2933,7 +3101,8 @@ impl Table {
                     .map(|r| raw_row_heights[r as usize])
                     .collect()
             } else {
-                let each = orig_height / orig_row_span as u32;
+                let gaps = self.spacing_hu() * HwpUnit::from(orig_row_span - 1);
+                let each = orig_height.saturating_sub(gaps) / orig_row_span as u32;
                 vec![each; orig_row_span as usize]
             }
         };

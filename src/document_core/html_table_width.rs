@@ -158,5 +158,6 @@ pub(super) fn reserve_content_heights(table: &mut Table, styles: &ResolvedStyleS
             cell.height = rows.iter().sum();
         }
     }
-    table.sync_ctrl_height(heights.iter().sum());
+    let gaps = table.grid_cell_spacing_hu(table.row_count);
+    table.sync_ctrl_height(heights.iter().sum::<u32>().saturating_add(gaps));
 }
