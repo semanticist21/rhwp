@@ -352,6 +352,79 @@ fn an_edit_in_one_table_keeps_all_text_of_the_tables_after_it() {
     }
 }
 
+/// 표 0:123의 한 줄 표가 놓인 쪽(1부터). 두 쪽에 나뉜 표는 쪽이 둘이다.
+fn one_row_child_pages(core: &DocumentCore) -> Vec<Vec<u32>> {
+    let mut pages = std::collections::BTreeMap::<u64, Vec<u32>>::new();
+    for page in 0..core.page_count() {
+        for run in runs(core, page) {
+            let Some(path) = run["cellPath"].as_array().filter(|path| path.len() > 1) else {
+                continue;
+            };
+            if run["parentParaIdx"] == 123 && !run["text"].as_str().unwrap().trim().is_empty() {
+                let on = pages
+                    .entry(path[0]["cellParaIndex"].as_u64().unwrap())
+                    .or_default();
+                if on.last() != Some(&(page + 1)) {
+                    on.push(page + 1);
+                }
+            }
+        }
+    }
+    pages.into_values().collect()
+}
+
+#[test]
+fn one_row_children_after_an_edited_table_sit_on_the_pages_hancom_gives_them() {
+    // 한컴 2024(13.0.0.4132)에서 표 0:118을 고친 화면과 두 저장본의 값. 셋이 같고 모두 10쪽이다.
+    // (쪽, 그 쪽에 글이 있는 첫 표, 마지막 표)
+    let cases: [(&str, fn(&mut DocumentCore), &[(u32, usize, usize)]); 2] = [
+        (
+            "첫 줄 위에 줄 셋",
+            |core| {
+                for _ in 0..3 {
+                    core.insert_table_row_native(0, 118, 0, 0, false).unwrap();
+                }
+            },
+            &[
+                (6, 0, 18),
+                (7, 18, 38),
+                (8, 38, 56),
+                (9, 57, 75),
+                (10, 76, 84),
+            ],
+        ),
+        (
+            "열두째 줄 지우기",
+            |core| {
+                core.delete_table_row_native(0, 118, 0, 11).unwrap();
+            },
+            &[
+                (5, 0, 1),
+                (6, 2, 19),
+                (7, 19, 39),
+                (8, 39, 57),
+                (9, 58, 76),
+                (10, 77, 84),
+            ],
+        ),
+    ];
+    for (name, edit, hancom) in cases {
+        let mut core = open("samples/issue10914/one-cell-row-list-table.hwp");
+        edit(&mut core);
+        assert_eq!(everywhere(&core, DocumentCore::page_count), [10; 3]);
+        for pages in everywhere(&core, one_row_child_pages) {
+            let ours: Vec<_> = (1..=10)
+                .filter_map(|page| {
+                    let on = |pages: &Vec<u32>| pages.contains(&page);
+                    let first = pages.iter().position(on)?;
+                    Some((page, first, pages.iter().rposition(on)?))
+                })
+                .collect();
+            assert_eq!(ours, hancom, "{name}");
+        }
+    }
+}
+
 #[test]
 fn an_old_page_start_in_a_one_row_child_does_not_cut_a_moved_page() {
     // 앞 표에 줄을 넣어 쪽이 밀려도 한 행 자식 표에 적힌 옛 쪽 맨 앞이 남아, 다시 열면 그 줄에서 쪽을 끊었다.
