@@ -195,20 +195,13 @@ fn a_picture_taller_than_the_page_does_not_stop_a_merged_cell() {
 }
 
 #[test]
-fn splitting_a_cell_saves_the_page_starts_the_screen_follows() {
-    // 칸을 나누면 화면은 저장된 쪽 자리를 그대로 따른다. 저장본만 고쳐 적어 화면 54쪽이 다시 열면 44쪽이었다.
+fn splitting_a_cell_into_rows_moves_the_pages_after_it() {
+    // 한컴 2024는 머리 줄이 550 높아져 쪽마다 한 줄을 넘기고 41쪽이다. 화면은 옛 쪽 자리에서 다시 끊어 54쪽이었다.
     let mut core = open("samples/issue10187/pps_design_eval_guideline_comparison.hwp");
     let at = first_table(&core);
     core.split_table_cell_into_native(at.0, at.1, at.2, 0, 0, 2, 2, false, true)
         .unwrap();
-    let [live, hwp, hwpx] = everywhere(&core, |core| {
-        (table(core, at).cells.iter())
-            .filter(|cell| cell.paragraphs.iter().all(|para| para.controls.is_empty()))
-            .flat_map(|cell| &cell.paragraphs)
-            .flat_map(|para| para.line_segs.iter().map(|line| line.vertical_pos))
-            .collect::<Vec<_>>()
-    });
-    assert!(live == hwp && live == hwpx);
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [41; 3]);
 }
 
 #[test]

@@ -584,7 +584,7 @@ impl DocumentCore {
         path: &CellPath,
         measurer: &crate::renderer::height_measurer::HeightMeasurer,
         before: &[Option<(i64, i64)>],
-    ) {
+    ) -> bool {
         // 안쪽에서 바깥쪽으로: 바깥 표의 행은 그 안에서 바뀐 칸 하나가 바뀐 만큼보다 더
         // 바뀔 수 없다. 측정기가 여러 겹 중첩 칸의 내용을 겹쳐 세는 경우에도 바깥 표가
         // 안쪽 표보다 더 자라거나 줄지 않게, 바로 안쪽 표가 바뀐 양으로 범위를 둔다.
@@ -617,6 +617,7 @@ impl DocumentCore {
             );
             inner_change = Some(change);
         }
+        inner_change.is_some_and(|change| change != 0)
     }
 
     /// 경로 `depth`번째 표의 행 내용 높이 합(HWPUNIT). 측정기는 행을 표 높이(sz)까지 늘려

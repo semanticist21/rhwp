@@ -1116,6 +1116,11 @@ impl DocumentCore {
         } else {
             None
         };
+        let last_row = row.checked_add(1)
+            == Some(
+                self.get_table_mut(section_idx, parent_para_idx, control_idx)?
+                    .row_count,
+            );
         if n_rows != 1 || m_cols != 1 {
             self.mutate_table_structure(
                 section_idx,
@@ -1143,7 +1148,16 @@ impl DocumentCore {
 
         self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
         if let Some((measurer, before)) = &settle {
-            self.settle_path_heights(section_idx, parent_para_idx, &path, measurer, before);
+            // 줄이 높아지면 뒤 행이 밀려 저장된 쪽 나눔 자리가 줄 넣기처럼 낡는다.
+            if self.settle_path_heights(section_idx, parent_para_idx, &path, measurer, before)
+                && !last_row
+            {
+                self.mark_table_text_reflowed_after_edit(
+                    section_idx,
+                    parent_para_idx,
+                    control_idx,
+                )?;
+            }
         }
 
         self.document.sections[section_idx].raw_stream = None;
