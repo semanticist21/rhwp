@@ -40,6 +40,11 @@ fn size(core: &DocumentCore) -> (u32, u32) {
     (common.width, common.height)
 }
 
+fn lines(core: &DocumentCore) -> (u16, u16) {
+    let table = table(core).2;
+    (table.row_count, table.col_count)
+}
+
 fn cells(core: &DocumentCore) -> Vec<(u32, u32)> {
     let table = table(core).2;
     table.cells.iter().map(|c| (c.width, c.height)).collect()
@@ -117,6 +122,17 @@ const EDITS: &[(&str, &str, Edit)] = &[
         spacing(c, p, i, 283)
     }),
     ("8-tall-s283", "8-tall-s0", |c, p, i| spacing(c, p, i, 0)),
+    // 3×3 표의 모든 줄을 가로로 합치면 한컴은 한 칸짜리 표로 적고 간격도 양쪽 두 개만 센다.
+    ("9-rows-s0", "9-full-s0", |c, p, i| {
+        for row in 0..3 {
+            c.merge_table_cells_native(0, p, i, row, 0, row, 2).unwrap();
+        }
+    }),
+    ("9-full-s0", "9-full-s850", |c, p, i| spacing(c, p, i, 850)),
+    ("9-full-s850", "9-full-s283", |c, p, i| {
+        spacing(c, p, i, 283)
+    }),
+    ("9-full-s283", "9-full-s0", |c, p, i| spacing(c, p, i, 0)),
 ];
 
 #[test]
@@ -130,13 +146,11 @@ fn edited_spaced_table_is_saved_at_the_size_hancom_writes() {
             let hancom = sample(&format!("{to}.{ext}"));
             let [hwp, hwpx] = saved(&core);
             for (kind, reopened) in [("저장 전", core), ("hwp", hwp), ("hwpx", hwpx)] {
-                if (size(&reopened), cells(&reopened)) != (size(&hancom), cells(&hancom)) {
+                let [ours, theirs] =
+                    [&reopened, &hancom].map(|core| (size(core), lines(core), cells(core)));
+                if ours != theirs {
                     wrong.push(format!(
-                        "{from}.{ext} -> {to}, {kind}: {:?}, 한컴 {:?}\n  {:?}\n  {:?}",
-                        size(&reopened),
-                        size(&hancom),
-                        cells(&reopened),
-                        cells(&hancom)
+                        "{from}.{ext} -> {to}, {kind}:\n  {ours:?}\n  한컴 {theirs:?}"
                     ));
                 }
             }
@@ -146,13 +160,13 @@ fn edited_spaced_table_is_saved_at_the_size_hancom_writes() {
 }
 
 #[test]
-fn full_width_merged_rows_keep_their_width_when_spacing_changes() {
-    // 모든 줄이 한 셀이면 칸 너비를 병합 셀에서 구한다. 간격을 바꾼 뒤 저장해도 셀 너비와 그 안의 줄이 어긋나지 않는다.
+fn merged_columns_keep_their_width_when_spacing_changes() {
+    // 모든 줄에서 앞 두 칸을 합치면 두 칸의 너비를 병합 셀에서 구한다. 간격을 바꾼 뒤 저장해도 셀 너비와 그 안의 줄이 어긋나지 않는다.
     let mut core = sample("8-rows-s0.hwp");
     let (para, control, _) = table(&core);
     spacing(&mut core, para, control, 850);
     for row in 0..4 {
-        core.merge_table_cells_native(0, para, control, row, 0, row, 2)
+        core.merge_table_cells_native(0, para, control, row, 0, row, 1)
             .unwrap();
     }
     for value in [283, 850, 0, 283] {

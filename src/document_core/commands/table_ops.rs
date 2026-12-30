@@ -97,25 +97,34 @@ pub(super) fn equalize_answer(
 }
 
 /// 한컴은 합치기로 셀이 시작하지 않게 된 행을 바로 지운다(한글 2024). 셀이 없는 열은 한컴이 저장한
-/// 문서에도 흔하므로 두고, 여러 행과 열을 모두 합친 표만 열도 하나로 줄인다(#9803).
+/// 문서에도 흔하므로 두고, 모든 행이 표 너비의 셀 하나가 된 표만 열도 하나로 줄인다(#9803, 한글 2024에서 3×3 표의
+/// 행을 하나씩 합쳐 확인). 한 줄뿐인 표는 재지 않아 그대로 둔다.
 /// 공개 Table::merge_cells/split_cell 모델 API의 기존 격자 계약은 유지한다.
 pub(super) fn collapse_merged_grid(
     table: &mut crate::model::table::Table,
     (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
 ) {
-    let whole = table.cells.len() == 1
+    let columns = table.col_count;
+    let one_column = columns > 1
         && table.row_count > 1
-        && start_row == 0
-        && start_col == 0
-        && end_row + 1 == table.row_count
-        && end_col + 1 == table.col_count;
+        && (start_col, end_col + 1) == (0, columns)
+        && (table.cells.iter()).all(|cell| (cell.col, cell.col_span) == (0, columns));
     table.remove_rows_without_cells(start_row..end_row + 1);
-    if whole {
-        table.col_count = 1;
-        table.cells[0].col_span = 1;
-        table.rebuild_grid();
+    if one_column {
         let zones = table.zone_areas();
-        table.place_zones(zones);
+        table.col_count = 1;
+        for cell in &mut table.cells {
+            cell.col_span = 1;
+        }
+        table.rebuild_grid();
+        // 셀의 일부만 덮던 이전 판의 영역은 적을 자리가 없다.
+        table.place_zones(zones.into_iter().map(|[top, left, bottom, right]| {
+            if (left, right) == (0, columns) {
+                [top, 0, bottom, 1]
+            } else {
+                [0; 4]
+            }
+        }));
     }
 }
 
