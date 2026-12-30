@@ -1060,7 +1060,7 @@ fn no_ls_inline_object_line_height_px(
     let spacing = if is_last_para {
         0.0
     } else {
-        tac_host_font_trailing_spacing_px(p, styles, dpi).unwrap_or(0.0)
+        no_ls_tac_object_host_trailing_spacing_px(p, styles, dpi).unwrap_or(0.0)
     };
     Some(height.max(hwpunit_to_px(400, dpi)) + spacing)
 }

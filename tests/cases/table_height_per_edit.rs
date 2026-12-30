@@ -358,13 +358,15 @@ fn undone_typing_keeps_the_height_a_text_direction_change_gave() {
 }
 
 /// Enter로 자란 표는 저장했다 다시 열어도 화면과 같은 높이로 그린다. 앞의 둘은 행 높이의 합이 표 높이보다 큰
-/// 저장본이고, 뒤의 것은 병합 칸의 그림 문단에 저장 줄이 없는 HWPX다.
+/// 저장본이고, 셋째는 병합 칸의 그림 문단에 저장 줄이 없는 HWPX, 넷째는 자란 표가 뒤 문단을 새 쪽 맨 위로
+/// 미는 문서다.
 #[test]
 fn a_table_grown_by_enter_reopens_at_the_same_height() {
     for (sample, at, cell, times) in [
         ("hwpx/20260909-para-table.hwpx", (1, 0), 3, 1),
         ("issue2813/dangjik_dutylog.hwpx", (0, 3), 49, 1),
         ("issue6575/tac_picture_line_top.hwpx", (0, 4), 0, 3),
+        ("issue8329/meal-table-anonymous.hwpx", (2, 0), 0, 1),
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("samples")
@@ -448,6 +450,80 @@ fn typed_and_pasted_cell_text_wrap_at_the_same_place() {
                     "{sample}"
                 );
             }
+        }
+    }
+}
+
+/// 칸에서 Enter를 누른 뒤 Backspace로 지우면 불러온 표 높이로 돌아온다. 한컴 2024는 다른 견본 39건 가운데
+/// 38건에서 그렇다. 이 두 문서는 한컴에서 재지 않았다.
+#[test]
+#[ignore = "표 높이를 한컴 규칙으로 정하는 재설계(wip/layout-readonly)에서 통과해야 한다. 지금은 표가 높아진 채 남는다"]
+fn enter_then_backspace_restores_tables_with_unusual_saved_lines() {
+    // 첫 문서는 안쪽 폭이 1440보다 좁은 칸의 줄을 한컴이 폭 1440으로 저장했고, 둘째는 줄 폭이 0이다.
+    for (sample, at) in [
+        ("issue10403/A_e_min_after.hwpx", (1, 0)),
+        ("issue7626/sample-document.hwpx", (0, 2)),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join(sample);
+        let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        let start = drawn(&core, at).0;
+        enter(&mut core, at.0, &[(at.1, 0, 0)]);
+        core.merge_paragraph_in_cell_by_path(0, at.0, &[(at.1, 0, 1)])
+            .unwrap();
+        let back = drawn(&core, at).0;
+        assert!((back - start).abs() < 1.0, "{sample}: {start} -> {back}");
+    }
+}
+
+/// 쪽 맨 아래에 뜬 표가 있고 그 문단의 글이 본문을 넘는 문서도 다시 열면 글이 화면과 같은 자리에 있다.
+/// 견본은 저장한 줄이 없는 문단 40개와 3x2 표로 만든 문서다.
+#[test]
+#[ignore = "쪽 나눔이 문서만 읽는 재설계(wip/layout-readonly)에서 통과해야 한다. 지금은 다시 열면 글이 표 위에 겹친다"]
+fn text_below_a_floating_table_reopens_below_it() {
+    fn lines(node: &RenderNode, para: usize, out: &mut Vec<f64>) {
+        match &node.node_type {
+            RenderNodeType::Table(_) => return,
+            RenderNodeType::TextLine(line) if line.para_index == Some(para) => {
+                out.push(node.bbox.y)
+            }
+            _ => {}
+        }
+        for child in &node.children {
+            lines(child, para, out);
+        }
+    }
+    let own_text = |core: &DocumentCore| {
+        let mut out = Vec::new();
+        lines(&core.build_page_render_tree(0).unwrap().root, 22, &mut out);
+        out
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/table_height_per_edit/unlined_floating_tables.hwpx");
+    let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    core.set_page_def_native(0, "{\"marginLeft\":16000}")
+        .unwrap();
+    core.apply_para_format_native(0, 6, "{\"lineSpacing\":300,\"spacingBefore\":2000}")
+        .unwrap();
+    for para in [9, 22, 9] {
+        core.split_paragraph_in_cell_native(0, para, 0, 0, 0, 0, None)
+            .unwrap();
+    }
+    let screen = own_text(&core);
+    assert_eq!(
+        screen.len(),
+        3,
+        "문단 22의 글 세 줄이 첫 쪽에 있어야 하는 견본이다"
+    );
+    for (format, saved) in reopened(&core) {
+        let found = own_text(&saved);
+        assert_eq!(found.len(), screen.len(), "{format}");
+        for (found, screen) in found.iter().zip(&screen) {
+            assert!(
+                (found - screen).abs() < 0.5,
+                "{format}: 화면 {screen}, 다시 연 문서 {found}"
+            );
         }
     }
 }
