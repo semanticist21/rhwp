@@ -384,3 +384,70 @@ fn a_table_grown_by_enter_reopens_at_the_same_height() {
         }
     }
 }
+
+/// 한 글자씩 친 글과 한 번에 붙인 글은 같은 자리에서 줄이 나뉜다. 줄 폭과 나눔 자리는 한컴 2024 실측
+/// (2026-12-30)이다. 칸 간격이 있으면 그 줄의 마지막 칸이 남는 간격까지 차지해 줄이 넓어진다.
+#[test]
+fn typed_and_pasted_cell_text_wrap_at_the_same_place() {
+    let text: Vec<char> = "가나 다라 마바 사아 자차 "
+        .chars()
+        .cycle()
+        .take(120)
+        .collect();
+    type Case = (usize, &'static [u32]);
+    let plain: [Case; 6] = [
+        (28, &[0, 36]),
+        (29, &[0, 27]),
+        (30, &[0, 30]),
+        (31, &[0, 30]),
+        (60, &[0, 36, 68]),
+        (120, &[0, 36, 72, 108]),
+    ];
+    let spaced: [Case; 6] = [
+        (28, &[0, 36]),
+        (29, &[0, 37]),
+        (30, &[0, 38]),
+        (31, &[0, 30]),
+        (60, &[0, 39, 73]),
+        (120, &[0, 39, 78, 117]),
+    ];
+    for (sample, width, cases) in [
+        ("cell-spacing-0.hwp", 44016, plain),
+        ("cell-spacing-600.hwp", 45816, spaced),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples/nested-rowspan-edit")
+            .join(sample);
+        let bytes = std::fs::read(path).unwrap();
+        for (count, starts) in cases {
+            for at_once in [false, true] {
+                let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+                let (para, control) = first_table(&core);
+                let cell = [(control, 2, 0), (1, 0, 0)];
+                let pieces: Vec<String> = if at_once {
+                    vec![text[..count].iter().collect()]
+                } else {
+                    text[..count].iter().map(char::to_string).collect()
+                };
+                for (offset, piece) in pieces.iter().enumerate() {
+                    core.insert_text_in_cell_by_path(0, para, &cell, offset, piece)
+                        .unwrap();
+                }
+                let outer = match &core.document().sections[0].paragraphs[para].controls[control] {
+                    Control::Table(table) => table,
+                    _ => panic!("표가 아니다"),
+                };
+                let Control::Table(inner) = &outer.cells[2].paragraphs[0].controls[1] else {
+                    panic!("안쪽 표가 아니다")
+                };
+                let lines = &inner.cells[0].paragraphs[0].line_segs;
+                let found: Vec<u32> = lines.iter().map(|line| line.text_start).collect();
+                assert_eq!(found, starts, "{sample} {count}자, 한 번에 {at_once}");
+                assert!(
+                    lines.iter().all(|line| line.segment_width == width),
+                    "{sample}"
+                );
+            }
+        }
+    }
+}

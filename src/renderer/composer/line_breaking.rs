@@ -9039,7 +9039,8 @@ pub(crate) fn reflow_line_segs_after_cell_split(
 ///
 /// 한컴은 중간 줄의 짧은 edit에서 문단 전체를 다시 나누지 않는다. prefix 경계를 다시
 /// 계산하면 뒤 줄의 가용 폭이 인위적으로 커져 실제 HWP 저장본과 다른 다음 줄 전환을 만들 수
-/// 있다. 단, prefix가 유효한 token 경계일 때만 보존하며, 합성 문단·첫 줄 edit·inline control은
+/// 있다. 단, 고친 어절이 줄 첫머리에 있으면 앞줄의 끝도 그 어절로 정해지므로 앞줄부터 다시 나눈다.
+/// prefix가 유효한 token 경계일 때만 보존하며, 합성 문단·첫 줄 edit·inline control은
 /// 기존 full reflow로 안전하게 폴백한다.
 pub(crate) fn reflow_line_segs_after_cell_text_edit(
     para: &mut Paragraph,
@@ -9745,6 +9746,21 @@ fn try_reflow_line_segs_impl<S: Storage>(
                     Some(line)
                 }
             });
+            // 줄 첫머리의 어절을 고치면 앞줄 끝에 들어갈 수 있는지가 달라지므로 그 어절 바로 앞 글자가 있는 줄부터
+            // 다시 채운다. 한컴 2024는 한 글자씩 친 글과 한 번에 붙인 글을 같은 자리에서 나눈다.
+            let word_line = (tokens.iter().rev())
+                .find_map(|token| match token {
+                    BreakToken::Text { start_idx, .. } if *start_idx < edit_char_offset.max(1) => {
+                        Some(*start_idx)
+                    }
+                    _ => None,
+                })
+                .and_then(|start| para.char_offsets.get(start.checked_sub(1)?).copied())
+                .and_then(|before| {
+                    (original_line_segs.iter()).rposition(|seg| seg.text_start <= before)
+                })
+                .unwrap_or(0);
+            let affected_line = affected_line.map(|line| line.min(word_line));
             if let Some(affected_line) = affected_line.filter(|line| *line > 0) {
                 let reflow_utf16 = original_line_segs[affected_line].text_start;
                 let reflow_char_idx = para
