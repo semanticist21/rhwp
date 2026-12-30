@@ -209,9 +209,10 @@ fn covers(table: &Table, cell: usize, (col, row): (usize, usize)) -> bool {
 
 /// 서로 참조하는 계산식(순환)에 든 계산식 번호. 자기 셀만 참조하는 식은 따로 본다. 한/글 12.30은
 /// 서로 참조하는 식(A1 `=B1+1`, B1 `=A1+1`)의 결과를 그대로 두었다. 없는 셀을 가리켜 오류인 식은 순환을 잇지 않는다
-/// (한글 2024: D1 `=D2+1`의 D2가 덮이면 D1은 오류, 덮은 셀의 `=D1+1`은 1).
+/// (한글 2024: D1 `=D2+1`의 D2가 덮이면 D1은 오류, 덮은 셀의 `=D1+1`은 1). 범위 안의 덮인 자리도 읽지 않으므로 덮은 셀의
+/// 식을 참조하지 않는다.
 // ponytail: 계산식마다 너비 우선 탐색이라 O(n·(n+e))다. 표 하나의 계산식 수에서는 충분하고, 커지면 SCC로 바꾼다.
-fn cyclic_formulas(table: &Table, formulas: &[TableFormula]) -> Vec<bool> {
+fn cyclic_formulas(formulas: &[TableFormula]) -> Vec<bool> {
     let edges: Vec<Vec<usize>> = formulas
         .iter()
         .map(|f| {
@@ -221,8 +222,7 @@ fn cyclic_formulas(table: &Table, formulas: &[TableFormula]) -> Vec<bool> {
             };
             (0..formulas.len())
                 .filter(|&j| {
-                    formulas[j].cell != f.cell
-                        && refs.iter().any(|&r| covers(table, formulas[j].cell, r))
+                    formulas[j].cell != f.cell && refs.contains(&(formulas[j].col, formulas[j].row))
                 })
                 .collect()
         })
@@ -254,7 +254,7 @@ fn refers_to_itself(table: &Table, formula: &TableFormula) -> bool {
 /// 자기 셀이나 서로 참조하여 값을 내지 않는 계산식의 (셀, 문단, 컨트롤) 번호.
 pub(crate) fn formulas_referring_back(table: &Table) -> HashSet<(usize, usize, usize)> {
     let formulas = table_formulas(table);
-    let cyclic = cyclic_formulas(table, &formulas);
+    let cyclic = cyclic_formulas(&formulas);
     (formulas.iter().zip(cyclic))
         .filter(|(formula, cyclic)| *cyclic || refers_to_itself(table, formula))
         .map(|(formula, _)| (formula.cell, formula.para, formula.control))
@@ -742,7 +742,7 @@ impl DocumentCore {
                 missing: false,
             }),
         });
-        if cyclic_formulas(table, &graph).last() == Some(&true) {
+        if cyclic_formulas(&graph).last() == Some(&true) {
             return Err(HwpError::RenderError(
                 "계산식 오류: 서로 참조하는 계산식입니다".into(),
             ));
@@ -1158,7 +1158,7 @@ impl DocumentCore {
         if formulas.is_empty() {
             return Ok(r#"{"ok":true,"changed":[],"cellFlowChanged":false}"#.to_string());
         }
-        let cyclic = cyclic_formulas(table, &formulas);
+        let cyclic = cyclic_formulas(&formulas);
         let cells = TableCells::new(table, &formulas);
         // 값을 낼 수 없어 "잘못된 계산식"을 쓸 식.
         let invalid: Vec<bool> = formulas

@@ -1106,6 +1106,26 @@ fn a_hand_edited_result_of_a_wrong_formula_is_kept() {
     }
 }
 
+/// 범위 안의 덮인 자리는 읽지 않으므로, 덮은 셀의 식과 서로 참조하는 것이 아니다. 옛 숫자로 멈추지 않는다.
+#[test]
+fn a_range_over_a_covered_cell_is_not_a_cycle() {
+    let (mut core, para, path) = new_table(2, 3);
+    let control = path[0].0;
+    for (cell, text) in [(1, "5"), (2, "7")] {
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 0, text)
+            .unwrap();
+    }
+    for (cell, formula) in [(3, "=SUM(B1:C1)"), (0, "=A2+1")] {
+        core.set_table_cell_formula(0, para, control, cell, formula, "%g")
+            .unwrap();
+    }
+    assert_eq!(first_table_texts(&core), ["13", "5", "7", "12", "", ""]);
+    merge(&mut core, para, &path, (0, 0, 0, 1));
+    core.recalculate_table_formulas(0, para, control, None, true)
+        .unwrap();
+    assert_eq!(first_table_texts(&core), ["8", "7", "7", "", ""]);
+}
+
 /// 모든 줄을 가로로 합쳐 한 칸짜리 표가 되면 B열부터는 셀이 없다. 범위는 그 자리를 건너뛰고 셀 하나를 가리킨 식은 오류다.
 #[test]
 fn formulas_keep_working_after_the_table_becomes_one_column() {
