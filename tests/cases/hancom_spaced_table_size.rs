@@ -282,6 +282,67 @@ fn editing_a_split_table_updates_its_first_page_height() {
     }
 }
 
+/// 칸 글이 저장한 높이를 넘는 글자처럼 취급 표는 행을 표 높이에 맞춰 줄인다. 행 사이 간격은 줄지 않는다. 간격까지
+/// 줄인 셈으로 재면 쪽을 나눌 때마다 표가 자라고, 그때마다 쪽을 다시 나눠 WASM 스택이 넘쳤다.
+#[test]
+fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
+    const ROWS: usize = 4;
+    let made = |width: u32| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.create_table_ex_native(0, 0, 0, ROWS as u16, 1, true, Some(&[width]), None)
+            .unwrap();
+        let (para, control, _) = table(&core);
+        for cell in 0..ROWS {
+            let text = "가나다라마바사아 ".repeat(30);
+            core.insert_text_in_cell_native(0, para, control, cell, 0, 0, &text)
+                .unwrap();
+        }
+        core
+    };
+    let opened = made(40000).export_hwpx_native().unwrap();
+    let (para, control, _) = table(&made(40000));
+    let narrowed = |gap: i16| {
+        let mut core = DocumentCore::from_bytes(&opened).unwrap();
+        if gap > 0 {
+            spacing(&mut core, para, control, gap);
+        }
+        let cells: Vec<String> = (0..ROWS)
+            .map(|cell| format!(r#"{{"cellIdx":{cell},"widthDelta":-4000,"heightDelta":0}}"#))
+            .collect();
+        core.resize_table_cells_by_cell_path_native(
+            0,
+            para,
+            &[(control, 0, 0)],
+            &format!("[{}]", cells.join(",")),
+        )
+        .unwrap();
+        (size(&core).1, drawn_pieces(&core, para, control))
+    };
+    let (plain, _) = narrowed(0);
+    // 처음부터 그 너비로 만든 표처럼 늘어난 줄을 모두 담는다.
+    let whole = saved(&made(36000)).map(|core| size(&core).1);
+    assert!(
+        whole.iter().all(|height| height.abs_diff(plain) <= 4),
+        "{plain} {whole:?}"
+    );
+    for gap in [75, 150, 300, 850] {
+        let gaps = gap as u32 * (ROWS as u32 + 1);
+        let (height, drawn) = narrowed(gap);
+        assert!(
+            height.abs_diff(plain + gaps) <= 4,
+            "{gap}: {height} {plain}"
+        );
+        assert_eq!(drawn.len(), 1);
+        // 그린 표도 저장한 높이와 같다. 첫 줄 위와 끝 줄 아래 간격은 칸 밖이다.
+        let rows = (drawn[0].2 - drawn[0].1) * 75.0 + 2.0 * f64::from(gap);
+        assert!(
+            (rows - f64::from(height)).abs() <= 20.0,
+            "{gap}: {rows} {height}"
+        );
+    }
+}
+
 /// 여러 쪽에 걸친 간격 있는 표에 글자를 하나씩 친다. 첫 쪽에 놓이는 줄이 칠 때마다 오가지 않고, 되돌리면 처음
 /// 높이로 돌아온다.
 #[test]
