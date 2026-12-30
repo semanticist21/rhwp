@@ -666,25 +666,6 @@ fn delete_cell_range_logical(
     Ok(Some(renumber))
 }
 
-/// 칸 문단의 줄마다 (줄 높이, 줄 간격).
-fn cell_line_frame(para: &Paragraph) -> Vec<(i32, i32)> {
-    let size = |line: &LineSeg| (line.line_height, line.line_spacing);
-    para.line_segs.iter().map(size).collect()
-}
-
-/// 칸 글줄을 다시 지었다고 적는다. 글만 고쳐(`edit_char_offset`) 줄이 `before` 그대로면 표 높이는 바뀌지 않는다.
-fn mark_cell_lines_edited(
-    para: &mut Paragraph,
-    edit_char_offset: Option<usize>,
-    before: &[(i32, i32)],
-) {
-    let kept = edit_char_offset.is_some()
-        && cell_line_frame(para) == before
-        && (!para.cell_lines_edited || para.cell_line_frame_kept);
-    para.cell_lines_edited = true;
-    para.cell_line_frame_kept = kept;
-}
-
 pub(super) fn cell_vpos_resets(previous: &Paragraph, current: &Paragraph) -> bool {
     if let Some(reset) = current.cell_vpos_reset {
         return reset;
@@ -5077,7 +5058,6 @@ impl DocumentCore {
                         .and_then(|cell| cell.paragraphs.get_mut(cell_para_idx))
                 };
                 if let Some(cell_para) = cell_para {
-                    let frame_before = cell_line_frame(cell_para);
                     if let Some(edit_char_offset) = edit_char_offset {
                         // 저장 LINE_SEG와 token boundary가 맞는 HWP/HWPX 문단은 한컴의
                         // 증분 편집처럼 앞선 줄을 그대로 둔다. helper가 prefix가 유효하지
@@ -5153,7 +5133,7 @@ impl DocumentCore {
                             reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
                         }
                     }
-                    mark_cell_lines_edited(cell_para, edit_char_offset, &frame_before);
+                    cell_para.cell_lines_edited = true;
                 }
             }
             Some(Control::Shape(shape)) if cell_idx == 65534 => {
@@ -5603,7 +5583,6 @@ impl DocumentCore {
                     .with_text_direction(metrics.text_direction);
                 reflow_line_segs(para, area, &styles, dpi);
                 para.cell_lines_edited = true;
-                para.cell_line_frame_kept = false;
             }
             recalculate_cell_paragraph_vpos(&mut cell.paragraphs, 0, None, &styles, dpi, hwp3);
             if cell.text_direction == 0
@@ -5731,7 +5710,6 @@ impl DocumentCore {
                 .with_text_direction(metrics.text_direction)
         };
         // 셀 내용 상자 — 열이 없으므로 미스냅.
-        let frame_before = cell_line_frame(cell_para);
         match edit_char_offset {
             Some(offset) => {
                 crate::renderer::composer::reflow_line_segs_after_cell_text_edit(
@@ -5744,7 +5722,7 @@ impl DocumentCore {
             }
             None => reflow_line_segs(cell_para, paragraph_box, &styles, dpi),
         }
-        mark_cell_lines_edited(cell_para, edit_char_offset, &frame_before);
+        cell_para.cell_lines_edited = true;
         // 저장 줄의 vpos 되감김은 한/글이 그 문단을 쪽 맨 위에 두었다는 기록이다. 칸이 선언
         // 높이를 넘겨 자라면 뒤 내용이 밀려 그 자리가 아닐 수 있다. 한/글 12.30은 그런 문단을
         // 앞 쪽의 남은 자리에 이어 놓는다(되감김을 따르면 쪽이 비고 한 쪽이 는다). 그래서 이

@@ -769,9 +769,7 @@ impl Cell {
             )
                 .hash(&mut hash);
             for line in &para.line_segs {
-                // 세로쓰기 칸은 줄 길이가 행 높이다.
-                let length = (self.text_direction != 0).then_some(line.segment_width);
-                (line.line_height, line.line_spacing, length).hash(&mut hash);
+                (line.line_height, line.line_spacing).hash(&mut hash);
             }
             for control in &para.controls {
                 let (common, caption) = match control {
@@ -811,19 +809,10 @@ impl Cell {
         hash.finish()
     }
 
-    /// 이번 편집이 줄 수나 줄 높이를 바꾸었고, 행 높이를 정하는 값이 불러온 때와 다른가.
+    /// 이번에 고친 칸이고, 행 높이를 정하는 값이 불러온 때와 다른가. 글줄이 그대로여도 칸 안 표·개체의 크기나 여백이
+    /// 바뀌면 다르다.
     pub(crate) fn height_edited(&self) -> bool {
-        self.line_frame_edited() && self.loaded_frame != Some(self.height_frame())
-    }
-
-    fn line_frame_edited(&self) -> bool {
-        self.paragraphs.iter().any(|paragraph| {
-            (paragraph.cell_lines_edited && !paragraph.cell_line_frame_kept)
-                || paragraph.controls.iter().any(|control| {
-                    matches!(control, crate::model::control::Control::Table(child)
-                        if child.cells.iter().any(Cell::line_frame_edited))
-                })
-        })
+        self.has_edited_lines() && self.loaded_frame != Some(self.height_frame())
     }
 }
 

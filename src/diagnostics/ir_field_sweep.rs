@@ -677,7 +677,6 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         // 편집 이동 되돌리기용 저장 좌표 기록 — 조판 전용, 비교 대상 아님.
         flowed_stored_origin: _,
         cell_lines_edited: _,
-        cell_line_frame_kept: _,
         created_table_cell: _,
         // 행 메트릭의 출처와 계산한 번호는 직렬화 원문에 없는 파생값이다.
         layout_space_metrics: _,
