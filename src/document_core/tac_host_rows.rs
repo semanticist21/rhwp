@@ -611,9 +611,15 @@ impl DocumentCore {
 
     /// 저장 줄 없는 문단이 차지하는 높이. 문단 간격은 뺀다.
     fn unlined_height(&self, section_idx: usize, para: &Paragraph) -> i32 {
-        let para = self.reflowed_unlined(section_idx, para);
-        let top = para.line_segs.first().map_or(0, |line| line.vertical_pos);
-        paragraph_flow_end(&para).map_or(0, |end| end - top)
+        let height = |para: &Paragraph| {
+            let top = para.line_segs.first().map_or(0, |line| line.vertical_pos);
+            paragraph_flow_end(para).map_or(0, |end| end - top)
+        };
+        // 불러올 때 만든 줄이 옛 높이로 남는 것은 표가 자란 문단뿐이다. 글만 있는 문단은 그 줄을 그대로 쓴다.
+        if para.controls.is_empty() && !para.line_segs.is_empty() {
+            return height(para);
+        }
+        height(&self.reflowed_unlined(section_idx, para))
     }
 
     fn reflowed_unlined(&self, section_idx: usize, para: &Paragraph) -> Paragraph {

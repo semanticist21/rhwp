@@ -1,26 +1,11 @@
-//! 칸을 한 번씩 고칠 때와 한 번에 묶어 고칠 때 표 높이가 같고, 고친 행이 글을 다 담는지 본다.
+//! 칸을 한 번씩 고칠 때와 한 번에 묶어 고칠 때 표 높이가 같고, 고친 행이 글을 다 담고, 저장본에서도 같은지 본다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
-use rhwp::model::table::Table;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
 type Path = [(usize, usize, usize)];
-
-fn table_at<'a>(core: &'a DocumentCore, para: usize, path: &Path) -> &'a Table {
-    let mut para = &core.document().sections[0].paragraphs[para];
-    for (depth, &(control, cell, inner)) in path.iter().enumerate() {
-        let Control::Table(table) = &para.controls[control] else {
-            panic!("표가 아니다");
-        };
-        if depth + 1 == path.len() {
-            return table;
-        }
-        para = &table.cells[cell].paragraphs[inner];
-    }
-    unreachable!()
-}
 
 /// 문서의 첫 표 자리.
 fn first_table(core: &DocumentCore) -> (usize, usize) {
@@ -33,8 +18,8 @@ fn first_table(core: &DocumentCore) -> (usize, usize) {
         .unwrap()
 }
 
-/// 그 표의 (행 높이의 합, 칸 아래로 넘친 글의 최대 높이). 둘 다 px이다.
-fn drawn(core: &DocumentCore, para: usize, control: usize) -> (f64, f64) {
+/// 본문 표 하나의 (그린 높이, 칸 아래로 넘친 글의 최대 높이). 둘 다 px이고 여러 쪽이면 더한다.
+fn drawn(core: &DocumentCore, at: (usize, usize)) -> (f64, f64) {
     fn walk(node: &RenderNode, inside: bool, at: (usize, usize), out: &mut (f64, f64)) {
         let mut inside = inside;
         match &node.node_type {
@@ -61,7 +46,7 @@ fn drawn(core: &DocumentCore, para: usize, control: usize) -> (f64, f64) {
     let mut out = (0.0, 0.0);
     for page in 0..core.page_count() {
         let tree = core.build_page_render_tree(page).unwrap();
-        walk(&tree.root, false, (para, control), &mut out);
+        walk(&tree.root, false, at, &mut out);
     }
     out
 }
@@ -79,12 +64,17 @@ fn reopened(core: &DocumentCore) -> [(&'static str, DocumentCore); 2] {
     .map(|(format, bytes)| (format, DocumentCore::from_bytes(&bytes).unwrap()))
 }
 
-/// 높이 2162인 행 5개의 표. 표 높이는 행과 간격의 합보다 `short`만큼 낮게 적는다.
-fn five_rows(inline: bool, spacing: i16, short: u32) -> Vec<u8> {
+fn blank() -> DocumentCore {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
     core.insert_text_native(0, 0, 0, "뒤 문단").unwrap();
     core.split_paragraph_native(0, 0, 0, None).unwrap();
+    core
+}
+
+/// 높이 2162인 행 5개의 표. 표 높이는 행과 간격의 합보다 `short`만큼 낮게 적는다.
+fn five_rows(inline: bool, spacing: i16, short: u32) -> Vec<u8> {
+    let mut core = blank();
     core.create_table_ex_native(0, 0, 0, 5, 2, inline, Some(&[9000, 9000]), None)
         .unwrap();
     let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
@@ -106,9 +96,86 @@ fn five_rows(inline: bool, spacing: i16, short: u32) -> Vec<u8> {
     rhwp::serializer::hwpx::serialize_hwpx(&document).unwrap()
 }
 
-/// 첫 칸에 Enter를 `times`번 누른 표의 높이(HWPUNIT). 빈 줄 하나는 1600이고 칸 여백은 위아래 282다.
-fn expected(times: u32, spacing: u32) -> u32 {
-    (1000 + times * 1600 + 282).max(2162) + 4 * 2162 + 6 * spacing
+/// 칸 안에 같은 5행 표가 든 표.
+fn nested_five_rows(outer_inline: bool, inner_inline: bool) -> Vec<u8> {
+    let mut core = blank();
+    core.create_table_ex_native(0, 0, 0, 2, 1, outer_inline, Some(&[30000]), None)
+        .unwrap();
+    let (para, control) = first_table(&core);
+    core.create_table_in_cell_by_path_native(
+        0,
+        para,
+        &[(control, 0, 0)],
+        0,
+        5,
+        2,
+        Some(&[9000, 9000]),
+        Some(&[2162; 5]),
+        inner_inline,
+    )
+    .unwrap();
+    core.export_hwpx_native().unwrap()
+}
+
+/// 첫 칸에 Enter를 `times`번 누른 만큼 자란 높이(HWPUNIT). 빈 줄 하나는 1600이고 칸 여백은 위아래 282다.
+fn growth(times: u32) -> u32 {
+    (1000 + times * 1600 + 282).saturating_sub(2162)
+}
+
+/// 그 칸에서 Enter와 Backspace를 하나씩 눌러 매번 `start`에서 자란 높이와 넘친 글, 묶은 편집과 저장본을 본다.
+fn check_enters(name: &str, hwpx: &[u8], path_in: &[(usize, usize, usize)], start: Option<u32>) {
+    let hwp = DocumentCore::from_bytes(hwpx)
+        .unwrap()
+        .export_hwp_native()
+        .unwrap();
+    for (source, bytes) in [("HWPX", hwpx), ("HWP", &hwp)] {
+        let open = || DocumentCore::from_bytes(bytes).unwrap();
+        let mut core = open();
+        let at = first_table(&core);
+        let path = [&[(at.1, 0, 0)], path_in].concat();
+        let opened = drawn(&core, at).0;
+        let start = start.map_or(opened, |start| f64::from(start) / 75.0);
+        let height = |case: String, core: &DocumentCore, times: u32| {
+            let want = start + f64::from(growth(times)) / 75.0;
+            let (drawn, over) = drawn(core, at);
+            assert!(
+                (drawn - want).abs() < 1.0,
+                "{name} {source} {case}: 그린 높이 {drawn:.1}, 기대 {want:.1}"
+            );
+            assert!(
+                over < 1.0,
+                "{name} {source} {case}: 글이 {over:.1}px 넘친다"
+            );
+        };
+        let undo = core.save_snapshot_native();
+        for times in 1..=9 {
+            enter(&mut core, at.0, &path);
+            height(format!("Enter {times}"), &core, times);
+            for (format, saved) in reopened(&core) {
+                height(format!("Enter {times} {format} 다시 열기"), &saved, times);
+            }
+            let mut batch = open();
+            batch.begin_batch_native().unwrap();
+            for _ in 0..times {
+                enter(&mut batch, at.0, &path);
+            }
+            batch.end_batch_native().unwrap();
+            height(format!("묶어서 Enter {times}"), &batch, times);
+        }
+        let mut second = path.clone();
+        second.last_mut().unwrap().2 = 1;
+        for times in (1..9).rev() {
+            core.merge_paragraph_in_cell_by_path(0, at.0, &second)
+                .unwrap();
+            height(format!("Backspace {times}"), &core, times);
+        }
+        core.restore_snapshot_native(undo).unwrap();
+        let undone = drawn(&core, at).0;
+        assert!(
+            (undone - opened).abs() < 1.0,
+            "{name} {source} 실행 취소: {opened:.1} → {undone:.1}"
+        );
+    }
 }
 
 #[test]
@@ -120,52 +187,115 @@ fn each_enter_grows_the_table_as_much_as_a_batch_does() {
         (false, 0, 0),
         (false, 283, 0),
     ] {
-        let hwpx = five_rows(inline, spacing, short);
-        let hwp = DocumentCore::from_bytes(&hwpx)
-            .unwrap()
-            .export_hwp_native()
-            .unwrap();
-        for (source, bytes) in [("HWPX", &hwpx), ("HWP", &hwp)] {
-            let open = || DocumentCore::from_bytes(bytes).unwrap();
-            let mut core = open();
-            let (para, control) = first_table(&core);
-            let path = [(control, 0, 0)];
-            let start = drawn(&core, para, control).0;
-            let height = |case: &str, core: &DocumentCore, times: u32| {
-                let case = format!("{source} 글자처럼 {inline} 간격 {spacing} -{short} {case}");
-                let outer = 2 * u32::from(spacing.unsigned_abs());
-                let want = f64::from(expected(times, spacing as u32)) / 75.0;
-                let (drawn, over) = drawn(core, para, control);
-                assert!(
-                    (drawn - want).abs() < 1.0 || (drawn - want).abs() < f64::from(outer) / 75.0 + 1.0 && outer > 0,
-                    "{case}: 그린 높이 {drawn:.1}, 기대 {want:.1}"
-                );
-                assert!(over < 1.0, "{case}: 글이 {over:.1}px 넘친다");
-            };
-            for times in 1..=9 {
-                enter(&mut core, para, &path);
-                height(&format!("Enter {times}"), &core, times);
-                for (format, saved) in reopened(&core) {
-                    height(&format!("Enter {times} {format} 다시 열기"), &saved, times);
-                }
-                let mut batch = open();
-                batch.begin_batch_native().unwrap();
-                for _ in 0..times {
-                    enter(&mut batch, para, &path);
-                }
-                batch.end_batch_native().unwrap();
-                height(&format!("묶어서 Enter {times}"), &batch, times);
-            }
-            for times in (1..9).rev() {
-                core.merge_paragraph_in_cell_by_path(0, para, &[(control, 0, 1)])
-                    .unwrap();
-                height(&format!("Backspace {times}"), &core, times);
-            }
-            core.merge_paragraph_in_cell_by_path(0, para, &[(control, 0, 1)])
+        let name = format!("글자처럼 {inline} 간격 {spacing} -{short}");
+        let start = 5 * 2162 + 6 * spacing as u32;
+        check_enters(&name, &five_rows(inline, spacing, short), &[], Some(start));
+    }
+}
+
+#[test]
+fn each_enter_in_a_nested_table_grows_the_outer_table() {
+    for (outer, inner) in [(true, true), (true, false), (false, false)] {
+        let name = format!("바깥 {outer} 안쪽 {inner}");
+        check_enters(&name, &nested_five_rows(outer, inner), &[(0, 0, 0)], None);
+    }
+}
+
+#[test]
+fn typing_until_a_line_wraps_grows_the_table_as_much_as_one_insert_does() {
+    let text: Vec<char> = "가나 다라 마바 사아 ".chars().cycle().take(60).collect();
+    for inline in [true, false] {
+        let bytes = five_rows(inline, 0, 0);
+        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+        let at = first_table(&core);
+        let mut grown = 0.0f64;
+        for (index, ch) in text.iter().enumerate() {
+            core.insert_text_in_cell_native(0, at.0, at.1, 0, 0, index, &ch.to_string())
                 .unwrap();
-            let end = drawn(&core, para, control).0;
-            let grown = f64::from(short) / 75.0;
-            assert!(end - start < grown + 1.0 && end > start - 1.0, "{source}: {start} → {end}");
+            let (typed, over) = drawn(&core, at);
+            assert!(
+                over < 1.0,
+                "글자처럼 {inline} {index}: 글이 {over:.1}px 넘친다"
+            );
+            let mut once = DocumentCore::from_bytes(&bytes).unwrap();
+            let all: String = text[..=index].iter().collect();
+            once.insert_text_in_cell_native(0, at.0, at.1, 0, 0, 0, &all)
+                .unwrap();
+            let want = drawn(&once, at).0;
+            assert!(
+                (typed - want).abs() < 1.0,
+                "글자처럼 {inline} {index}: 하나씩 {typed:.1}, 한 번에 {want:.1}"
+            );
+            grown = grown.max(typed);
+        }
+        assert!(
+            grown > f64::from(5 * 2162 + 1600) / 75.0,
+            "줄이 늘지 않았다"
+        );
+        for (format, saved) in reopened(&core) {
+            let saved = drawn(&saved, at).0;
+            assert!(
+                (saved - grown).abs() < 1.0,
+                "{format}: {grown:.1} → {saved:.1}"
+            );
+        }
+    }
+}
+
+/// 쪽마다 본문 표의 (문단, 컨트롤, 위, 아래).
+fn table_boxes(core: &DocumentCore) -> Vec<Vec<(usize, usize, f64, f64)>> {
+    fn walk(node: &RenderNode, out: &mut Vec<(usize, usize, f64, f64)>) {
+        if let RenderNodeType::Table(table) = &node.node_type {
+            if let (Some(para), Some(control)) = (table.para_index, table.control_index) {
+                let end = node.bbox.y + node.bbox.height;
+                out.push((para, control, node.bbox.y, end));
+            }
+            return;
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    (0..core.page_count())
+        .map(|page| {
+            let mut out = Vec::new();
+            walk(&core.build_page_render_tree(page).unwrap().root, &mut out);
+            out
+        })
+        .collect()
+}
+
+/// 저장 줄 없는 표 줄이 다음 쪽으로 넘어간 문서를 HWP로 저장해도 그 표가 앞 쪽 본문 아래로 넘치지 않는다.
+#[test]
+fn an_unlined_table_pushed_to_the_next_page_stays_there_in_the_hwp_copy() {
+    let bytes = std::fs::read(format!(
+        "{}/samples/issue8985/36385713-plain-command-guide.hwpx",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    for rows in [false, true] {
+        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+        if rows {
+            core.insert_table_row_native(0, 2, 0, 0, true).unwrap();
+        } else {
+            for _ in 0..5 {
+                enter(&mut core, 2, &[(0, 0, 0)]);
+            }
+        }
+        let live = table_boxes(&core);
+        assert!(live[1].iter().any(|table| table.0 == 3), "{live:?}");
+        for (format, saved) in reopened(&core) {
+            let saved = table_boxes(&saved);
+            let same = |a: &(usize, usize, f64, f64), b: &(usize, usize, f64, f64)| {
+                (a.0, a.1) == (b.0, b.1) && (a.2 - b.2).abs() < 1.0 && (a.3 - b.3).abs() < 1.0
+            };
+            assert!(
+                live.len() == saved.len()
+                    && live.iter().zip(&saved).all(|(live, saved)| {
+                        live.len() == saved.len() && live.iter().zip(saved).all(|(a, b)| same(a, b))
+                    }),
+                "줄 추가 {rows} {format}: {live:?} → {saved:?}"
+            );
         }
     }
 }
