@@ -1414,8 +1414,12 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
         let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
 
-        let ctrl_idx =
-            crate::document_core::helpers::inline_control_insert_index(para, char_offset);
+        // 글자 없는 문단에서는 `char_offset`이 개체 사이를 가리지 못하므로 있던 개체 뒤에 놓는다.
+        let ctrl_idx = if para.text.is_empty() {
+            para.controls.len()
+        } else {
+            crate::document_core::helpers::inline_control_insert_index(para, char_offset)
+        };
         para.insert_control(ctrl_idx, char_offset, Control::Table(Box::new(table)));
 
         // 실제 줄 나눔은 글자/표 순서와 가용 폭을 함께 소비한다. 최초 줄의 높이만
