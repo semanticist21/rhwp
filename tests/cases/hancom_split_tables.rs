@@ -196,8 +196,14 @@ fn tables_split_over_pages_where_hancom_splits_them() {
         let mut doc = DocumentCore::from_bytes(&source).expect("열기");
         let mut check = |state: &str, doc: &DocumentCore, saved: Option<u32>| {
             let mut found = case.differences(doc);
-            if let Some(saved) = saved.filter(|&saved| saved != case.saved) {
-                found.push(format!("저장 높이 {saved}, 한컴 {}", case.saved));
+            // 행 높이가 그대로인 표는 적힌 높이를 두고, 높이가 달라진 표는 첫 조각의 높이를 적는다.
+            let expected = if case.name.ends_with("-enter") {
+                case.saved
+            } else {
+                case.height
+            };
+            if let Some(saved) = saved.filter(|&saved| saved != expected) {
+                found.push(format!("저장 높이 {saved}, 한컴 {expected}"));
             }
             if !found.is_empty() {
                 failures.push(format!("{} {state}: {}", case.name, found.join("; ")));
