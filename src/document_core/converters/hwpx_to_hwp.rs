@@ -1690,6 +1690,15 @@ fn normalize_paragraph_char_border_fills<S: crate::storage::Storage>(
     Ok(())
 }
 
+/// 글자·문단 모양과 표·쪽 테두리가 쓰는 테두리/배경 번호.
+pub(crate) fn used_border_fills(doc: &Document) -> std::collections::HashSet<u16> {
+    let storage = &crate::storage::Unbounded;
+    let Ok(mut used) = collect_paragraph_char_border_fill_refs(doc, storage);
+    let Ok(objects) = collect_object_border_fill_refs(doc, storage);
+    used.extend(objects);
+    used
+}
+
 fn collect_paragraph_char_border_fill_refs<S: crate::storage::Storage>(
     doc: &Document,
     storage: &S,

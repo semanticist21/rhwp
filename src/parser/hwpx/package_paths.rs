@@ -160,6 +160,12 @@ impl Entries {
         self.exact.contains(path) || matches!(self.by_path.get(&key(path)), Some(Some(_)))
     }
 
+    /// 읽을 수 없는 엔트리를 없는 파일로 다룬다.
+    pub(super) fn forget(&mut self, path: &str) {
+        self.exact.retain(|name| !same_entry_path(name, path));
+        self.by_path.remove(&key(path));
+    }
+
     /// 목록에 없는 그림·개체 참조 `id`와 이름이 같은 `BinData/` 파일.
     pub(super) fn bin_data(&self, id: &str) -> Option<String> {
         self.by_stem.get(&key(id)).cloned().flatten()

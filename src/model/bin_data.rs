@@ -220,6 +220,11 @@ pub trait BinDataResolver:
     fn resolve_deflated_zip_entry(&self, _key: &str) -> Option<DeflatedZipEntry> {
         None
     }
+
+    /// 항목이 들어 있지만 압축이나 체크섬이 깨져 풀 수 없는가. 없는 항목과 상한을 넘는 항목은 손상이 아니다.
+    fn is_damaged(&self, _key: &str) -> bool {
+        false
+    }
 }
 
 /// 원본 컨테이너마다 별도로 유지하는 제한 읽기 결과. 스트림 키가 같아도
@@ -472,6 +477,14 @@ impl BinDataBytes {
         match self {
             BinDataBytes::Loaded(_) => None,
             BinDataBytes::Lazy { resolver, key } => resolver.resolve_deflated_zip_entry(key),
+        }
+    }
+
+    /// 원본 컨테이너의 항목이 깨져 풀 수 없는가 (`BinDataResolver::is_damaged`).
+    pub(crate) fn is_damaged(&self) -> bool {
+        match self {
+            BinDataBytes::Loaded(_) => false,
+            BinDataBytes::Lazy { resolver, key } => resolver.is_damaged(key),
         }
     }
 

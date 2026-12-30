@@ -27,6 +27,7 @@ pub mod byte_reader;
 pub mod cfb_reader;
 pub mod control;
 pub mod crypto;
+mod damaged_bin_data;
 pub mod doc_info;
 pub mod header;
 pub mod hml;
@@ -1504,6 +1505,15 @@ fn load_bin_data_content_lenient(
     use crate::model::bin_data::BinDataType;
 
     let mut contents = Vec::new();
+    // 읽지 못한 스트림은 화면에 나오는 자료인지 문서를 다 읽은 뒤 확인해 알린다.
+    let damaged = |bytes, id, name: &str, ext: &str| BinDataContent {
+        id,
+        data: crate::model::bin_data::BinDataBytes::Lazy {
+            resolver: std::sync::Arc::new(damaged_bin_data::DamagedStream(bytes)),
+            key: name.to_owned(),
+        },
+        extension: ext.to_owned(),
+    };
 
     for bd in bin_data_list.iter() {
         let is_storage = match bd.data_type {
@@ -1541,13 +1551,17 @@ fn load_bin_data_content_lenient(
                                 "경고: BinData '{}' 복호화 실패 (lenient): {}",
                                 storage_name, e
                             );
-                            contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
+                            contents.push(damaged(Vec::new(), bd.storage_id, &storage_name, ext));
                             continue;
                         }
                     }
                 } else {
                     match cfb_reader::decompress_stream(&data) {
                         Ok(d) => d,
+                        Err(_) if damaged_bin_data::is_damaged_stream(&data, stream_compressed) => {
+                            contents.push(damaged(data, bd.storage_id, &storage_name, ext));
+                            continue;
+                        }
                         Err(_) => data,
                     }
                 };
@@ -1571,7 +1585,12 @@ fn load_bin_data_content_lenient(
                     "경고: BinData '{}' 로드 실패 (lenient): {}",
                     storage_name, e
                 );
-                contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
+                contents.push(match e {
+                    cfb_reader::CfbError::StreamNotFound(_) => {
+                        crate::model::bin_data::missing_slot(bd.storage_id, ext)
+                    }
+                    _ => damaged(Vec::new(), bd.storage_id, &storage_name, ext),
+                });
             }
         }
     }
@@ -1825,6 +1844,7 @@ fn parse_document_inner_unsealed(
     let scope = partial_read::Scope::enter();
     let mut parsed = parse_detected_document(data, password, recover_legacy_hwpx_alpha)?;
     crate::model::table_row_grid::drop_old_rows(&mut parsed.document);
+    damaged_bin_data::drop_seen(&mut parsed.document);
     parsed.partially_read = scope.partially_read();
     parsed.missing_parts = scope.missing_parts();
     Ok(parsed)
@@ -2382,6 +2402,21 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
             compressed: self.compressed_streams.get(key).copied().unwrap_or(false),
             bytes,
         })
+    }
+
+    fn is_damaged(&self, key: &str) -> bool {
+        let raw = {
+            let mut cfb = self.cfb.lock().unwrap_or_else(|e| e.into_inner());
+            cfb.read_bin_data(key)
+        };
+        let Ok(mut raw) = raw else {
+            return true;
+        };
+        if let Some(password) = self.password {
+            raw = password.decrypt(&raw);
+        }
+        let compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
+        damaged_bin_data::is_damaged_stream(&raw, compressed)
     }
 
     /// [#2550] `resolve().len()` 의 bounded 미러 — 출력을 materialize 하지 않는다.

@@ -8398,7 +8398,12 @@ fn parse_switch_chart_or_ole(reader: &mut Reader<&[u8]>) -> Result<Option<Contro
                     }
                     chart_ole.chart_switch_fallback = Some(fallback);
                     if chart_ole.chart_id_ref.is_none() {
+                        // 화면에 보이던 캡션은 차트의 것이다. 두 캡션이 다르면 차트 캡션을 쓴다.
+                        let caption = chart_ole.caption.take();
                         chart_ole.fold_chart_into_fallback();
+                        if caption.is_some() {
+                            chart_ole.caption = caption;
+                        }
                     }
                 }
             }
@@ -11956,6 +11961,32 @@ mod tests {
     }
 
     // ---------- #4319: 차트·OLE 캡션 파싱 ----------
+
+    /// 차트를 읽지 못해 대체 OLE로 바꿀 때 화면에 보이던 차트 캡션을 쓴다.
+    #[test]
+    fn a_folded_chart_keeps_the_caption_that_was_shown() {
+        let caption = |text: &str| {
+            format!(
+                r#"<hp:caption side="BOTTOM" fullSz="0" width="4000" gap="850" lastWidth="4000"><hp:subList><hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run></hp:p></hp:subList></hp:caption>"#
+            )
+        };
+        for (chart, expected) in [(caption("차트"), "차트"), (String::new(), "대체")] {
+            let xml = format!(
+                r#"<hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"><hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:switch><hp:case><hp:chart chartIDRef="" id="1">{chart}</hp:chart></hp:case><hp:default><hp:ole id="1" binaryItemIDRef="ole1">{}</hp:ole></hp:default></hp:switch></hp:run></hp:p></hs:sec>"#,
+                caption("대체")
+            );
+            let section = parse_hwpx_section(&xml).unwrap();
+            let Control::Shape(shape) = &section.paragraphs[0].controls[0] else {
+                panic!("expected shape control");
+            };
+            let ShapeObject::Ole(ole) = shape.as_ref() else {
+                panic!("expected OLE shape");
+            };
+            assert_eq!(ole.bin_data_id, 1);
+            let caption = ole.caption.as_ref().unwrap();
+            assert_eq!(caption.paragraphs[0].text, expected);
+        }
+    }
 
     /// [#4319] `<hp:chart>` 내부 `<hp:caption>` — 종전엔 공용 자식 파서
     /// (`parse_common_shape_children`, 차트·OLE 전용)에 caption arm 이 없어

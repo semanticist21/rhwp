@@ -120,6 +120,36 @@ impl Package {
         out.finish().unwrap().into_inner()
     }
 
+    /// `names`의 압축 데이터가 깨진 사본. `cut`이면 앞 절반만 남고 나머지는 0이다.
+    fn damaged(&self, names: &[&str], cut: bool) -> Vec<u8> {
+        let mut bytes = self.bytes();
+        for name in names {
+            let at = (30..bytes.len())
+                .find(|&at| {
+                    bytes[at - 30..].starts_with(b"PK\x03\x04")
+                        && bytes[at..].starts_with(name.as_bytes())
+                })
+                .expect(name);
+            let word = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            let start = at + word(at - 4) + word(at - 2);
+            let size = word(at - 12) + (word(at - 10) << 16);
+            if cut {
+                bytes[start + size / 2..start + size].fill(0);
+            } else {
+                // 압축은 풀리고 체크섬만 틀린다.
+                bytes[at - 16] ^= 0xFF;
+                let central = (at..bytes.len())
+                    .find(|&at| {
+                        bytes[at - 46..].starts_with(b"PK\x01\x02")
+                            && bytes[at..].starts_with(name.as_bytes())
+                    })
+                    .expect(name);
+                bytes[central - 30] ^= 0xFF;
+            }
+        }
+        bytes
+    }
+
     fn open(&self, name: &str) -> ParsedDocument {
         parse_document_with_metadata(&self.bytes()).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
@@ -153,8 +183,12 @@ fn masters(parsed: &ParsedDocument) -> Vec<String> {
 
 /// 저장한 HWPX가 규격대로고, HWPX·HWP로 저장해 다시 열어도 글이 그대로며 더는 빠진 것이 없다.
 fn assert_saves(package: &Package, name: &str) {
-    let core = DocumentCore::from_bytes(&package.bytes()).unwrap();
-    let opened = package.open(name);
+    assert_bytes_save(&package.bytes(), name);
+}
+
+fn assert_bytes_save(bytes: &[u8], name: &str) {
+    let core = DocumentCore::from_bytes(bytes).unwrap();
+    let opened = parse_document_with_metadata(bytes).unwrap();
     let hwpx = core.export_hwpx_native().unwrap();
     let report = check_package(&hwpx, core.document());
     assert!(report.is_ok(), "{name}: {}", report.summary());
@@ -673,7 +707,19 @@ fn saved_copy_of_a_document_without_its_chart_part_opens_whole() {
         assert_eq!(chart_refs(&saved), refs[1..], "{name}");
 
         let all: Vec<&str> = refs.iter().map(String::as_str).collect();
+        let damaged = [true, false].map(|cut| package.damaged(&all, cut));
         let lost = package.without(&all);
+        // 압축이나 체크섬이 깨진 차트는 없는 차트와 똑같이 열고 저장한다.
+        let copies = |bytes: &[u8]| {
+            let core = DocumentCore::from_bytes(bytes).unwrap();
+            let missing = parse_document_with_metadata(bytes).unwrap().missing_parts;
+            let hwp = core.export_hwp_native().unwrap();
+            (missing, core.export_hwpx_native().unwrap(), hwp)
+        };
+        let expected = copies(&lost.bytes());
+        for bytes in damaged {
+            assert!(copies(&bytes) == expected, "{name}: 깨진 차트");
+        }
         assert!(lost.open(&name).partially_read, "{name}");
         assert_saves(&lost, &name);
         let core = DocumentCore::from_bytes(&lost.bytes()).unwrap();
@@ -774,6 +820,104 @@ fn a_lost_background_picture_is_named_only_where_the_text_uses_it() {
     let parsed = package.open("쓰는 배경");
     assert_eq!(parsed.missing_parts, ["BinData/image9"]);
     assert_saves(&package, "쓰는 배경");
+}
+
+/// 첫 구역에 `image1` 그림을 놓는다.
+fn show_picture(package: &mut Package) {
+    let picture = r#"<hp:run charPrIDRef="0"><hp:pic id="1" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="2" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="3000" height="3000"/><hp:curSz width="3000" height="3000"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="3000" y="0"/><hc:pt2 x="3000" y="3000"/><hc:pt3 x="0" y="3000"/></hp:imgRect><hp:imgClip left="0" right="3000" top="0" bottom="3000"/><hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:sz width="3000" widthRelTo="ABSOLUTE" height="3000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/></hp:pic><hp:t>첫 구역"#;
+    package.edit(S0, |xml| {
+        xml.replace(r#"<hp:run charPrIDRef="0"><hp:t>첫 구역"#, picture)
+    });
+}
+
+#[test]
+fn a_picture_that_cannot_be_unpacked_is_missing_only_where_it_shows() {
+    let hidden = Package::new();
+    let mut shown = hidden.clone();
+    show_picture(&mut shown);
+    assert_whole(&shown, "온전한 그림");
+    for cut in [true, false] {
+        // 화면에 없는 그림은 알리지 않고 저장본에도 원본 바이트를 그대로 옮긴다.
+        let bytes = hidden.damaged(&[PICTURE], cut);
+        let parsed = parse_document_with_metadata(&bytes).unwrap();
+        assert!(!parsed.partially_read, "{cut}");
+        let stored = |parsed: &ParsedDocument| {
+            let data = &parsed.document.bin_data_content[0].data;
+            data.load_deflated_zip_entry().unwrap().compressed_bytes
+        };
+        let core = DocumentCore::from_bytes(&bytes).unwrap();
+        let saved = parse_document_with_metadata(&core.export_hwpx_native().unwrap()).unwrap();
+        assert_eq!(stored(&saved), stored(&parsed), "{cut}");
+
+        let bytes = shown.damaged(&[PICTURE], cut);
+        let parsed = parse_document_with_metadata(&bytes).unwrap();
+        assert_eq!(parsed.missing_parts, [PICTURE], "{cut}");
+        assert!(parsed.partially_read, "{cut}");
+        assert_bytes_save(&bytes, "깨진 그림");
+    }
+}
+
+#[test]
+fn a_damaged_background_picture_is_named_only_where_the_text_uses_it() {
+    let mut package = Package::new();
+    let id = package.text(HEADER).matches("<hh:borderFill ").count() + 1;
+    package.edit(HEADER, |xml| {
+        let fill = format!(
+            r#"<hh:borderFill id="{id}" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"><hc:fillBrush><hc:imgBrush mode="TOTAL"><hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/></hc:imgBrush></hc:fillBrush></hh:borderFill>"#
+        );
+        xml.replace("</hh:borderFills>", &format!("{fill}</hh:borderFills>"))
+    });
+    let bytes = package.damaged(&[PICTURE], true);
+    let parsed = parse_document_with_metadata(&bytes).unwrap();
+    assert_eq!(parsed.missing_parts, [""; 0]);
+    package.edit(S1, |xml| {
+        let used = format!(r#"borderFillIDRef="{id}""#);
+        xml.replacen(r#"borderFillIDRef="1""#, &used, 1)
+    });
+    let bytes = package.damaged(&[PICTURE], true);
+    let parsed = parse_document_with_metadata(&bytes).unwrap();
+    assert_eq!(parsed.missing_parts, [PICTURE]);
+    assert_bytes_save(&bytes, "쓰는 배경");
+}
+
+#[test]
+fn a_hwp_picture_that_cannot_be_unpacked_is_missing() {
+    let mut package = Package::new();
+    show_picture(&mut package);
+    let core = DocumentCore::from_bytes(&package.bytes()).unwrap();
+    let hwp = core.export_hwp_native().unwrap();
+    let picture = "/BinData/BIN0001.png";
+    let with = |change: &dyn Fn(Vec<u8>) -> Vec<u8>| {
+        let mut file = cfb::CompoundFile::open(Cursor::new(hwp.clone())).unwrap();
+        let mut data = Vec::new();
+        (file.open_stream(picture).unwrap().read_to_end(&mut data)).unwrap();
+        let data = change(data);
+        (file.create_stream(picture).unwrap().write_all(&data)).unwrap();
+        file.flush().unwrap();
+        file.into_inner().into_inner()
+    };
+    // 압축했다고 적고 그대로 담은 그림은 지금처럼 보인다.
+    for (name, bytes) in [
+        ("원본", with(&|data| data)),
+        ("압축하지 않음", with(&|_| PIXELS.to_vec())),
+    ] {
+        let parsed = parse_document_with_metadata(&bytes).unwrap();
+        assert!(!parsed.partially_read, "{name}");
+        assert_eq!(
+            parsed.document.bin_data_content[0].data.load(),
+            PIXELS,
+            "{name}"
+        );
+    }
+    for (name, bytes) in [
+        ("잘림", with(&|data| data[..data.len() / 2].to_vec())),
+        ("깨짐", with(&|data| vec![0xFF; data.len()])),
+    ] {
+        let parsed = parse_document_with_metadata(&bytes).unwrap();
+        assert_eq!(parsed.missing_parts, [&picture[1..]], "{name}");
+        assert!(parsed.partially_read, "{name}");
+        assert_bytes_save(&bytes, name);
+    }
 }
 
 #[test]

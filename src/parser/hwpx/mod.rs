@@ -193,6 +193,11 @@ impl crate::model::bin_data::BinDataResolver for HwpxBinResolver {
         };
         reader.raw_deflated_entry(key)
     }
+
+    fn is_damaged(&self, key: &str) -> bool {
+        let mut reader = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        reader.is_damaged(key)
+    }
 }
 
 /// HWPX 파싱 에러
@@ -568,7 +573,7 @@ fn canonicalize_bin_item_refs(
     if xml.contains("chartIDRef=") {
         // 차트는 번호가 아니라 경로로 찾으므로 다른 차트와 바뀌지 않는다. 없는 것은 알리고, 읽지 않는 것은
         // 참조를 비워 대체 OLE로 그리고 저장하게 한다. 저장본에 없는 파일을 가리키지 않는다.
-        xml = canonicalize_ref_attr(&xml, "chartIDRef=\"", |_| true, &mut |path| {
+        xml = canonicalize_ref_attr(&xml, "chartIDRef=", |_| true, &mut |path| {
             // 차트는 파일 이름의 번호로 읽으므로 폴더를 빼고 적은 참조도 `Chart/`에서 찾는다.
             let in_folder = || format!("Chart/{}", path.rsplit('/').next().unwrap_or_default());
             if !path.is_empty() && !entries.contains(path) && !entries.contains(&in_folder()) {
@@ -646,20 +651,21 @@ fn canonicalize_bin_item_refs_where(
         canonical.insert(id.to_owned(), found.clone());
         found
     };
-    let mut out = canonicalize_ref_attr(xml, "binaryItemIDRef=\"", rewrite_tag, &mut resolve);
+    let mut out = canonicalize_ref_attr(xml, "binaryItemIDRef=", rewrite_tag, &mut resolve);
     if out.contains("imageIDRef=") || out.contains("fileIDRef=") {
-        for key in ["fileIDRef=\"", "imageIDRef=\""] {
+        for key in ["fileIDRef=", "imageIDRef="] {
             let video = |tag: &str| tag.rsplit(':').next() == Some("video");
             out = canonicalize_ref_attr(&out, key, video, &mut resolve);
         }
     }
     if out.contains("soundIDRef=") {
         let presentation = |tag: &str| tag.rsplit(':').next() == Some("presentation");
-        out = canonicalize_ref_attr(&out, "soundIDRef=\"", presentation, &mut resolve);
+        out = canonicalize_ref_attr(&out, "soundIDRef=", presentation, &mut resolve);
     }
     out
 }
 
+/// `key`(`이름=`) 속성의 값을 바꾼다. 따옴표는 두 가지를 모두 받고, 본문 글에 적힌 같은 글자는 그대로 둔다.
 fn canonicalize_ref_attr(
     xml: &str,
     key: &str,
@@ -672,17 +678,19 @@ fn canonicalize_ref_attr(
         let value_start = pos + key.len();
         out.push_str(&rest[..value_start]);
         rest = &rest[value_start..];
-        let Some(end) = rest.find('"') else {
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            continue;
+        };
+        out.push(quote);
+        rest = &rest[1..];
+        let Some(end) = rest.find(quote) else {
             break;
         };
         let value = &rest[..end];
-        let tag = out.rfind('<').map_or("", |start| {
-            out[start + 1..]
-                .split(|c: char| c.is_ascii_whitespace())
-                .next()
-                .unwrap_or("")
-        });
-        if rewrite_tag(tag) {
+        let open = out.rfind('<').map(|start| &out[start + 1..]);
+        let open = open.filter(|tag| !tag.contains('>'));
+        let tag = open.and_then(|tag| tag.split(|c: char| c.is_ascii_whitespace()).next());
+        if tag.is_some_and(&rewrite_tag) {
             out.push_str(&resolve(value));
         } else {
             out.push_str(value);
@@ -850,7 +858,7 @@ fn parse_hwpx_package(
     }
 
     // 2. content.hpf → 섹션 파일 목록 + BinData 목록
-    let entries = package_paths::Entries::new(reader.file_names());
+    let mut entries = package_paths::Entries::new(reader.file_names());
     let manifest_path = entries.resolve(reader::CONTENT_MANIFEST_PATH);
     let content_xml = match &manifest_path {
         Some(path) => reader.read_file(path)?,
@@ -871,6 +879,25 @@ fn parse_hwpx_package(
     }
     for part in entries.match_parts(&mut package_info) {
         super::partial_read::mark_missing(&part, &"파일 안에 없다");
+    }
+
+    // Chart/*.xml (OOXML 차트) 로딩 — bin_data_id = 60000+N, extension="ooxml_chart"
+    // section 파서에서 <hp:chart chartIDRef="Chart/chartN.xml">를 만나면 동일 ID의 OleShape 생성.
+    // 풀 수 없는 차트는 구역을 읽기 전에 빼야 그 참조를 없는 차트처럼 알리고 대체 OLE로 바꾼다.
+    // [#9884] 지운 차트를 뺀 저장본은 번호에 빈 자리가 있다(예: chart2~4 만). 빈 번호에서
+    // 멈추면 뒤 차트를 모두 잃으므로 건너뛴다.
+    let mut charts = Vec::new();
+    for n in CHART_NUMBERS {
+        let path = format!("Chart/chart{n}.xml");
+        match reader.read_file_bytes(&path) {
+            Ok(data) => charts.push(BinDataContent {
+                id: 60000 + n,
+                data: data.into(),
+                extension: "ooxml_chart".to_string(),
+            }),
+            Err(_) if entries.contains(&path) => entries.forget(&path),
+            Err(_) => {}
+        }
     }
 
     // 2-1. rhwp 원본 마커만 있고 정수 alpha 표지가 없으면 예전 rhwp 저장본이다 — 그 시절
@@ -1261,20 +1288,7 @@ fn parse_hwpx_package(
         });
     }
 
-    // 5-1. Chart/*.xml (OOXML 차트) 로딩 — bin_data_id = 60000+N, extension="ooxml_chart"
-    // section 파서에서 <hp:chart chartIDRef="Chart/chartN.xml">를 만나면 동일 ID의 OleShape 생성
-    // [#9884] 지운 차트를 뺀 저장본은 번호에 빈 자리가 있다(예: chart2~4 만). 빈 번호에서
-    // 멈추면 뒤 차트를 모두 잃으므로 건너뛴다.
-    for n in CHART_NUMBERS {
-        let path = format!("Chart/chart{}.xml", n);
-        if let Ok(data) = reader.read_file_bytes(&path) {
-            bin_data_content.push(BinDataContent {
-                id: 60000 + n,
-                data: data.into(),
-                extension: "ooxml_chart".to_string(),
-            });
-        }
-    }
+    bin_data_content.extend(charts);
 
     // Document 조립
     if default_para_shape_scope.used() {
@@ -1560,6 +1574,16 @@ mod tests {
                 "Chart/chart2.xml"
             ]
         );
+        // 작은따옴표로 적은 참조도 같고, 본문 글에 적힌 같은 글자는 참조가 아니다.
+        assert_eq!(
+            canonicalize_bin_item_refs(
+                r#"<hc:img a="1" binaryItemIDRef='ole2'/><hp:chart chartIDRef='Chart/chart3.xml'/><hp:t>binaryItemIDRef="image5" binaryItemIDRef=</hp:t>"#,
+                &mut items,
+                &entries,
+            ),
+            r#"<hc:img a="1" binaryItemIDRef='image2'/><hp:chart chartIDRef=''/><hp:t>binaryItemIDRef="image5" binaryItemIDRef=</hp:t>"#
+        );
+        assert_eq!(scope.missing_parts()[4..], ["Chart/chart3.xml"]);
         // 머리 정보는 그림만 바꾸고 글꼴은 그대로 둔다.
         assert_eq!(
             canonicalize_header_image_refs(

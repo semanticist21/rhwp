@@ -52,7 +52,9 @@ pub use host_font_environment::{
     DeclaredFontFallbackRequest, ObservedFontFallback, ObservedFontSource,
 };
 mod commands;
-pub(crate) use commands::bin_data_prune::{visit_bin_data_refs, visit_pictures, RawRecord};
+pub(crate) use commands::bin_data_prune::{
+    visit_bin_data_refs, visit_pictures, visit_seen_bin_data_refs, RawRecord,
+};
 pub use commands::paragraph_block::{
     FillTemplateRequest, FillTemplateResult, ImportParagraphBlockLimits,
     ImportParagraphBlockPreview, ImportParagraphBlockRequest, ImportParagraphBlockResult,
@@ -71,6 +73,7 @@ pub use commands::{
     check_picture_props, check_shape_props, ComposeHost, ControlCode, PrivateInfoRange,
     TableColumnWidths, TableCreationOptions,
 };
+pub(crate) use converters::hwpx_to_hwp::used_border_fills;
 pub mod converters;
 pub(crate) mod html_table_import;
 mod html_table_width;
