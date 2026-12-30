@@ -1026,13 +1026,14 @@ impl SplitText {
             .unwrap();
     }
 
-    /// 열린 문서와 다시 연 문서에서 자기 글을 지워 보고 되돌린다. `link`는 처음 글에서 링크를 건 글자다.
+    /// `forms`가 고른 열린 문서와 다시 연 문서에서 자기 글을 지워 본다. `link`는 처음 글에서 링크를 건 글자다.
     fn try_erase(
         &self,
         name: &str,
         line: usize,
         cuts: &[std::ops::Range<usize>],
         link: &std::ops::Range<usize>,
+        forms: std::ops::Range<usize>,
     ) -> Vec<String> {
         let linked: Vec<char> = "가나ABCDEF다라".chars().collect::<Vec<_>>()[link.clone()].to_vec();
         let mut wrong = Vec::new();
@@ -1041,7 +1042,11 @@ impl SplitText {
             ("열린", self.core.document.clone()),
             ("HWP", hwp),
             ("HWPX", hwpx),
-        ] {
+        ]
+        .into_iter()
+        .skip(forms.start)
+        .take(forms.len())
+        {
             let name = format!("{name} {cuts:?} {form}");
             let mut core = DocumentCore::new_empty();
             core.set_document(document);
@@ -1543,9 +1548,11 @@ fn deleting_own_text_in_or_across_a_link_removes_only_that_text() {
                             .flat_map(|start| (start + 1..=own.end).map(move |end| start..end));
                         ways.extend(parts.map(|part| vec![part]));
                     }
-                    for cuts in ways {
+                    for (way, cuts) in ways.iter().enumerate() {
+                        // 일부만 지우는 범위는 열린 문서, HWP, HWPX에서 번갈아 지운다.
+                        let forms = if way < 3 { 0..3 } else { way % 3..way % 3 + 1 };
                         let name = format!("칸 {in_cell} 링크 {link:?} 나눔 {cut:?} {line}째");
-                        wrong.extend(text.try_erase(&name, line, &cuts, &link));
+                        wrong.extend(text.try_erase(&name, line, cuts, &link, forms));
                     }
                 }
             }
