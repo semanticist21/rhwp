@@ -1542,6 +1542,7 @@ fn load_bin_data_content_lenient(
                                 "경고: BinData '{}' 복호화 실패 (lenient): {}",
                                 storage_name, e
                             );
+                            contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
                             continue;
                         }
                     }
@@ -1571,6 +1572,7 @@ fn load_bin_data_content_lenient(
                     "경고: BinData '{}' 로드 실패 (lenient): {}",
                     storage_name, e
                 );
+                contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
             }
         }
     }
@@ -2111,7 +2113,10 @@ fn collect_extra_streams(
     // 확장자 `JPG` 와 저장 스트림 `BIN0001.jpg` 는 같은 항목이므로 대문자로 맞춰 비교한다.
     let emitted_bin_paths: std::collections::HashSet<String> = bin_data_content
         .iter()
-        .map(|c| {
+        .enumerate()
+        // 읽지 못한 스트림은 직렬화기가 만들지 않으므로 원본 바이트를 지킨다.
+        .filter(|(index, c)| !crate::model::bin_data::has_no_stream(c, *index, bin_data_list))
+        .map(|(_, c)| {
             let (storage_id, ext) = serialized_bin_name(bin_data_list, c);
             format!("/BinData/BIN{:04X}.{}", storage_id, ext).to_uppercase()
         })
@@ -2522,12 +2527,12 @@ fn load_bin_data_content(
 
         // [Task #2263] 스트림 존재만 확인하고(압축 해제 없이) 지연 등록한다.
         //
-        // 기존 동작은 읽기 실패 시 항목을 배열에 넣지 않고 건너뛴다. 이 의미를
-        // 보존해야 위치 기반 조회(`find_bin_data` 의 `get(id-1)`)와 왕복 길이
-        // 비교가 깨지지 않으므로, `has_stream` 으로 존재 여부만 미리 확인한다.
+        // 스트림이 없는 항목도 빈 자리를 지킨다. 본문은 레코드 순번으로 그림을 찾으므로
+        // (`find_bin_data` 의 `get(id-1)`) 건너뛰면 뒤 그림이 모두 다른 그림을 가리킨다.
         if let Some(resolver) = resolver.as_ref() {
             if !cfb.has_stream(&format!("/BinData/{}", storage_name)) {
                 eprintln!("경고: BinData '{}' 스트림 없음", storage_name);
+                contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
                 continue;
             }
             contents.push(BinDataContent {
@@ -2558,6 +2563,7 @@ fn load_bin_data_content(
                                 "경고: BinData '{}' 복호화 실패 (비밀번호 불일치?): {}",
                                 storage_name, e
                             );
+                            contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
                             continue;
                         }
                     }
@@ -2586,6 +2592,7 @@ fn load_bin_data_content(
             }
             Err(e) => {
                 eprintln!("경고: BinData '{}' 로드 실패: {}", storage_name, e);
+                contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
             }
         }
     }

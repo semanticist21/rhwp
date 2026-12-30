@@ -687,7 +687,7 @@ CSV 내용으로 기존 차트 N 의 숫자 값을 덮어쓴다. `chart-to-csv` 
 - 값이 실제로 달라지는 칸만 다시 쓴다. 바뀐 칸이 0 이면 **슬롯을 건드리지 않는다** —
   중첩 CFB 를 되쓰기만 해도 섹터 배치가 달라져 바이트가 바뀐다.
 - 거부 사유(기본): `csvParse`(CSV 구조) · `seriesCountMismatch` · `valueCountMismatch` ·
-  `seriesNameMismatch` · `categoryMismatch`(넷은 `--structure` 로만 풀린다) · `notANumber` · `valueNotPatchable`(빈 `<c:v/>`) ·
+  `seriesNameMismatch` · `categoryMismatch`(넷은 `--structure` 로만 풀린다) · `notANumber` ·
   `sharedXRequired`(분산형에서 계열별 X 가 달라 한 열로 표현 불가) ·
   `sharedCategoryRequired`(카테고리형에서 계열별 라벨이 달라 한 열로 표현 불가) ·
   `representationMismatch`(①·②의 논리 차트 데이터 불일치) ·

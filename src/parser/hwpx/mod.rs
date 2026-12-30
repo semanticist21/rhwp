@@ -41,6 +41,9 @@ fn is_internal_ole_package_item(item: &content::PackageItem) -> bool {
 fn hwpx_bin_data_extension(item: &content::PackageItem) -> String {
     if is_internal_ole_package_item(item) {
         "OLE".to_string()
+    } else if item.href.is_empty() {
+        let kind = item.media_type.strip_prefix("image/");
+        kind.unwrap_or_default().to_string()
     } else {
         item.href.rsplit('.').next().unwrap_or("dat").to_string()
     }
@@ -879,7 +882,7 @@ fn parse_hwpx_package(
         let ext = hwpx_bin_data_extension(item);
         let (data_type, abs_path) = if is_internal_ole_package_item(item) {
             (BinDataType::Storage, None)
-        } else if item.is_embedded {
+        } else if item.is_embedded || item.href.is_empty() {
             (BinDataType::Embedding, None)
         } else {
             (BinDataType::Link, Some(item.href.clone()))
@@ -1100,6 +1103,13 @@ fn parse_hwpx_package(
         // Issue #1283: 일부 HWPX는 ZIP 내부 OLE(`BinData/*.ole`)에도 isEmbeded="0"을
         // 기록한다. 이 경우는 외부 링크가 아니므로 로드해야 기존 OLE `/Contents`
         // 차트 렌더러가 동작한다.
+        if item.href.is_empty() {
+            bin_data_content.push(crate::model::bin_data::missing_slot(
+                (i + 1) as u16,
+                &hwpx_bin_data_extension(item),
+            ));
+            continue;
+        }
         if !item.is_embedded && !is_internal_ole_package_item(item) {
             bin_data_content.push(crate::model::bin_data::link_slot());
             continue;

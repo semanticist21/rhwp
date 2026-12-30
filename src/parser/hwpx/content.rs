@@ -109,7 +109,8 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
                                 _ => {}
                             }
                         }
-                        if !id.is_empty() && !href.is_empty() {
+                        // 자료가 없는 그림은 경로가 비어 있다. 빼면 그 그림이 다른 그림의 번호를 갖는다.
+                        if !id.is_empty() {
                             all_items.push((id, href, media_type, is_embedded));
                         }
                     }
@@ -168,7 +169,7 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
                 "XML 서식 참조와 경로가 일치하지 않습니다: {id}, {href}"
             )));
         }
-        if let Some(part) = by_id.or(by_path) {
+        if let Some(part) = by_id.or(by_path).filter(|_| !href.is_empty()) {
             if !is_embedded
                 || info
                     .template_parts
@@ -268,6 +269,12 @@ mod tests {
     fn xml_template_conflicting_manifest_reference_is_rejected() {
         let xml = r#"<package><manifest><item id="xmltemplateschema" href="XMLTemplate/TemplateInstance.xml" media-type="application/xml"/></manifest></package>"#;
         assert!(parse_content_hpf(xml).is_err());
+    }
+
+    #[test]
+    fn xml_template_without_a_path_is_ignored() {
+        let xml = r#"<package><manifest><item id="xmltemplateschema" href="" media-type="application/xml"/></manifest></package>"#;
+        assert!(parse_content_hpf(xml).unwrap().template_parts.is_empty());
     }
 
     #[test]

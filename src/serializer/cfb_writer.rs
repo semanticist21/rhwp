@@ -1097,8 +1097,8 @@ where
         Ok(())
     };
     for (index, content) in bin_data_content.iter().enumerate() {
-        // 연결 레코드 자리 항목은 저장 스트림이 없다.
-        if crate::model::bin_data::is_link_content(content, index, bin_data_list) {
+        // 연결 그림과 자료가 없는 자리는 저장 스트림이 없다.
+        if crate::model::bin_data::has_no_stream(content, index, bin_data_list) {
             continue;
         }
         let (storage_id, ext, mut should_compress) =

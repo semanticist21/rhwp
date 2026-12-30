@@ -524,6 +524,28 @@ pub(crate) fn link_slot() -> BinDataContent {
     }
 }
 
+/// 스트림이 없거나 읽지 못한 자료의 자리. 자리를 비우면 뒤 그림이 한 칸씩 밀려 다른 그림을 보이고, 새로 넣은 그림이
+/// 이 그림에도 나타난다.
+pub(crate) fn missing_slot(id: u16, extension: &str) -> BinDataContent {
+    BinDataContent {
+        id,
+        data: BinDataBytes::Loaded(Vec::new()),
+        extension: extension.to_string(),
+    }
+}
+
+/// 레코드만 있고 자료가 없는 자리([`missing_slot`])인가.
+fn is_missing_slot(content: &BinDataContent, list: &[BinData]) -> bool {
+    content.id != 0
+        && matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+        && list.iter().any(|record| record.storage_id == content.id)
+}
+
+/// 저장할 스트림(HWP)·ZIP 항목(HWPX)이 없는 콘텐츠인가. 연결 그림과 자료가 없는 자리다.
+pub(crate) fn has_no_stream(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
+    is_missing_slot(content, list) || is_link_content(content, index, list)
+}
+
 /// 저장 ID가 없는 빈 외부 링크는 삭제할 때 레코드 순번으로 구분한다.
 pub(crate) fn is_link_slot(content: &BinDataContent, record: Option<&BinData>) -> bool {
     content.id == 0
@@ -553,7 +575,7 @@ pub(crate) fn link_content_matches_record(
 /// 없어 0 이고, HWP3 연결 레코드는 그림 번호를 저장 id 로 갖지만 자리 항목은 id 0 이다(devel
 /// `296ae9446`). HWP5 연결 레코드 자리에 순번 id 로 읽어 둔 바이트, 저장 id 로 연결 레코드를
 /// 가리키는 콘텐츠도 연결에 딸린다.
-pub(crate) fn is_link_content(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
+fn is_link_content(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
     let same_slot = list
         .get(index)
         .is_some_and(|record| link_content_matches_record(content, index, record));
@@ -589,6 +611,71 @@ impl BinData {
     }
 }
 
+/// 새 자료를 실을 자리(0 기준).
+///
+/// HWPX 차트 파트(60000+N)는 레코드 없이 목록 끝에 있고 순번이 아닌 id 로 찾는다. 새 자료를 그 앞에 실어야
+/// 콘텐츠와 레코드의 순번이 맞고, 순번으로 레코드를 찾는 연결 그림도 읽힌다.
+pub(crate) fn append_index(contents: &[BinDataContent], records: &[BinData]) -> usize {
+    let is_chart_part = |content: &&BinDataContent| {
+        content.extension == "ooxml_chart" && !records.iter().any(|r| r.storage_id == content.id)
+    };
+    contents.len() - contents.iter().rev().take_while(is_chart_part).count()
+}
+
+/// 새 자료 `count`개가 실릴 자리를 가리키던 참조를 비운다. 자료가 없는 그림의 번호가 그 자리와 겹치면 새 그림이 그
+/// 그림에도 나타나고 그대로 저장된다. 차트 파트 앞에 실으면 그 자리는 차트 파트의 것이었다.
+pub(crate) fn release_append_slots(document: &mut super::document::Document, count: usize) {
+    use crate::document_core::{visit_bin_data_refs, DocumentCore, RawRecord};
+    let contents = &document.bin_data_content;
+    let at = append_index(contents, &document.doc_info.bin_data_list);
+    // 순번이 목록을 벗어나면 저장 번호로 찾는다. 그렇게 찾던 자료는 제 순번으로 옮긴다.
+    let released: std::collections::BTreeMap<u16, u16> = (at + 1..=at + count)
+        .filter_map(|id| u16::try_from(id).ok())
+        .map(|id| {
+            let own = content_index(contents, id).filter(|&index| index < at);
+            (id, own.map_or(0, |index| index as u16 + 1))
+        })
+        .collect();
+    let mut raw_masters = std::collections::BTreeSet::new();
+    visit_bin_data_refs(document, &mut |id, raw| {
+        if let (RawRecord::MasterPages(section), true) = (raw, released.contains_key(id)) {
+            raw_masters.insert(section);
+        }
+    });
+    // 원본 레코드로 저장하는 바탕쪽은 모델로 저장해야 바꾼 번호가 실린다.
+    for section in raw_masters {
+        let _ = DocumentCore::release_raw_master_pages_in_document(document, section);
+    }
+    visit_bin_data_refs(document, &mut |id, _| {
+        if let Some(own) = released.get(id) {
+            *id = *own;
+        }
+    });
+}
+
+/// 자료 하나를 콘텐츠와 레코드 목록에 싣고 개체가 가리킬 순번(1 기준)을 준다.
+pub(crate) fn append_bin_data(
+    document: &mut super::document::Document,
+    content: BinDataContent,
+    record: BinData,
+) -> u16 {
+    release_append_slots(document, 1);
+    let records = &mut document.doc_info.bin_data_list;
+    let at = append_index(&document.bin_data_content, records);
+    document.bin_data_content.insert(at, content);
+    records.push(record);
+    at as u16 + 1
+}
+
+/// 레코드 목록을 되돌린 뒤, `count`개이던 때부터 실은 콘텐츠를 뺀다.
+pub(crate) fn remove_appended(document: &mut super::document::Document, count: usize) {
+    let end = append_index(&document.bin_data_content, &document.doc_info.bin_data_list);
+    let added = document.bin_data_content.len().saturating_sub(count);
+    document
+        .bin_data_content
+        .drain(end.saturating_sub(added)..end);
+}
+
 /// Register embedded bytes using the shared content-position/storage-id contract.
 /// Callers that accept external batches must validate counts before registration.
 pub(crate) fn register_embedded_bin_data(
@@ -596,16 +683,15 @@ pub(crate) fn register_embedded_bin_data(
     image_data: impl Into<std::sync::Arc<[u8]>>,
     extension: &str,
 ) -> u16 {
-    let position_id = document.bin_data_content.len() as u16 + 1;
     let storage_id = document.next_bin_data_storage_id();
-    document.bin_data_content.push(BinDataContent {
+    let content = BinDataContent {
         id: storage_id,
         data: BinDataBytes::from_shared(image_data),
         extension: extension.to_string(),
-    });
+    };
     // attr: bits 0-3=1(Embedding), bits 4-5=0(Default), bits 8-9=1(Success)
     let bin_attr: u16 = 0x0101;
-    document.doc_info.bin_data_list.push(BinData {
+    let record = BinData {
         raw_data: None,
         attr: bin_attr,
         data_type: BinDataType::Embedding,
@@ -615,7 +701,8 @@ pub(crate) fn register_embedded_bin_data(
         rel_path: None,
         storage_id,
         extension: Some(extension.to_string()),
-    });
+    };
+    let position_id = append_bin_data(document, content, record);
     document.doc_info.raw_stream = None; // DocInfo 재직렬화
                                          // [#3315] 여기서 bin_data_epoch 를 올리지 않는다 — 새 id 를 덧붙일 뿐 기존
                                          // id→바이트는 그대로다. 올리면 무관한 그림의 소비자 캐시까지 함께 버려진다.
