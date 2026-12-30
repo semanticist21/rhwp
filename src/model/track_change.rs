@@ -411,8 +411,7 @@ impl ParagraphTracking {
         let inside = |t: &TrackedAt| {
             t.pos > at || (t.pos == at && matches!(t.item, TrackedItem::Begin { .. }))
         };
-        let first = self.items.iter().position(inside);
-        for t in &mut self.items[first.unwrap_or(self.items.len())..] {
+        for t in self.items.iter_mut().skip_while(|t| !inside(t)) {
             t.pos += len;
         }
         self.insert_saved_lines(at, len);
