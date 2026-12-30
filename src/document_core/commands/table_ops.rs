@@ -554,6 +554,9 @@ impl DocumentCore {
             control_idx,
             super::border_paint_structure::StructureEdit::DeleteColumn(col_idx),
         )?;
+        // 지운 칸에 걸친 병합 셀은 좁아진다. 옛 너비의 줄이 남으면 글이 셀을 넘치고, 다시 열 때 그 줄의 너비로 셀을
+        // 넓힌다(`restore_stored_cell_frame_widths`).
+        self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_table_host(section_idx, parent_para_idx);

@@ -1502,8 +1502,8 @@ impl DocumentCore {
             _ => return,
         };
         match reflow {
-            Reflow::Lines(_) => {}
-            Reflow::Stale => self.reflow_stale_cells_after_split(si, pi, ti),
+            Reflow::Lines(edit) if !matches!(edit, StructureEdit::DeleteColumn(_)) => {}
+            Reflow::Lines(_) | Reflow::Stale => self.reflow_stale_cells_after_split(si, pi, ti),
             Reflow::All => self.reflow_table_cell_paragraphs(si, pi, ti, &cells),
             Reflow::Cell(..) => {
                 for &(cell, count) in &cells {

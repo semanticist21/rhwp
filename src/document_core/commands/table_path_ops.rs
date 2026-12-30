@@ -70,7 +70,8 @@ fn shares_stored_line(para: &Paragraph, control_idx: usize) -> bool {
 /// 칸을 옮기는 편집(합치기·나누기) 뒤 어느 칸을 다시 짤지.
 #[derive(Clone, Copy)]
 pub(super) enum Reflow {
-    /// 줄·칸 넣기·지우기: 남은 칸의 폭이 그대로라 다시 짜지 않는다(평면 API와 같다).
+    /// 줄·칸 넣기·지우기: 다시 짜지 않는다(평면 API와 같다). 칸을 지울 때만 그 칸에 걸쳐 좁아진 병합 셀을 나눈 칸처럼
+    /// 다시 짠다.
     Lines(StructureEdit),
     /// 합친 칸: 여러 칸의 문단이 한 칸으로 모여 새 폭과 새 사다리가 필요하다.
     Cell(u16, u16),
@@ -750,14 +751,14 @@ impl DocumentCore {
     /// `reflow`가 고른 칸(칸 번호, 문단 수).
     pub(super) fn reflow_targets(table: &Table, reflow: Reflow) -> Vec<(usize, usize)> {
         match reflow {
-            Reflow::Lines(_) => Vec::new(),
+            Reflow::Lines(edit) if !matches!(edit, StructureEdit::DeleteColumn(_)) => Vec::new(),
             Reflow::Cell(row, col) => table
                 .cells
                 .iter()
                 .position(|c| c.row == row && c.col == col)
                 .map(|i| vec![(i, table.cells[i].paragraphs.len())])
                 .unwrap_or_default(),
-            Reflow::Stale => {
+            Reflow::Lines(_) | Reflow::Stale => {
                 let metrics = Self::table_cell_reflow_metrics(table);
                 table
                     .cells

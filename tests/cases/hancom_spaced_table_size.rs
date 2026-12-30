@@ -5,7 +5,7 @@
 
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
-use rhwp::model::table::Table;
+use rhwp::model::table::{CellSizeAxis, Table};
 
 type Edit = fn(&mut DocumentCore, usize, usize);
 
@@ -156,6 +156,31 @@ fn full_width_merged_rows_keep_their_width_when_spacing_changes() {
             .unwrap();
     }
     for value in [283, 850, 0, 283] {
+        spacing(&mut core, para, control, value);
+        for reopened in saved(&core) {
+            assert_eq!(size(&reopened), size(&core), "{value}");
+            assert_eq!(cells(&reopened), cells(&core), "{value}");
+        }
+    }
+}
+
+#[test]
+fn cells_narrowed_by_a_deleted_column_keep_their_width_when_spacing_changes() {
+    // 첫 줄의 경계만 옮기면 좁은 칸이 생기고 이웃 셀이 그 칸까지 걸친다. 그 칸을 지워 좁아진 셀에 옛 너비의 줄이 남으면
+    // 다시 열 때 그 줄의 너비로 셀을 넓힌다.
+    let mut core = sample("8-rows-s0.hwp");
+    let (para, control, _) = table(&core);
+    for cell in 0..12 {
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "가")
+            .unwrap();
+    }
+    core.move_table_cell_edge_native(0, para, control, 0, (0, 0), CellSizeAxis::Width, -283)
+        .unwrap();
+    spacing(&mut core, para, control, 850);
+    core.delete_table_column_native(0, para, control, 1)
+        .unwrap();
+    assert_eq!(table(&core).2.col_count, 3);
+    for value in [850, 283, 0] {
         spacing(&mut core, para, control, value);
         for reopened in saved(&core) {
             assert_eq!(size(&reopened), size(&core), "{value}");
