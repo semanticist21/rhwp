@@ -1608,7 +1608,7 @@ fn deleting_own_text_at_a_link_keeps_an_object_in_the_insertion_tracked() {
                 "https://example.com/",
             )
             .unwrap();
-            for cut in cuts {
+            for &cut in &cuts {
                 edit(&mut core, cut, cut + 1, "")
                     .unwrap_or_else(|why| panic!("{name} {cut} {why}"));
             }
