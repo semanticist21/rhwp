@@ -105,6 +105,7 @@ pub(in crate::renderer::typeset) fn prepare(
             resolved_x: false,
             advance_end: Some(end),
             stored_horizontal_pen: None,
+            flow_origin: None,
             stored_column_frame: source_frame
                 .filter(|frame| frame.accepts_line_origin(seg.vertical_pos, origin, dpi)),
         },

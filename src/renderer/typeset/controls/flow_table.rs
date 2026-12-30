@@ -39,6 +39,7 @@ pub(in crate::renderer::typeset) struct FlowTableInput<'a> {
     pub composed_all: &'a [ComposedParagraph],
     pub ctrl_order: &'a [usize],
     pub order_pos: usize,
+    pub shared_rows: Option<&'a super::stored_tac::shared_row::SharedRows>,
 }
 
 /// strict fit 경로의 선행 배타 영역 소비에 필요한 높이만 조회한다.
@@ -251,6 +252,7 @@ pub(in crate::renderer::typeset) fn place(
         composed_all,
         ctrl_order,
         order_pos,
+        shared_rows,
     } = input;
     let mut break_after_current_table = false;
     let is_column_top = st.flow_table_column_top();
@@ -350,6 +352,7 @@ pub(in crate::renderer::typeset) fn place(
             next_para,
             preceding_stored_line(paragraphs_all, para_idx),
             paragraphs_all,
+            shared_rows,
         );
     } else if !crate::renderer::float_placement::is_textless_coanchored_float_host(para)
         // [#7687] 양수 오프셋 표를 품은 글자 없는 다중 자리차지 host 는 lane 적층이 아니라

@@ -132,7 +132,7 @@ pub(super) fn cell_para_shape_affects_vpos(
         || before.spacing_after != after.spacing_after
 }
 
-fn body_paragraph_box_for_para_shape(
+pub(crate) fn body_paragraph_box_for_para_shape(
     core: &DocumentCore,
     sec_idx: usize,
     para_shape_id: u16,
