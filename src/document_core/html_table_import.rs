@@ -510,7 +510,11 @@ impl DocumentCore {
         let table_para_shape_id = parent_para_shape_id.unwrap_or(0);
 
         // --- 3. 셀 크기 계산 ---
-        let outer_margin: i16 = 283;
+        // 한컴 2024·12.30은 다른 앱에서 온 표를 문단에 띄우고 바깥 여백 0.5mm를 준다. 글상자에 붙인 표는
+        // 확인한 기록이 없어 글자처럼 둔다. 앱에서 복사한 표(exact)는 아래에서 원래 배치와 여백을 되살리고, 배치를
+        // 싣지 않은 옛 사본은 글자처럼 둔다.
+        let inline = self.html_tables_inline || exact_geometry || html_common.is_some();
+        let outer_margin: i16 = if inline { 283 } else { 141 };
         let outer_width = common_outer
             .map(|margin| i64::from(margin.left.max(0)) + i64::from(margin.right.max(0)))
             .unwrap_or(0)
@@ -589,15 +593,24 @@ impl DocumentCore {
 
         let tag = &table_html[..table_html.find('>').map_or(0, |end| end + 1)];
         let css = parse_inline_style(tag).to_lowercase();
+        let percent = |value: &str| {
+            let number = value.trim().strip_suffix('%')?;
+            number.trim().parse::<f64>().ok()
+        };
         // 일반 CSS는 최소 치수다. 원문 기하를 명시한 복사 조각만 셀별 저장 치수를 그대로 읽는다.
-        let requested_width = parse_css_value(&css, "width")
-            .and_then(|value| {
-                value
-                    .strip_suffix('%')
-                    .and_then(|n| n.trim().parse::<f64>().ok())
-            })
-            .map(|percent| available_width as f64 * percent / 100.0)
-            .unwrap_or_else(|| parse_css_dimension_pt(&css, "width") * 100.0);
+        // 한컴 2024는 width 속성을 화소(400 → 30000)나 본문 폭의 비율(50% → 21260)로 읽는다.
+        let requested_width = match parse_css_value(&css, "width") {
+            None if !exact_geometry => html_attribute(tag, "width", false)
+                .and_then(percent)
+                .map(|percent| f64::from(width) * percent / 100.0)
+                .or_else(|| parse_html_attr_f64(tag, "width").map(|px| px * 75.0))
+                .unwrap_or(0.0),
+            value => value
+                .as_deref()
+                .and_then(percent)
+                .map(|percent| available_width as f64 * percent / 100.0)
+                .unwrap_or_else(|| parse_css_dimension_pt(&css, "width") * 100.0),
+        };
         let total: u64 = col_widths.iter().map(|&width| u64::from(width)).sum();
         if total == 0 {
             return Err(crate::error::HwpError::RenderError(
@@ -668,16 +681,11 @@ impl DocumentCore {
             None
         }
         .unwrap_or_else(|| html_padding(&table_style, [510, 510, 141, 141]).0);
-        // 한컴 2024는 cellspacing 속성만 칸 간격으로 읽고(6 → 450) CSS border-spacing은 버린다. 브라우저가
-        // 복사한 표마다 border-spacing이 실리므로, 이를 읽으면 테두리 없는 표에도 바깥 틀이 생긴다.
-        let html_spacing =
-            if parse_css_value(&table_style, "border-collapse").as_deref() == Some("collapse") {
-                0
-            } else {
-                parse_html_attr_f64(table_tag, "cellspacing")
-                    .filter(|px| px.is_finite() && *px >= 0.0)
-                    .map_or(0, |px| (px * 75.0).round().min(f64::from(i16::MAX)) as i16)
-            };
+        // 한컴 2024는 cellspacing 속성만 칸 간격으로 읽고(6 → 450) CSS border-spacing과 border-collapse는
+        // 버린다. 브라우저가 복사한 표마다 border-spacing이 실리므로, 이를 읽으면 테두리 없는 표에도 바깥 틀이 생긴다.
+        let html_spacing = parse_html_attr_f64(table_tag, "cellspacing")
+            .filter(|px| px.is_finite() && *px >= 0.0)
+            .map_or(0, |px| (px * 75.0).round().min(f64::from(i16::MAX)) as i16);
         let cell_spacing = if exact_geometry {
             extract_html_attr(table_tag, "data-rhwp-cell-spacing")
                 .and_then(|value| value.parse::<i16>().ok())
@@ -696,9 +704,10 @@ impl DocumentCore {
             .saturating_mul(u32::from(col_count) + 1);
         // 한컴 12.30은 선언한 표·셀 폭을 본문 폭으로 줄이지 않고 그대로 넘겨 붙인다(900pt → 90000).
         let target = if !floating && requested_width.is_finite() && requested_width > 0.0 {
-            // 선언한 표 너비에는 간격이 들어 있다. 칸은 간격을 뺀 나머지를 나눠 갖는다.
-            (requested_width.round().min(f64::from(u32::MAX)) as u64)
-                .saturating_sub(u64::from(column_gaps))
+            // 원문 치수를 실은 HTML의 너비에는 간격이 들어 있어 칸은 간격을 뺀 나머지를 나눠 갖는다. 다른 앱의 표는
+            // 한컴 2024처럼 준 너비의 바깥에 간격을 더한다(폭 400, 간격 10 → 30000 + 750×3).
+            let gaps = if exact_geometry { column_gaps } else { 0 };
+            (requested_width.round().min(f64::from(u32::MAX)) as u64).saturating_sub(gaps.into())
         } else {
             total
         };
@@ -1006,15 +1015,32 @@ impl DocumentCore {
             zones: Vec::new(),
             cells,
             cell_grid: Vec::new(),
-            page_break: TablePageBreak::None,
-            repeat_header: has_header_row,
+            // 쪽 경계에서 나눔(HWPX CELL). 표가 쪽보다 길어도 뒷줄이 다음 쪽으로 이어진다.
+            page_break: if inline {
+                TablePageBreak::None
+            } else {
+                TablePageBreak::RowBreak
+            },
+            repeat_header: !inline || has_header_row,
             caption: None,
-            // 본문에 붙이는 표는 편집기 삽입과 같은 인라인 배치를 쓴다.
-            // 아래에서 이 값으로 HWP 헤더 비트를 만들어 두 형식이 같은 배치를 읽는다.
+            // 띄운 표는 세로 기준을 비워 두면 종이 위끝에 놓인다. 문단 기준을 적고, 아래에서 이 값으로 HWP 헤더
+            // 비트를 만들어 두 형식이 같은 배치를 읽는다. 글자 취급 표는 종전 기준을 지킨다.
             common: crate::model::shape::CommonObjAttr {
-                treat_as_char: true,
+                treat_as_char: inline,
+                flow_with_text: !inline,
+                numbering_type: crate::model::shape::ObjectNumberingType::Table,
+                margin: crate::model::Padding {
+                    left: outer_margin,
+                    right: outer_margin,
+                    top: outer_margin,
+                    bottom: outer_margin,
+                },
                 text_wrap: crate::model::shape::TextWrap::TopAndBottom,
-                vert_rel_to: crate::model::shape::VertRelTo::Page,
+                vert_rel_to: if inline {
+                    crate::model::shape::VertRelTo::Page
+                } else {
+                    crate::model::shape::VertRelTo::Para
+                },
                 horz_rel_to: crate::model::shape::HorzRelTo::Para,
                 vert_align: crate::model::shape::VertAlign::Top,
                 horz_align: crate::model::shape::HorzAlign::Left,
@@ -1042,6 +1068,9 @@ impl DocumentCore {
         table.common.attr = flags;
         table.raw_ctrl_data[common_obj_offsets::FLAGS].copy_from_slice(&flags.to_le_bytes());
         if let Some(mut common) = html_common {
+            // 앱에서 복사한 표는 원래 배치와 쪽 나눔을 지킨다.
+            (table.page_break, table.repeat_header) =
+                html_page_break(table_tag).unwrap_or((TablePageBreak::None, has_header_row));
             common.ctrl_id = HTML_COMMON_CTRL_MARKER;
             if common.treat_as_char {
                 common.width = total_width;
@@ -1828,6 +1857,33 @@ fn parse_floating_outer_margin(
         top: *top,
         bottom: *bottom,
     })
+}
+
+/// 복사한 표에 실은 쪽 나눔과 제목 줄 반복
+pub(crate) fn page_break_html_attr(table: &crate::model::table::Table) -> String {
+    use crate::model::table::TablePageBreak;
+    format!(
+        " data-rhwp-page-break=\"{},{}\"",
+        match table.page_break {
+            TablePageBreak::None => 0,
+            TablePageBreak::CellBreak => 1,
+            TablePageBreak::RowBreak => 2,
+        },
+        u8::from(table.repeat_header)
+    )
+}
+
+fn html_page_break(tag: &str) -> Option<(crate::model::table::TablePageBreak, bool)> {
+    use crate::model::table::TablePageBreak;
+    let value = extract_html_attr(tag, "data-rhwp-page-break")?;
+    let (page_break, repeat) = value.split_once(',')?;
+    let page_break = match page_break {
+        "0" => TablePageBreak::None,
+        "1" => TablePageBreak::CellBreak,
+        "2" => TablePageBreak::RowBreak,
+        _ => return None,
+    };
+    Some((page_break, repeat == "1"))
 }
 
 /// 태그에서 속성 문자열을 그대로 뽑는다(따옴표 양쪽 지원).

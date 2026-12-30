@@ -124,7 +124,7 @@ impl DocumentCore {
     }
 
     /// 이번 세션에 다시 짠 칸 문단이 있는 본문 표인가([`Self::cell_text_reflowed`]).
-    fn body_table_reflowed(
+    pub(super) fn body_table_reflowed(
         &self,
         section_idx: usize,
         para_idx: usize,

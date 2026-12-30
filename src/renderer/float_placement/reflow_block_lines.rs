@@ -7,6 +7,7 @@ use crate::renderer::{
     style_resolver::ResolvedStyleSet,
 };
 
+use super::reflow_block_cell::HostTextHeight;
 use super::{has_reflow_block_cell_host, ReflowBlockCellFlow};
 
 /// 실제 셀 프레임의 폭을 알고 있는 측정·전체/부분 배치의 공통 진입점이다.
@@ -122,43 +123,42 @@ pub(crate) fn reflow_block_cell_flow_with_composed_with_storage<S: crate::storag
                     let frame = comp.paragraph_with_frame_geometry_with_storage(para, storage)?;
                     let stored = !frame.line_segs.is_empty();
                     let style = styles.para_styles.get(para.para_shape_id as usize);
-                    Ok(comp
-                        .lines
-                        .iter()
-                        .enumerate()
-                        .map(|(li, line)| {
-                            let last = pi + 1 == paragraphs.len() && li + 1 == comp.lines.len();
-                            let raw = hwpunit_to_px(line.line_height, dpi);
-                            let font = line
-                                .runs
-                                .iter()
-                                .filter_map(|run| {
-                                    styles.char_styles.get(run.char_style_id as usize)
-                                })
-                                .map(|style| style.font_size)
-                                .fold(0.0_f64, f64::max);
-                            let height = if stored {
-                                raw
+                    let mut lines = comp.lines.iter().enumerate().map(|(li, line)| {
+                        let last = pi + 1 == paragraphs.len() && li + 1 == comp.lines.len();
+                        let raw = hwpunit_to_px(line.line_height, dpi);
+                        let font = line
+                            .runs
+                            .iter()
+                            .filter_map(|run| styles.char_styles.get(run.char_style_id as usize))
+                            .map(|style| style.font_size)
+                            .fold(0.0_f64, f64::max);
+                        let height = if stored {
+                            raw
+                        } else {
+                            crate::renderer::corrected_line_height_for_variant_synthetic(
+                                raw,
+                                font,
+                                style.map_or(crate::model::style::LineSpacingType::Percent, |s| {
+                                    s.line_spacing_type
+                                }),
+                                style.map_or(160.0, |s| s.line_spacing),
+                                last,
+                            )
+                        };
+                        height
+                            + if last {
+                                0.0
                             } else {
-                                crate::renderer::corrected_line_height_for_variant_synthetic(
-                                    raw,
-                                    font,
-                                    style.map_or(
-                                        crate::model::style::LineSpacingType::Percent,
-                                        |s| s.line_spacing_type,
-                                    ),
-                                    style.map_or(160.0, |s| s.line_spacing),
-                                    last,
-                                )
-                            };
-                            height
-                                + if last {
-                                    0.0
-                                } else {
-                                    hwpunit_to_px(line.line_spacing, dpi)
-                                }
-                        })
-                        .sum())
+                                hwpunit_to_px(line.line_spacing, dpi)
+                            }
+                    });
+                    let above = super::block_table_anchor_line(paragraphs, pi, comp.lines.len())
+                        .filter(|&line| line > 0)
+                        .map(|line| (line, lines.by_ref().take(line).sum::<f64>()));
+                    Ok(HostTextHeight {
+                        total: above.map_or(0.0, |(_, height)| height) + lines.sum::<f64>(),
+                        before_table: above,
+                    })
                 },
             )),
             failure,

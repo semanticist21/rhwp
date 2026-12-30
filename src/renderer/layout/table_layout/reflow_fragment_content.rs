@@ -225,6 +225,20 @@ impl LayoutEngine {
                 return None;
             };
             let (first, last) = source?;
+            // 글 문단의 줄은 표와 다른 자리를 차지한다. 이 조각이 맡은 줄은 표 조각 높이에 더한다.
+            let table_unit = |unit: &CellUnit| unit.nested_table_fragment.is_some();
+            let text_height = (!para.text.trim().is_empty()
+                && units[first..last].iter().any(table_unit))
+            .then(|| {
+                own.iter()
+                    .filter(|unit| !table_unit(unit))
+                    .map(|unit| unit.height)
+                    .sum::<f64>()
+            });
+            if let Some(text_height) = text_height.filter(|_| !own.iter().any(table_unit)) {
+                height += text_height;
+                continue;
+            }
             let ReflowHostCutOwnership {
                 owns_start,
                 owns_end,
@@ -274,6 +288,10 @@ impl LayoutEngine {
                     },
                     self.dpi,
                 );
+            if let Some(text_height) = text_height {
+                height += object + text_height;
+                continue;
+            }
             let last_para = pi + 1 == cell.paragraphs.len();
             let line = crate::renderer::float_placement::reflow_host_line_height(
                 para, styles, self.dpi, last_para,

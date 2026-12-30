@@ -6,6 +6,7 @@ mod grown_table_heights;
 mod initial_fields;
 mod laid_out_tabs;
 mod legacy_font_outlines;
+mod lines_below_cell_tables;
 mod metafile_fonts;
 mod nested_row_page_starts;
 mod reflowed_table_frames;
@@ -652,6 +653,7 @@ impl DocumentCore {
             structure_heights: Default::default(),
             split_when_loaded: Default::default(),
             paste_before_object: false,
+            html_tables_inline: false,
             paste_keeps_header_footer: false,
             removed_changes: Vec::new(),
             dirty_paragraphs: Vec::new(),
@@ -3487,6 +3489,7 @@ impl DocumentCore {
         // 저장하면 «저장본을 다시 열면 배치가 달라진다» 가 경로마다 갈린다.
         // 재래핑된 표가 없으면 복제 없이 live IR 을 그대로 쓴다.
         let grown_tables = self.grown_table_heights();
+        let pushed_tables = self.tables_with_lines_below_cell_tables();
         let grows_tables = grown_tables.iter().any(Option::is_some);
         let page_starts = self.shifted_page_starts();
         let nested_starts = self.nested_row_page_starts();
@@ -3494,6 +3497,7 @@ impl DocumentCore {
         let has_hf_field_markers =
             super::header_footer_ops::has_header_footer_field_markers(&self.document);
         if !grows_tables
+            && pushed_tables.is_empty()
             && page_starts.is_empty()
             && nested_starts.is_empty()
             && self.render_normalization.text_reflowed_tables.is_empty()
@@ -3517,6 +3521,7 @@ impl DocumentCore {
         // 그림 참조 번호가 남는다. 뒤의 단계는 줄·높이만 고친다.
         self.prune_edit_orphaned_bin_data(&mut snapshot, true);
         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+        lines_below_cell_tables::write_lines_below_cell_tables(&mut snapshot, &pushed_tables);
         self.write_page_starts(&mut snapshot, &page_starts);
         Self::write_nested_row_page_starts(&mut snapshot, &nested_starts);
         self.writeback_reflowed_table_frames(&mut snapshot);
@@ -4077,10 +4082,12 @@ impl DocumentCore {
         use crate::document_core::converters::hwpx_to_hwp::try_convert_if_hwpx_source;
 
         let grown_tables = self.grown_table_heights_with_storage(storage)?;
+        let pushed_tables = self.tables_with_lines_below_cell_tables();
         let mut snapshot = storage.clone_document(&self.document)?;
         let cache_updates = self.managed_line_cache_updates_with_storage(storage)?;
         Self::apply_managed_line_cache_updates(&mut snapshot, cache_updates);
         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+        lines_below_cell_tables::write_lines_below_cell_tables(&mut snapshot, &pushed_tables);
         self.write_page_starts(&mut snapshot, &self.shifted_page_starts());
         Self::write_nested_row_page_starts(&mut snapshot, &self.nested_row_page_starts());
         self.writeback_reflowed_table_frames_with_storage(&mut snapshot, true, storage)?;
@@ -4317,6 +4324,7 @@ impl DocumentCore {
             super::header_footer_ops::lower_header_footer_field_markers(doc, &self.file_name, true)
         };
         let grown_tables = self.grown_table_heights();
+        let pushed_tables = self.tables_with_lines_below_cell_tables();
         let grows_tables = grown_tables.iter().any(Option::is_some);
         let page_starts = self.shifted_page_starts();
         let nested_starts = self.nested_row_page_starts();
@@ -4332,6 +4340,7 @@ impl DocumentCore {
             let mut doc = self.document.clone();
             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            lines_below_cell_tables::write_lines_below_cell_tables(&mut doc, &pushed_tables);
             self.write_page_starts(&mut doc, &page_starts);
             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(
@@ -4371,6 +4380,7 @@ impl DocumentCore {
             let mut doc = self.document.clone();
             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            lines_below_cell_tables::write_lines_below_cell_tables(&mut doc, &pushed_tables);
             self.write_page_starts(&mut doc, &page_starts);
             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(
@@ -4403,6 +4413,7 @@ impl DocumentCore {
             lower_markers(&mut doc);
             Cow::Owned(doc)
         } else if grows_tables
+            || !pushed_tables.is_empty()
             || !page_starts.is_empty()
             || !nested_starts.is_empty()
             || !cache_updates.is_empty()
@@ -4411,6 +4422,7 @@ impl DocumentCore {
             let mut doc = self.document.clone();
             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            lines_below_cell_tables::write_lines_below_cell_tables(&mut doc, &pushed_tables);
             self.write_page_starts(&mut doc, &page_starts);
             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(

@@ -45,6 +45,7 @@ fn paragraph_minimum_width(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64
                     .iter()
                     .copied()
                     .sum::<u32>()
+                    .saturating_add(table.grid_cell_spacing_hu(table.col_count))
                     .saturating_add(table.outer_margin_left.max(0) as u32)
                     .saturating_add(table.outer_margin_right.max(0) as u32),
             ),

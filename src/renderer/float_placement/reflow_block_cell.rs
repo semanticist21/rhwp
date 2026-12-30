@@ -9,6 +9,14 @@ use crate::model::{
 };
 use crate::renderer::style_resolver::ResolvedStyleSet;
 
+/// 글이 있는 문단의 글줄 높이.
+#[derive(Clone, Copy)]
+pub(super) struct HostTextHeight {
+    pub(super) total: f64,
+    /// 표가 바로 위에 놓이는 줄과 그 앞 줄들의 높이.
+    pub(super) before_table: Option<(usize, f64)>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ReflowBlockOrigin {
     /// 제한이 꺼진 부동 표는 부모 셀과 별개인 외부 호스트 문단을 참조한다.
@@ -20,6 +28,9 @@ pub(crate) struct ReflowBlockOrigin {
 pub(crate) struct ReflowBlockCellFlow {
     pub(crate) paragraph_origins: Vec<f64>,
     pub(crate) origins: Vec<Vec<Option<ReflowBlockOrigin>>>,
+    /// 문단 중간 줄에 놓인 표 아래에서 시작하는 줄 번호와 그 줄의 원점. 첫 줄부터 표 아래면
+    /// `paragraph_origins`가 이미 그 자리다.
+    pub(crate) lines_below_table: Vec<Option<(usize, f64)>>,
     /// 부동 자식의 별도 프레임을 제외한 호스트 글줄의 점유 끝.
     pub(crate) host_bottom: f64,
     pub(crate) bottom: f64,
@@ -80,6 +91,23 @@ pub(crate) fn reflow_host_line_height(
     })
 }
 
+/// 글 없는 저장 문단의 표가 글 문단의 표와 함께 쌓이는가. 뒤에 아직 밀지 않은 글 문단의 표가 있거나 앞의 표가
+/// 제 글줄을 민 칸이다. 마지막 표는 저장 줄보다 길어 줄 끝만으로 칸 내용의 끝을 알 수 없다.
+pub(super) fn stacks_with_text_host(paragraphs: &[Paragraph], index: usize) -> bool {
+    let holds_text = |at: usize| !paragraphs[at].text.trim().is_empty();
+    super::block_table_host_end(&paragraphs[index]).is_some()
+        && ((index + 1..paragraphs.len()).any(|next| {
+            holds_text(next)
+                && super::block_table_anchor_line(
+                    paragraphs,
+                    next,
+                    paragraphs[next].line_segs.len(),
+                )
+                .is_some()
+        }) || (0..index)
+            .any(|at| holds_text(at) && super::table_pushing_area_text(paragraphs, at).is_some()))
+}
+
 /// 저장된 선행 글줄 뒤의 NO_LS 호스트도 동일한 재조판 프레임을 연다.
 /// 다른 개체와 혼합된 호스트·저장 위치로 돌아오는 후속 문단은 각각의 기존
 /// 줄 구성/저장 프레임 계약을 유지한다. 자식 높이는 바깥여백을 제외한 실제 본체다.
@@ -109,7 +137,7 @@ pub(crate) fn has_reflow_block_cell_host(paragraphs: &[Paragraph]) -> bool {
         for control in &para.controls {
             match control {
                 Control::Table(table)
-                    if (no_ls || push_text)
+                    if (no_ls || push_text || stacks_with_text_host(paragraphs, pi))
                         && !table.common.treat_as_char
                         && table.common.text_wrap == TextWrap::TopAndBottom
                         && table.common.vert_rel_to == VertRelTo::Para
@@ -145,7 +173,7 @@ pub(super) fn reflow_block_cell_flow_with_heights(
     paragraphs: &[Paragraph],
     styles: &ResolvedStyleSet,
     dpi: f64,
-    text_heights: Option<&[f64]>,
+    text_heights: Option<&[HostTextHeight]>,
     mut table_body_height: impl FnMut(&Table) -> f64,
 ) -> Option<ReflowBlockCellFlow> {
     match reflow_block_cell_flow_with_heights_with_storage(
@@ -164,7 +192,7 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
     paragraphs: &[Paragraph],
     styles: &ResolvedStyleSet,
     dpi: f64,
-    text_heights: Option<&[f64]>,
+    text_heights: Option<&[HostTextHeight]>,
     mut table_body_height: impl FnMut(&Table) -> Result<f64, S::Error>,
     storage: &S,
 ) -> Result<Option<ReflowBlockCellFlow>, S::Error> {
@@ -198,6 +226,10 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                 ),
                 failure,
             )?,
+            lines_below_table: crate::storage::optional(
+                storage.filled(paragraphs.len(), None),
+                failure,
+            )?,
             host_bottom: 0.0,
             bottom: 0.0,
             external_bottom: None,
@@ -223,7 +255,9 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
             cursor += before;
             flow.host_bottom += before;
             let text_table = super::table_pushing_area_text(paragraphs, pi);
-            let no_ls = crate::renderer::para_has_no_stored_line_segs(para) || text_table.is_some();
+            let no_ls = crate::renderer::para_has_no_stored_line_segs(para)
+                || text_table.is_some()
+                || stacks_with_text_host(paragraphs, pi);
             if !no_ls {
                 let top = hwpunit_to_px(para.line_segs.first()?.vertical_pos, dpi) - stored_origin;
                 // 새 표의 점유가 빠진 뒤 문단도 같은 만큼 민다. 원래 남아 있던 빈 공간은 먼저 쓴다.
@@ -258,15 +292,22 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                     storage.push(&mut flow.paragraph_origins, cursor),
                     failure,
                 )?;
-                let line_height = if para.text.is_empty() {
-                    reflow_host_line_height(para, styles, dpi, last)?
+                let (line_height, before_table) = if para.text.is_empty() {
+                    (reflow_host_line_height(para, styles, dpi, last)?, None)
                 } else {
                     let height = *text_heights?.get(pi)?;
-                    if !height.is_finite() || height <= 0.0 {
+                    if !height.total.is_finite() || height.total <= 0.0 {
                         return None;
                     }
-                    height
+                    (height.total, height.before_table)
                 };
+                let pushes_text = text_table.is_some_and(|table| {
+                    hwpunit_to_px(super::table_flow_vertical_offset_hu(&table.common), dpi)
+                        < line_height
+                });
+                let lines_above = before_table
+                    .filter(|_| pushes_text)
+                    .map_or(0.0, |(_, height)| height);
                 let mut block_height = 0.0_f64;
                 for group in crate::storage::optional(
                     super::nested_table_groups_with_storage(para, false, storage),
@@ -289,6 +330,7 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                             host_relative: !restricted,
                             top: if restricted {
                                 cursor
+                                    + lines_above
                                     + block_height
                                     + preceding
                                     + offset
@@ -324,11 +366,14 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                 // 빈 앵커 줄은 표가 흡수한다. 글이 남으면 표와 다른 줄을 쓰므로
                 // 칸 높이와 글줄 원점에 같은 표 높이를 반영한다.
                 // 저장 줄이 없을 때도 실제로 구성한 글줄 위에 표가 겹치는 경우에만 민다.
-                if text_table.is_some_and(|table| {
-                    hwpunit_to_px(super::table_flow_vertical_offset_hu(&table.common), dpi)
-                        < line_height
-                }) {
-                    flow.paragraph_origins[pi] += block_height;
+                if pushes_text {
+                    match before_table {
+                        Some((line, height)) => {
+                            flow.lines_below_table[pi] =
+                                Some((line, cursor + height + block_height));
+                        }
+                        None => flow.paragraph_origins[pi] += block_height,
+                    }
                     added_height += block_height;
                     cursor += block_height + line_height;
                 } else {

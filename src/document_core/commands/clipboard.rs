@@ -3256,8 +3256,9 @@ impl DocumentCore {
             table.outer_margin_top,
             table.outer_margin_bottom
         );
+        let page_break = crate::document_core::html_table_import::page_break_html_attr(table);
         let mut html = format!(
-            "<table style=\"border-collapse:{};border-spacing:{:.2}pt;padding:{:.2}pt {:.2}pt {:.2}pt {:.2}pt;{geometry}\"{metadata}{outer} data-rhwp-cell-spacing=\"{}\" data-rhwp-table-padding=\"{},{},{},{}\" cellpadding=\"0\" cellspacing=\"0\">\n",
+            "<table style=\"border-collapse:{};border-spacing:{:.2}pt;padding:{:.2}pt {:.2}pt {:.2}pt {:.2}pt;{geometry}\"{metadata}{outer}{page_break} data-rhwp-cell-spacing=\"{}\" data-rhwp-table-padding=\"{},{},{},{}\" cellpadding=\"0\" cellspacing=\"{}\">\n",
             if table.cell_spacing > 0 { "separate" } else { "collapse" },
             f64::from(table.cell_spacing.max(0)) / 100.0,
             f64::from(table.padding.top.max(0)) / 100.0,
@@ -3266,6 +3267,8 @@ impl DocumentCore {
             f64::from(table.padding.left.max(0)) / 100.0,
             table.cell_spacing,
             table.padding.left, table.padding.right, table.padding.top, table.padding.bottom,
+            // 한컴은 이 속성만 읽는다. 1px은 75HU다.
+            (f64::from(table.cell_spacing.max(0)) / 0.75).round() / 100.0,
         );
 
         // 행별로 그룹화

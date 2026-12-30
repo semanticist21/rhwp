@@ -12047,6 +12047,68 @@ fn leading_table_in_text(para: &Paragraph) -> Option<&Table> {
     .then_some(table)
 }
 
+/// 글 문단에 놓인 자리차지 표가 바로 위에 자리 잡는 글줄. 한컴은 표를 개체가 놓인 줄 위에 두고
+/// 그 앞 줄은 표 위에, 그 줄부터는 표 아래에 둔다.
+///
+/// 첫 줄은 저장 위치가 아직 표 높이를 담지 않았을 때만 돌려준다. 한컴은 표 높이만큼 민 자리를 첫
+/// 줄에 적으므로, 그런 줄을 다시 밀면 표 높이를 두 번 센다.
+pub(crate) fn block_table_anchor_line(
+    paragraphs: &[Paragraph],
+    index: usize,
+    line_count: usize,
+) -> Option<usize> {
+    let para = paragraphs.get(index)?;
+    let [Control::Table(table)] = para.controls.as_slice() else {
+        return None;
+    };
+    let common = &table.common;
+    if !is_para_topbottom_float(common)
+        || !common.flow_with_text
+        || common.allow_overlap
+        || common.vert_align != VertAlign::Top
+        || common.vertical_offset != 0
+        || table.caption.is_some()
+    {
+        return None;
+    }
+    crate::renderer::composer::control_slot_line_index(para, 0).filter(|&line| {
+        line < line_count
+            && (line > 0
+                || crate::renderer::para_has_no_stored_line_segs(para)
+                || (table_pushing_area_text(paragraphs, index).is_some()
+                    && stored_cell_table_pushed_line_origin_hu(paragraphs, index, common)
+                        .is_none()))
+    })
+}
+
+/// 글 없는 자리 차지 표 문단이 뒤 문단까지 차지하는 끝.
+///
+/// 한컴 12.30은 칸 안 이 문단의 줄을 표 위 끝에 두고(줄 폭 0) 다음 문단을 표 바깥 상자 아래에
+/// 둔다(표 줄 vpos 1600, 뒤 문단 1600 + 위 여백 283 + 표 1282 + 아래 여백 283 = 3448).
+/// ponytail: 표 하나짜리 문단만 본다. 한 문단에 표를 여럿 쌓은 칸은 종전처럼 줄 끝을 쓴다.
+pub(crate) fn block_table_host_end(para: &Paragraph) -> Option<i32> {
+    let ([line], [Control::Table(table)]) = (para.line_segs.as_slice(), para.controls.as_slice())
+    else {
+        return None;
+    };
+    let offset = signed_hwpunit(table.common.vertical_offset);
+    // 공백 글이 있는 문단은 그 글줄이 표 아래에 따로 선다(`whitespace_follows_block_table`).
+    (para.text.is_empty()
+        && !table.common.treat_as_char
+        && table.common.text_wrap == TextWrap::TopAndBottom
+        && table.common.vert_rel_to == VertRelTo::Para
+        && table.common.vert_align == VertAlign::Top
+        && offset >= 0
+        && table.caption.is_none())
+    .then(|| {
+        line.vertical_pos
+            .saturating_add(offset)
+            .saturating_add(table.common.height as i32)
+            .saturating_add(i32::from(table.outer_margin_top))
+            .saturating_add(i32::from(table.outer_margin_bottom))
+    })
+}
+
 /// 새 표 앞에서 연속된 글줄과 한컴에서 표 높이만큼 이미 밀어 저장한 글줄은
 /// 모두 문단 맨 위에 표가 있다. 재조판할 때 이 높이를 한 번만 반영한다.
 pub(crate) fn table_pushing_area_text(paragraphs: &[Paragraph], index: usize) -> Option<&Table> {
@@ -12061,12 +12123,22 @@ pub(crate) fn table_pushing_area_text(paragraphs: &[Paragraph], index: usize) ->
     {
         return Some(table);
     }
-    let previous = paragraphs.get(index.checked_sub(1)?)?.line_segs.last()?;
+    let before = paragraphs.get(index.checked_sub(1)?)?;
+    let previous = before.line_segs.last()?;
     let end = previous
         .vertical_pos
         .checked_add(previous.line_height)?
         .checked_add(previous.line_spacing)?;
-    (start == end).then_some(table)
+    // 표 바깥 상자보다 좁은 틈(문단 간격)에는 표가 들어가지 못하므로 이 줄도 아직 밀지 않은 자리다.
+    let frame = i32::try_from(table.common.height)
+        .ok()?
+        .checked_add(i32::from(table.outer_margin_top))?
+        .checked_add(i32::from(table.outer_margin_bottom))?;
+    [Some(end), block_table_host_end(before)]
+        .into_iter()
+        .flatten()
+        .any(|end| start >= end && start - end < frame)
+        .then_some(table)
 }
 
 /// 보이는 글자 없이 문단 기준 자리차지 표를 가진 문단. 이 문단의 흐름 원점은 그려지는
@@ -14328,8 +14400,13 @@ pub(crate) fn para_offset_consumed_by_page_break(
 /// [#8737] 셀 내용의 저장 끝(마지막 문단 마지막 줄의 vpos + 줄 높이, HWPUNIT).
 /// 한/글은 셀 세로 정렬을 이 내용 묶음(자리차지 그림 + 그에 밀린 줄 포함)에 적용한다.
 pub(crate) fn stored_cell_content_extent_hu(paragraphs: &[Paragraph]) -> Option<i32> {
-    let last = paragraphs.last()?.line_segs.last()?;
-    last.vertical_pos.checked_add(last.line_height)
+    let para = paragraphs.last()?;
+    let last = para.line_segs.last()?;
+    let end = last.vertical_pos.checked_add(last.line_height)?;
+    // 앞의 글 문단과 함께 쌓이는 마지막 표는 제 줄보다 아래까지 놓인다.
+    let below = block_table_host_end(para)
+        .filter(|_| reflow_block_cell::stacks_with_text_host(paragraphs, paragraphs.len() - 1));
+    Some(below.map_or(end, |table| table.max(end)))
 }
 
 /// 첫 줄을 수용한 가로 칸의 같은 줄 사다리가 선언한 칸 끝을 넘어가는지 확인한다.
@@ -14457,12 +14534,36 @@ pub(crate) fn stored_cell_table_pushed_line_origin_hu(
             paragraphs.get(para_index)?,
         )?;
     }
-    stored_cell_pushed_line_origin_hu(
-        paragraphs,
-        para_index,
-        common,
-        table_flow_vertical_offset_hu(common),
-    )
+    let offset = table_flow_vertical_offset_hu(common);
+    stored_cell_pushed_line_origin_hu(paragraphs, para_index, common, offset).or_else(|| {
+        // 문단 위 간격은 표 앞에 놓이므로 표 바깥 상자보다 멀리 떨어진 첫 줄도 표가 민 자리다.
+        let para = paragraphs.get(para_index)?;
+        leading_table_in_text(para).filter(|_| offset == 0)?;
+        let first = para.line_segs.first()?;
+        if first.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+            || para.stored_text_partition_is_dirty()
+        {
+            return None;
+        }
+        let end = match para_index.checked_sub(1) {
+            None => 0,
+            Some(before) => {
+                let before = &paragraphs[before];
+                let last = before.line_segs.last()?;
+                let line_end = last
+                    .vertical_pos
+                    .checked_add(last.line_height)?
+                    .checked_add(last.line_spacing.max(0))?;
+                block_table_host_end(before).map_or(line_end, |end| end.max(line_end))
+            }
+        };
+        let frame = i32::try_from(common.height)
+            .ok()?
+            .checked_add(i32::from(common.margin.top))?
+            .checked_add(i32::from(common.margin.bottom))?;
+        let origin = first.vertical_pos.checked_sub(frame)?;
+        (frame > 0 && origin >= end).then_some(origin)
+    })
 }
 
 fn stored_cell_pushed_line_origin_hu(
@@ -14485,9 +14586,11 @@ fn stored_cell_pushed_line_origin_hu(
     {
         return None;
     }
+    let mut above_table = None;
     let para_start = if para_index == 0 {
         0
     } else {
+        above_table = block_table_host_end(&paragraphs[para_index - 1]);
         let previous = paragraphs[para_index - 1].line_segs.last()?;
         if previous.line_spacing < 0 || previous.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 {
             return None;
@@ -14502,7 +14605,11 @@ fn stored_cell_pushed_line_origin_hu(
         .checked_add(i32::from(common.margin.top))?
         .checked_add(i32::from(common.margin.bottom))?
         .checked_add(offset)?;
-    (frame > 0 && first.vertical_pos == para_start.checked_add(frame)?).then_some(para_start)
+    // 앞 문단이 글 없는 자리차지 표뿐이면 이 문단은 그 표의 바깥 상자 아래에서 시작한다.
+    [Some(para_start), above_table]
+        .into_iter()
+        .flatten()
+        .find(|start| frame > 0 && start.checked_add(frame) == Some(first.vertical_pos))
 }
 
 /// 쪽·용지 기준 자리차지 표 위에 글줄 본체가 들어가면 그 줄은 위에 남는다.
