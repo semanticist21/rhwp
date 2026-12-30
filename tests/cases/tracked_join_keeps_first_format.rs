@@ -351,6 +351,10 @@ fn deciding_a_join_and_a_format_change_apart_follows_hancom() {
                 let mut decide = |steps: &[(u32, bool)]| {
                     let id = doc.save_snapshot_native();
                     for &(change, accept) in steps {
+                        // 합치기를 수락하면 사라진 문단의 서식 기록도 함께 없어진다.
+                        if change as usize > change_records(&doc.document().doc_info).count() {
+                            continue;
+                        }
                         doc.decide_text_change(change, accept).unwrap();
                     }
                     let left = change_records(&doc.document().doc_info).count();
