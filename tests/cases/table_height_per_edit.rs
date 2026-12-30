@@ -332,3 +332,27 @@ fn enter_then_backspace_gives_back_the_loaded_table_height() {
         );
     }
 }
+
+/// 글 방향을 바꿔 달라진 표 높이는 다른 칸에 글자를 넣었다 지워도 불러온 높이로 돌아가지 않는다.
+#[test]
+fn undone_typing_keeps_the_height_a_text_direction_change_gave() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("samples/issue8950/36421178-variants.hwpx");
+    let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let table = |core: &DocumentCore| {
+        let Control::Table(table) = &core.document().sections[0].paragraphs[16].controls[0] else {
+            panic!("표가 아니다")
+        };
+        (table.common.height, table.cells.len() - 1)
+    };
+    let (loaded, last) = table(&core);
+    core.set_cell_properties_native(0, 16, 0, 0, "{\"textDirection\":1}")
+        .unwrap();
+    let turned = table(&core).0;
+    assert_ne!(turned, loaded, "글 방향이 표 높이를 바꾸는 견본이어야 한다");
+    core.insert_text_in_cell_native(0, 16, 0, last, 0, 0, "X")
+        .unwrap();
+    core.delete_text_in_cell_native(0, 16, 0, last, 0, 0, 1)
+        .unwrap();
+    assert_eq!(table(&core).0, turned);
+}

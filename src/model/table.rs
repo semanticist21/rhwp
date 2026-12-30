@@ -750,7 +750,7 @@ impl Cell {
         })
     }
 
-    /// 행 높이를 정하는 값(칸 크기·안 여백, 문단 모양, 줄 높이와 간격, 개체 크기)의 지문.
+    /// 행 높이를 정하는 값(칸 크기·안 여백·글 방향·정렬, 문단 모양, 줄 높이와 간격, 개체의 크기와 배치)의 지문.
     fn height_frame(&self) -> u64 {
         use crate::model::control::Control;
         use std::hash::{Hash, Hasher};
@@ -759,6 +759,8 @@ impl Cell {
         (self.row, self.col, self.row_span, self.col_span).hash(&mut hash);
         (self.width, self.height, self.apply_inner_margin).hash(&mut hash);
         (inset.left, inset.right, inset.top, inset.bottom).hash(&mut hash);
+        let align = self.vertical_align as u8;
+        (self.text_direction, self.line_wrap, align).hash(&mut hash);
         for para in &self.paragraphs {
             (
                 para.para_shape_id,
@@ -767,20 +769,43 @@ impl Cell {
             )
                 .hash(&mut hash);
             for line in &para.line_segs {
-                (line.line_height, line.line_spacing).hash(&mut hash);
+                // 세로쓰기 칸은 줄 길이가 행 높이다.
+                let length = (self.text_direction != 0).then_some(line.segment_width);
+                (line.line_height, line.line_spacing, length).hash(&mut hash);
             }
             for control in &para.controls {
-                let common = match control {
+                let (common, caption) = match control {
                     Control::Table(table) => {
                         table.height_frame().hash(&mut hash);
-                        &table.common
+                        (table.outer_margin_top, table.outer_margin_bottom).hash(&mut hash);
+                        (&table.common, table.caption.as_ref())
                     }
-                    Control::Shape(shape) => shape.common(),
-                    Control::Picture(picture) => &picture.common,
-                    Control::Equation(equation) => &equation.common,
+                    Control::Shape(shape) => {
+                        let drawing = shape.drawing();
+                        (
+                            shape.common(),
+                            drawing.and_then(|drawing| drawing.caption.as_ref()),
+                        )
+                    }
+                    Control::Picture(picture) => (&picture.common, picture.caption.as_ref()),
+                    Control::Equation(equation) => (&equation.common, equation.caption.as_ref()),
                     _ => continue,
                 };
-                (common.width, common.height).hash(&mut hash);
+                (common.width, common.height, common.vertical_offset).hash(&mut hash);
+                (common.margin.top, common.margin.bottom).hash(&mut hash);
+                (common.treat_as_char, common.flow_with_text).hash(&mut hash);
+                (
+                    common.text_wrap as u8,
+                    common.vert_rel_to as u8,
+                    common.vert_align as u8,
+                )
+                    .hash(&mut hash);
+                if let Some(caption) = caption {
+                    (caption.direction as u8, caption.spacing).hash(&mut hash);
+                    for line in caption.paragraphs.iter().flat_map(|para| &para.line_segs) {
+                        (line.line_height, line.line_spacing).hash(&mut hash);
+                    }
+                }
             }
         }
         hash.finish()
@@ -810,6 +835,13 @@ impl Table {
         let inset = self.padding;
         (self.row_count, self.cell_spacing, self.cells.len()).hash(&mut hash);
         (inset.left, inset.right, inset.top, inset.bottom).hash(&mut hash);
+        let common = &self.common;
+        (
+            common.treat_as_char,
+            common.size_protect,
+            common.text_wrap as u8,
+        )
+            .hash(&mut hash);
         for cell in &self.cells {
             cell.height_frame().hash(&mut hash);
         }
