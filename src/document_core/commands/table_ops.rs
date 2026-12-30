@@ -2415,7 +2415,7 @@ impl DocumentCore {
                 .insert((section_idx, parent_para_idx, control_idx));
         }
 
-        let (needs_reflow, wrap_changed, reflow_para_count, resized_from) = {
+        let (needs_reflow, content_changed, wrap_changed, reflow_para_count, resized_from) = {
             let mut needs_reflow = false;
             let mut width_changed = false;
             let table = self.cell_table_mut(section_idx, parent_para_idx, site)?;
@@ -2461,15 +2461,16 @@ impl DocumentCore {
                 needs_reflow |= cell.padding.right != v;
                 cell.padding.right = v;
             }
-            let mut column_changed = height_changed;
+            let mut vertical_padding_changed = false;
             if let Some(v) = top_i16("paddingTop") {
-                column_changed |= cell.padding.top != v;
+                vertical_padding_changed |= cell.padding.top != v;
                 cell.padding.top = v;
             }
             if let Some(v) = top_i16("paddingBottom") {
-                column_changed |= cell.padding.bottom != v;
+                vertical_padding_changed |= cell.padding.bottom != v;
                 cell.padding.bottom = v;
             }
+            let column_changed = height_changed || vertical_padding_changed;
             if let Some(v) = top_bool("applyInnerMargin") {
                 needs_reflow |= cell.apply_inner_margin != v;
                 cell.set_apply_inner_margin(v);
@@ -2532,6 +2533,7 @@ impl DocumentCore {
             }
             (
                 needs_reflow || wrap_changed,
+                needs_reflow || wrap_changed || vertical_padding_changed,
                 wrap_changed,
                 table.cells[cell_idx].paragraphs.len(),
                 (height_changed
@@ -2618,6 +2620,11 @@ impl DocumentCore {
                     );
                 }
             }
+        }
+
+        // 칸 안 표는 쪽 나누기가 맞추지 않으므로 여백이나 글줄이 바뀌면 글을 고칠 때처럼 표 높이를 여기서 맞춘다.
+        if let (true, CellTable::Path(path)) = (content_changed, site) {
+            self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
         }
 
         if has_border_fill_change {
@@ -5114,6 +5121,7 @@ impl DocumentCore {
         }
         let resized = table.common.height != prior_height;
         let inline_resized = resized && table.common.treat_as_char;
+        let prior_padding = table.padding;
         if let Some(v) = json_i16(json, "paddingLeft") {
             table.padding.left = v;
         }
@@ -5126,6 +5134,7 @@ impl DocumentCore {
         if let Some(v) = json_i16(json, "paddingBottom") {
             table.padding.bottom = v;
         }
+        let padding_changed = table.padding != prior_padding;
         if let Some(v) = json_u8(json, "pageBreak") {
             table.page_break = match v {
                 1 => crate::model::table::TablePageBreak::CellBreak,
@@ -5573,6 +5582,9 @@ impl DocumentCore {
             let host = container[depth - 1].2;
             if inline_resized {
                 self.invalidate_resized_table_host(section_idx, parent_para_idx, container)?;
+            }
+            if padding_changed {
+                self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
             }
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, host);
             self.recalculate_cell_paragraph_vpos_by_path(

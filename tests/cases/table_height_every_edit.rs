@@ -189,6 +189,35 @@ impl Nested {
         .unwrap();
     }
 
+    /// 안쪽 칸 첫 줄을 글자로 꽉 채운다. 번호가 앞에 붙으면 한 줄 더 생긴다.
+    fn fill_inner_line(&mut self) {
+        let path = self.inner_path();
+        loop {
+            self.type_text(&path, "가");
+            let Control::Table(inner) =
+                &self.outer_table().cells[1].paragraphs[0].controls[self.inner]
+            else {
+                unreachable!()
+            };
+            if inner.cells[0].paragraphs[0].line_segs.len() > 1 {
+                break;
+            }
+        }
+        (self
+            .doc
+            .delete_text_in_cell_by_path(0, self.para, &path, 0, 1))
+        .unwrap();
+    }
+
+    fn number_inner(&mut self) {
+        let id = self.doc.ensure_default_numbering();
+        let path = self.inner_path();
+        self.paragraph(
+            &path,
+            &format!(r#"{{"headType":"Number","paraLevel":0,"numberingId":{id}}}"#),
+        );
+    }
+
     /// 글자를 하나 쳤다 지운다.
     fn touch(&mut self, path: &Path) {
         self.type_text(path, "가");
@@ -445,6 +474,35 @@ fn every_kind_of_edit_settles_the_outer_table_at_once() {
             |t| {
                 let path = t.inner_path();
                 t.paragraph(&path, r#"{"spacingBefore":0,"spacingAfter":0}"#)
+            },
+        ),
+        (
+            "안쪽 문단 번호 매기기",
+            Nested::fill_inner_line,
+            Nested::number_inner,
+        ),
+        (
+            "안쪽 문단 번호 없애기",
+            |t| {
+                t.fill_inner_line();
+                t.number_inner()
+            },
+            |t| {
+                let path = t.inner_path();
+                t.paragraph(&path, r#"{"headType":"None"}"#)
+            },
+        ),
+        (
+            "번호 글자 키우기",
+            |t| {
+                t.fill_inner_line();
+                t.number_inner()
+            },
+            |t| {
+                let id = t.doc.ensure_default_numbering();
+                (t.doc
+                    .set_numbering_char_shape_native(id, 0, Some(r#"{"fontSize":4000}"#)))
+                .unwrap();
             },
         ),
         ("바깥 문단 간격 늘리기", NONE, |t| {
