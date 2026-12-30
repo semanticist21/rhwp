@@ -1729,8 +1729,11 @@ impl DocumentCore {
                 // 끼운 줄·칸의 길이: 왼쪽·오른쪽은 표의 줄 수, 위·아래는 칸 수다.
                 let span_total = if horizontal { row_count } else { col_count };
                 let span_block = if horizontal { br } else { bc };
-                let widths = block.get_column_widths();
-                let heights = block.get_row_heights();
+                // 블록에 병합 셀로만 덮인 칸·줄은 제 크기가 없다. 병합 셀이 복사한 크기로 들어가게 나눈다.
+                let mut widths = block.get_column_widths();
+                let mut heights = block.get_row_heights();
+                size_merged_only_tracks(&mut widths, &block, |c| (c.col, c.col_span, c.width));
+                size_merged_only_tracks(&mut heights, &block, |c| (c.row, c.row_span, c.height));
                 let mut merges = Vec::new();
                 let mut placed = Vec::new();
                 {
@@ -6534,6 +6537,38 @@ pub(super) fn shift_table_offset(
         );
     }
     new_v
+}
+
+/// 병합 셀로만 덮인 칸(줄)의 크기를 그 병합 셀에서 고르게 나눠 정한다. `track`은 셀의 (시작, 병합 수, 크기)다.
+fn size_merged_only_tracks(
+    sizes: &mut [u32],
+    table: &crate::model::table::Table,
+    track: impl Fn(&crate::model::table::Cell) -> (u16, u16, u32),
+) {
+    let mut known = vec![false; sizes.len()];
+    let mut cells: Vec<_> = table.cells.iter().map(track).collect();
+    cells.sort_by_key(|&(start, span, _)| (span, start));
+    let spacing = u32::try_from(table.cell_spacing).unwrap_or(0);
+    for (start, span, size) in cells {
+        let range = usize::from(start)..usize::from(start) + usize::from(span);
+        if range.end > sizes.len() || size == 0 {
+            continue;
+        }
+        let open: Vec<usize> = range.clone().filter(|&i| !known[i]).collect();
+        if span > 1 && !open.is_empty() {
+            let taken = range.filter(|&i| known[i]).map(|i| sizes[i]).sum::<u32>()
+                + spacing * u32::from(span - 1);
+            let rest = size.saturating_sub(taken);
+            if rest < open.len() as u32 {
+                continue;
+            }
+            let count = open.len() as u32;
+            for (nth, &i) in open.iter().enumerate() {
+                sizes[i] = rest / count + u32::from((nth as u32) < rest % count);
+            }
+        }
+        open.into_iter().for_each(|i| known[i] = true);
+    }
 }
 
 /// 표 붙이기가 지나치는 숨은 컨트롤. 걷는 문단에 있었으면 앞 표 문단 끝으로 옮긴다.

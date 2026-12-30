@@ -172,3 +172,40 @@ fn a_pasted_merged_cell_keeps_its_own_borders() {
         }
     }
 }
+
+/// 병합 셀로만 덮인 칸이나 줄을 끼워 붙여도 병합 셀은 복사한 크기로 들어간다. 한컴 2024도 7520 두 칸을 합친 셀을
+/// 15040으로 끼운다.
+#[test]
+fn an_inserted_block_keeps_the_size_of_tracks_only_a_merged_cell_covers() {
+    for (mode, block) in [("left", [1, 0, 2, 3]), ("up", [0, 1, 3, 2])] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let created: Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, 4, 4).unwrap()).unwrap();
+        let para = created["paraIdx"].as_u64().unwrap() as usize;
+        let ctrl = created["controlIdx"].as_u64().unwrap() as usize;
+        core.merge_table_cells_native(0, para, ctrl, 1, 1, 2, 2)
+            .unwrap();
+        let merged = |core: &DocumentCore, row: u16, col: u16| {
+            let Control::Table(table) =
+                &core.document().sections[0].paragraphs[para].controls[ctrl]
+            else {
+                panic!("표가 아닙니다");
+            };
+            let cell = table.cell_at(row, col).unwrap();
+            assert!(cell.row_span > 1 && cell.col_span > 1, "{mode}");
+            if mode == "left" {
+                cell.width
+            } else {
+                cell.height
+            }
+        };
+        let own = merged(&core, 1, 1);
+        core.copy_table_cell_range_native(0, para, &[(ctrl, 0, 0)], block)
+            .unwrap();
+        core.paste_table_cells_native(0, para, ctrl, 0, 0, mode)
+            .unwrap();
+        let (row, col) = if mode == "left" { (0, 1) } else { (1, 0) };
+        assert_eq!(merged(&core, row, col), own, "{mode}");
+    }
+}
