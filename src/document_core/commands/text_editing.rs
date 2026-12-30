@@ -5310,7 +5310,7 @@ impl DocumentCore {
             (std::cmp::Reverse(path.len()), section, para, path)
         };
         let mut unsettled: std::collections::BTreeSet<_> = self
-            .nested_paragraph_paths(&|control, path, para| {
+            .nested_paragraph_paths_everywhere(&|control, path, para| {
                 matches!(control, Control::Table(_))
                     && path.len() > 1
                     && para.cell_format_vpos_dirty
@@ -5319,8 +5319,10 @@ impl DocumentCore {
             .map(|(section, para, path)| table_key(section, para, path))
             .collect();
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
-        for section in &mut self.document.sections {
-            walk(&mut section.paragraphs, |node| {
+        let mut masters_changed = std::collections::BTreeSet::new();
+        for (section_idx, section) in self.document.sections.iter_mut().enumerate() {
+            let restacked = std::cell::Cell::new(false);
+            let mut restack = |node: &mut Node<'_>| {
                 let Node::Paragraphs(paragraphs) = node else {
                     return Ok(());
                 };
@@ -5359,9 +5361,20 @@ impl DocumentCore {
                     }
                     start = stop;
                 }
+                restacked.set(true);
                 Ok(())
-            })
-            .expect("cell formatting traversal is infallible");
+            };
+            walk(&mut section.paragraphs, &mut restack)
+                .expect("cell formatting traversal is infallible");
+            // 화면이 읽는 바탕쪽은 문단의 구역 정의가 아니라 구역에 있다. 고쳤으면 뒤에서 구역 정의로 옮긴다.
+            restacked.set(false);
+            for master in &mut section.section_def.master_pages {
+                walk(&mut master.paragraphs, &mut restack)
+                    .expect("cell formatting traversal is infallible");
+            }
+            if restacked.get() {
+                masters_changed.insert(section_idx);
+            }
         }
         // 안쪽 표부터 맞추고, 높이가 바뀐 표의 바깥 표를 이어 넣는다. 바깥 표는 안쪽 표를 다 맞춘 뒤 한 번 잰다.
         while let Some((_, section_idx, para_idx, path)) = unsettled.pop_first() {
@@ -5381,6 +5394,10 @@ impl DocumentCore {
             if container.len() > 1 {
                 unsettled.insert(table_key(section_idx, para_idx, container.to_vec()));
             }
+        }
+        for section_idx in masters_changed {
+            self.master_page_sync_pending = true;
+            self.mark_section_dirty(section_idx);
         }
     }
 

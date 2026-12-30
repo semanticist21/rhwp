@@ -2,7 +2,9 @@
 //! 하나 쳤다 지운 뒤의 행과 같다.
 #![cfg(not(target_arch = "wasm32"))]
 
+use rhwp::document_core::MASTER_PAGE_ROOT_PARA;
 use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::wasm_api::HwpDocument;
 use serde_json::Value;
@@ -523,6 +525,32 @@ fn every_kind_of_edit_settles_the_outer_table_at_once() {
             assert!(t.doc.update_style_shapes(0, r#"{"fontSize":4000}"#, "{}"))
         }),
         (
+            "묶음 안에서 안쪽 글자를 키우고 번호 글자 바꾸기",
+            |t| {
+                let path = t.inner_path();
+                t.type_text(&path, "나");
+                // 번호는 표 밖 문단이 쓴다. 번호 글자를 바꾸면 문서 전체를 다시 조판한다.
+                let id = t.doc.ensure_default_numbering();
+                let last = t.doc.document().sections[0].paragraphs.len() - 1;
+                (t.doc.apply_para_format_native(
+                    0,
+                    last,
+                    &format!(r#"{{"headType":"Number","paraLevel":0,"numberingId":{id}}}"#),
+                ))
+                .unwrap();
+            },
+            |t| {
+                let id = t.doc.ensure_default_numbering();
+                let path = t.inner_path();
+                t.doc.begin_batch_native().unwrap();
+                t.characters(&path, r#"{"fontSize":4000}"#);
+                (t.doc
+                    .set_numbering_char_shape_native(id, 0, Some(r#"{"fontSize":1100}"#)))
+                .unwrap();
+                t.doc.end_batch_native().unwrap();
+            },
+        ),
+        (
             "스타일 문단 간격 줄이기",
             |t| {
                 assert!(t
@@ -601,16 +629,185 @@ fn table_heights(doc: &HwpDocument, para: usize, path: &Path) -> (Vec<f64>, Vec<
     for page in 0..doc.page_count() {
         walk(&doc.build_page_render_tree(page).unwrap().root, &mut drawn);
     }
-    let mut declared = Vec::new();
-    let mut host = &doc.document().sections[0].paragraphs[para];
-    for &(control, cell, inner) in path {
-        let Control::Table(table) = &host.controls[control] else {
-            unreachable!()
-        };
-        declared.push(table.common.height);
-        host = &table.cells[cell].paragraphs[inner];
-    }
+    let declared = (1..=path.len())
+        .filter_map(|depth| {
+            let control = path[depth - 1].0;
+            if depth == 1 && para == MASTER_PAGE_ROOT_PARA {
+                return None;
+            }
+            match &paragraph_at(doc, para, &path[..depth - 1]).controls[control] {
+                Control::Table(table) => Some(table.common.height),
+                _ => None,
+            }
+        })
+        .collect();
     (drawn, declared)
+}
+
+/// 경로가 가리키는 문단. 바탕쪽은 첫 마디가 바탕쪽 문단을 고르고, 도형의 65534번 칸은 캡션이다.
+fn paragraph_at<'a>(doc: &'a HwpDocument, para: usize, path: &Path) -> &'a Paragraph {
+    let section = &doc.document().sections[0];
+    let (mut at, path) = if para == MASTER_PAGE_ROOT_PARA {
+        let (slot, _, inner) = path[0];
+        let master = &section.section_def.master_pages[slot];
+        (&master.paragraphs[inner], &path[1..])
+    } else {
+        (&section.paragraphs[para], path)
+    };
+    for &(control, cell, inner) in path {
+        at = match &at.controls[control] {
+            Control::Table(table) => &table.cells[cell].paragraphs[inner],
+            Control::Shape(shape) => {
+                let drawing = shape.drawing().unwrap();
+                if cell == 65534 {
+                    &drawing.caption.as_ref().unwrap().paragraphs[inner]
+                } else {
+                    &drawing.text_box.as_ref().unwrap().paragraphs[inner]
+                }
+            }
+            _ => unreachable!(),
+        };
+    }
+    at
+}
+
+/// 본문 밖의 자리. (문서, 뿌리 문단, 표를 넣을 문단까지의 경로)
+fn blank_area(area: &str) -> (HwpDocument, usize, Vec<(usize, usize, usize)>) {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let shape = |doc: &HwpDocument, para: usize, path: &Path| {
+        (paragraph_at(doc, para, path).controls.iter())
+            .position(|control| matches!(control, Control::Shape(_)))
+            .unwrap()
+    };
+    if area == "글상자 캡션" {
+        let made = (doc.create_shape_control_native(
+            0,
+            0,
+            0,
+            20000,
+            4000,
+            0,
+            0,
+            false,
+            "TopAndBottom",
+            "textbox",
+            false,
+            false,
+            &[],
+        ))
+        .unwrap();
+        let (para, control) = (at(&made, "paraIdx"), at(&made, "controlIdx"));
+        (doc.set_shape_properties_native(0, para, control, r#"{"hasCaption":true}"#)).unwrap();
+        return (doc, para, vec![(control, 65534, 0)]);
+    }
+    let mut path = vec![(0, 0, 0)];
+    (doc.create_master_page_native(0, r#"{"applyTo":0}"#)).unwrap();
+    if area == "바탕쪽 글상자" {
+        (doc.create_shape_control_by_path_native(
+            0,
+            MASTER_PAGE_ROOT_PARA,
+            &path,
+            0,
+            (30000, 40000),
+            (0, 0),
+            false,
+            "TopAndBottom",
+            "textbox",
+            (false, false),
+            &[],
+            None,
+        ))
+        .unwrap();
+        path.push((shape(&doc, MASTER_PAGE_ROOT_PARA, &path), 0, 0));
+    }
+    (doc, MASTER_PAGE_ROOT_PARA, path)
+}
+
+/// 바탕쪽과 도형 캡션처럼 본문 밖에 둔 겹친 표도 편집한 자리에서 높이가 정해진다. 안쪽 칸을 고친 바로 뒤가 글자를
+/// 쳤다 지운 뒤, 저장했다 다시 연 뒤와 같다.
+#[test]
+fn nested_tables_outside_the_body_settle_at_once() {
+    // (편집, 준비할 칸 속성, 고칠 칸 속성, 고칠 글자 속성)
+    let edits = [
+        ("높이 늘리기", None, Some(r#"{"height":8000}"#), None),
+        (
+            "높이 줄이기",
+            Some(r#"{"height":8000}"#),
+            Some(r#"{"height":2000}"#),
+            None,
+        ),
+        (
+            "여백 늘리기",
+            None,
+            Some(r#"{"applyInnerMargin":true,"paddingTop":2000,"paddingBottom":2000}"#),
+            None,
+        ),
+        ("세로쓰기", None, Some(r#"{"textDirection":1}"#), None),
+        ("글자 키우기", None, None, Some(r#"{"fontSize":4000}"#)),
+    ];
+    let mut wrong = Vec::new();
+    for area in ["바탕쪽", "바탕쪽 글상자", "글상자 캡션"] {
+        for (edit, prepare, cell, text) in edits {
+            for (loaded, batch) in [(false, false), (false, true), (true, false), (true, true)] {
+                let (mut doc, para, mut path) = blank_area(area);
+                // 두 줄 표의 둘째 칸에 한 칸 표를 넣는다.
+                for (rows, cell) in [(2, 1), (1, 0)] {
+                    doc.create_table_in_cell_by_path_native(
+                        0, para, &path, 0, rows, 1, None, None, true,
+                    )
+                    .unwrap();
+                    let control = (paragraph_at(&doc, para, &path).controls.iter())
+                        .position(|control| matches!(control, Control::Table(_)))
+                        .unwrap();
+                    path.push((control, cell, 0));
+                }
+                (doc.insert_text_in_cell_by_path(0, para, &path, 0, "가나다라")).unwrap();
+                if let Some(json) = prepare {
+                    doc.set_cell_properties_by_cell_path_native(0, para, &path, 0, json)
+                        .unwrap();
+                }
+                if loaded {
+                    doc = HwpDocument::new(&doc.export_hwpx_native().unwrap()).unwrap();
+                }
+                if batch {
+                    doc.begin_batch_native().unwrap();
+                }
+                if let Some(json) = cell {
+                    doc.set_cell_properties_by_cell_path_native(0, para, &path, 0, json)
+                        .unwrap();
+                }
+                if let Some(json) = text {
+                    doc.apply_char_format_in_cell_by_path(0, para, &path, 0, 4, json)
+                        .unwrap();
+                }
+                if batch {
+                    doc.end_batch_native().unwrap();
+                }
+                let name = format!("{area}, {edit}, 불러옴 {loaded}, 묶음 {batch}");
+                let settled = table_heights(&doc, para, &path);
+                let mut check = |after: &str, other: &(Vec<f64>, Vec<u32>)| {
+                    let same = settled.0.len() >= 2
+                        && settled.0.len() == other.0.len()
+                        && (settled.0.iter().zip(&other.0)).all(|(a, b)| (a - b).abs() < 0.5);
+                    if !same {
+                        wrong.push(format!("{name}, {after}: {settled:?} -> {other:?}"));
+                    }
+                };
+                for (kind, bytes) in [
+                    ("hwp", doc.export_hwp_native().unwrap()),
+                    ("hwpx", doc.export_hwpx_native().unwrap()),
+                ] {
+                    let again = HwpDocument::new(&bytes).unwrap();
+                    check(kind, &table_heights(&again, para, &path));
+                }
+                (doc.insert_text_in_cell_by_path(0, para, &path, 0, "가")).unwrap();
+                (doc.delete_text_in_cell_by_path(0, para, &path, 0, 1)).unwrap();
+                check("쳤다 지움", &table_heights(&doc, para, &path));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// 세 겹 표에서 가장 안쪽 칸 높이를 바꾸면 바깥 두 표도 그 자리에서 따라가고, 저장했다 다시 열어도 그대로다.
