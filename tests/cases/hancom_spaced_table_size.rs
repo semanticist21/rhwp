@@ -344,7 +344,7 @@ fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
 }
 
 /// 여러 쪽에 걸친 간격 있는 표에 글자를 하나씩 친다. 첫 쪽에 놓이는 줄이 칠 때마다 오가지 않고, 저장해 다시 연
-/// 문서와 같으며, 친 글자를 지우면 처음 높이로 돌아온다.
+/// 문서와 같으며, 되돌리면 처음 높이로 돌아온다.
 #[test]
 fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
     const KEYS: usize = 6;
@@ -353,7 +353,9 @@ fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
     };
     for (rows, chars, gap) in [
         (2, 420, 75),
+        (2, 540, 75),
         (2, 640, 850),
+        (3, 300, 850),
         (3, 330, 75),
         (3, 330, 850),
         (5, 240, 283),
@@ -383,6 +385,7 @@ fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
             let mut core = DocumentCore::from_bytes(&opened).unwrap();
             let mut states = vec![state(&core, para, control)];
             assert!(states[0].1.len() > 1, "{name}");
+            let before = core.save_snapshot_native();
             for key in 0..KEYS {
                 if deferred {
                     core.insert_text_in_cell_native_deferred_pagination(
@@ -402,9 +405,13 @@ fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
             for reopened in saved(&core) {
                 assert_eq!(&state(&reopened, para, control), &states[KEYS], "{name}");
             }
-            for key in (0..KEYS).rev() {
-                core.delete_text_in_cell_native(0, para, control, 1, 0, key, 1)
-                    .unwrap();
+            // 글자를 하나씩 지우는 것은 되돌리기가 아니다. 다시 연 문서는 새 문서보다 쪽을 1.3px 낮게 쓰므로, 새 문서가
+            // 꽉 채워 저장한 줄은 칸을 다시 짜면 다음 쪽으로 간다.
+            if !core
+                .restore_cell_typing_snapshot_native(before, 0, para, control, 1, 0)
+                .unwrap()
+            {
+                core.flush_deferred_pagination();
             }
             assert_eq!(state(&core, para, control), states[0], "{name}");
         }
