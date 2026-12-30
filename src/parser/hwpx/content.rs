@@ -134,7 +134,7 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
     // spine 순서대로 섹션 파일 추출
     for idref in &spine_order {
         if let Some((_, href, media_type, _)) = all_items.iter().find(|(id, _, _, _)| id == idref) {
-            if media_type == "application/xml" && href.contains("section") {
+            if media_type == "application/xml" && href.to_ascii_lowercase().contains("section") {
                 info.section_files.push(href.clone());
             }
         }
@@ -144,7 +144,9 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
     if info.section_files.is_empty() {
         let mut section_items: Vec<_> = all_items
             .iter()
-            .filter(|(_, href, mt, _)| mt == "application/xml" && href.contains("section"))
+            .filter(|(_, href, mt, _)| {
+                mt == "application/xml" && href.to_ascii_lowercase().contains("section")
+            })
             .collect();
         section_items.sort_by(|a, b| a.1.cmp(&b.1));
         info.section_files = section_items
@@ -169,7 +171,11 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
                 "XML 서식 참조와 경로가 일치하지 않습니다: {id}, {href}"
             )));
         }
-        if let Some(part) = by_id.or(by_path).filter(|_| !href.is_empty()) {
+        if let Some(part) = by_id.or(by_path) {
+            // 경로 없는 서식 항목은 가리키는 파일이 없다. 그림 목록에 두면 저장할 때 빈 그림 항목이 는다.
+            if href.is_empty() {
+                continue;
+            }
             if !is_embedded
                 || info
                     .template_parts
@@ -273,8 +279,17 @@ mod tests {
 
     #[test]
     fn xml_template_without_a_path_is_ignored() {
-        let xml = r#"<package><manifest><item id="xmltemplateschema" href="" media-type="application/xml"/></manifest></package>"#;
-        assert!(parse_content_hpf(xml).unwrap().template_parts.is_empty());
+        for kind in [
+            r#"media-type="application/xml""#,
+            r#"media-type="" isEmbeded="0""#,
+        ] {
+            let xml = format!(
+                r#"<package><manifest><item id="xmltemplateschema" href="" {kind}/></manifest></package>"#
+            );
+            let info = parse_content_hpf(&xml).unwrap();
+            assert!(info.template_parts.is_empty(), "{kind}");
+            assert!(info.bin_data_items.is_empty(), "{kind}");
+        }
     }
 
     #[test]
