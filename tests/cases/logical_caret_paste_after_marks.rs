@@ -79,6 +79,7 @@ fn logical_internal_paste_of_annotated_single_paragraph_follows_both_sides_of_no
         doc.sections[0].paragraphs[1].title_marks.push(TitleMark {
             char_idx: 0,
             ignore: false,
+            ..Default::default()
         });
         core.set_document(doc);
         core.copy_selection_logical_native(0, 1, 0, 1, 2).unwrap();

@@ -3017,6 +3017,7 @@ fn parse_simple_control_char(
             title_marks.push(crate::model::paragraph::TitleMark {
                 char_idx: text_string.chars().count(),
                 ignore: true,
+                ..Default::default()
             });
             // 이 표식은 저장본 `PARA_TEXT` 에서 **8 코드유닛**을 차지한다
             // (직렬화기 `push_extended_ctrl` 이 코드+id+예약+코드를 쓰고 `prev_end += 8`).

@@ -290,10 +290,12 @@ fn zero_length_field_slot_is_removed_exactly_and_field_indices_and_marks_survive
         control_idx: 0,
         inner_slot_count: 1,
         end_field_id: 91,
+        ..Default::default()
     }];
     p.title_marks = vec![TitleMark {
         char_idx: 2,
         ignore: false,
+        ..Default::default()
     }];
     p.ctrl_data_records = vec![Some(vec![1]), Some(vec![2]), Some(vec![3])];
     let mut core = core(vec![paragraph("서문", vec![]), p, paragraph("XY", vec![])]);
@@ -320,7 +322,8 @@ fn zero_length_field_slot_is_removed_exactly_and_field_indices_and_marks_survive
         p.title_marks,
         vec![TitleMark {
             char_idx: 2,
-            ignore: false
+            ignore: false,
+            ..Default::default()
         }]
     );
     assert_eq!(p.ctrl_data_records, vec![Some(vec![1]), Some(vec![3])]);
@@ -690,6 +693,7 @@ fn nonempty_field_insertion_keeps_object_inside_after_text_is_deleted() {
         control_idx: 0,
         inner_slot_count: 0,
         end_field_id: 71,
+        ..Default::default()
     }];
     let mut core = core(vec![
         paragraph("서문", vec![]),

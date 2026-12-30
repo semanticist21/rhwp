@@ -929,6 +929,7 @@ fn title_mark_is_preserved_as_eight_unit_slot() {
         vec![TitleMark {
             char_idx: 0,
             ignore: true,
+            ..Default::default()
         }]
     );
 }
@@ -955,6 +956,7 @@ fn title_mark_ignore_off_variant_is_distinguished() {
         vec![TitleMark {
             char_idx: 1,
             ignore: false,
+            ..Default::default()
         }],
         "글자 뒤에 붙은 표시도 위치가 남아야 한다"
     );
@@ -1032,6 +1034,7 @@ fn orphan_field_end_links_to_the_open_field_id() {
             field_id: 0,
             begin_ctrl_id: 0,
             memo_index: 0,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -1063,6 +1066,7 @@ fn field_closed_in_its_own_paragraph_is_not_left_open() {
         control_idx: 0,
         end_field_id: 0,
         inner_slot_count: 0,
+        ..Default::default()
     });
 
     let stray = Paragraph {
@@ -1073,6 +1077,7 @@ fn field_closed_in_its_own_paragraph_is_not_left_open() {
             field_id: 0,
             begin_ctrl_id: 0,
             memo_index: 0,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -1171,6 +1176,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                         control_idx: field_ctrl_idx,
                         end_field_id: 0,
                         inner_slot_count: ctrl_idx.saturating_sub(field_ctrl_idx + 1),
+                        ..Default::default()
                     });
                 } else {
                     // 짝 FIELD_BEGIN 이 **앞 문단**에 있는 다단락 필드의 종료 마커.
@@ -1192,6 +1198,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                         field_id: 0,
                         begin_ctrl_id: 0,
                         memo_index: 0,
+                        ..Default::default()
                     });
                 }
             } else if is_extended_only_ctrl_char(ch) {
@@ -1215,10 +1222,12 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                     tags::CTRL_TITLE_MARK_IGNORE_ON => title_marks.push(TitleMark {
                         char_idx: char_count,
                         ignore: true,
+                        ..Default::default()
                     }),
                     tags::CTRL_TITLE_MARK_IGNORE_OFF => title_marks.push(TitleMark {
                         char_idx: char_count,
                         ignore: false,
+                        ..Default::default()
                     }),
                     _ => {}
                 }

@@ -191,6 +191,7 @@ fn definition_insertion_preserves_empty_field_and_title_slots() {
         title_marks: vec![TitleMark {
             char_idx: 0,
             ignore: false,
+            ..Default::default()
         }],
         ..Paragraph::new_empty()
     });

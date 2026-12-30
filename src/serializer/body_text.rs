@@ -2386,6 +2386,7 @@ mod tests {
             title_marks: vec![TitleMark {
                 char_idx: 0,
                 ignore: true,
+                ..Default::default()
             }],
             char_shapes: vec![CharShapeRef {
                 start_pos: 0,
@@ -2409,6 +2410,7 @@ mod tests {
             vec![TitleMark {
                 char_idx: 0,
                 ignore: true,
+                ..Default::default()
             }]
         );
         assert_eq!(out.char_offsets, vec![8, 9], "표시가 앞 8유닛을 점유한다");
@@ -2430,6 +2432,7 @@ mod tests {
             title_marks: vec![TitleMark {
                 char_idx: 1,
                 ignore: false,
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -2445,6 +2448,7 @@ mod tests {
             vec![TitleMark {
                 char_idx: 1,
                 ignore: false,
+                ..Default::default()
             }]
         );
     }
@@ -3391,6 +3395,7 @@ mod tests {
                 control_idx: 1,
                 end_field_id: 0,
                 inner_slot_count: 0,
+                ..Default::default()
             }],
             ..Default::default()
         };

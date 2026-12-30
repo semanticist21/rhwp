@@ -394,6 +394,7 @@ fn title_marks_in_the_gap_keep_their_slots() {
     let mark = |char_idx| TitleMark {
         char_idx,
         ignore: false,
+        ..Default::default()
     };
 
     // `{제목 차례}{cold}{fn}가` 맨 앞 입력: 표지와 단 정의는 글 앞, 각주는 글 뒤.

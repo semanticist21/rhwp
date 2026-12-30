@@ -39,6 +39,7 @@ fn mark(char_idx: usize) -> Vec<TitleMark> {
     vec![TitleMark {
         char_idx,
         ignore: true,
+        ..Default::default()
     }]
 }
 

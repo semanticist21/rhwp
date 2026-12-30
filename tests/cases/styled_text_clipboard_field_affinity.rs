@@ -625,6 +625,7 @@ fn styled_text_query_rejects_annotations_and_real_tab_extensions() {
             1 => p.title_marks.push(TitleMark {
                 char_idx: 1,
                 ignore: false,
+                ..Default::default()
             }),
             2 => p.markpen_marks.push(MarkpenMark {
                 char_idx: 1,
@@ -638,6 +639,7 @@ fn styled_text_query_rejects_annotations_and_real_tab_extensions() {
                 field_id: 901,
                 begin_ctrl_id: 0,
                 memo_index: 0,
+                ..Default::default()
             }),
             4 => p.tab_extended = vec![[37, 0, 0, 0, 0, 0, 9]],
             _ => unreachable!(),

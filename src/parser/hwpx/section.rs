@@ -1284,6 +1284,8 @@ fn parse_paragraph_body(
     let mut control_idx: usize = 0;
     let mut visible_char_idx: usize = 0;
     let mut field_end_idx: usize = 0;
+    // 필드 끝이 나온 차례대로 (짝이 다른 문단에 있는가, 그 목록에서의 번호).
+    let mut field_end_slots: Vec<(bool, usize)> = Vec::new();
 
     for part in &text_parts {
         match part.as_str() {
@@ -1315,16 +1317,19 @@ fn parse_paragraph_body(
                     // 0길이가 되어도 직렬화기가 fieldEnd 위치를 잃지 않게 한다.
                     // (begin 자신의 컨트롤 1개는 제외)
                     let inner_slot_count = control_idx.saturating_sub(begin_control_idx + 1);
+                    field_end_slots.push((false, field_ranges.len()));
                     field_ranges.push(FieldRange {
                         start_char_idx,
                         end_char_idx: visible_char_idx,
                         control_idx: begin_control_idx,
                         end_field_id: field_id,
                         inner_slot_count,
+                        ..Default::default()
                     });
                 } else {
                     // [Task #1556] 짝 fieldBegin 이 다른 문단에 있는 다단락 필드의 종료 마커.
                     // 현 문단에 컨트롤·FieldRange 가 없으므로 위치+attrs 를 기록해 직렬화기가 복원.
+                    field_end_slots.push((true, orphan_field_ends.len()));
                     orphan_field_ends.push(OrphanFieldEnd {
                         char_idx: visible_char_idx,
                         control_count: control_idx,
@@ -1334,6 +1339,7 @@ fn parse_paragraph_body(
                         // `fieldBegin` 은 다른 문단에 있어 여기서는 알 수 없다.
                         begin_ctrl_id: 0,
                         memo_index: 0,
+                        ..Default::default()
                     });
                 }
             }
@@ -1392,10 +1398,21 @@ fn parse_paragraph_body(
     let mut char_offsets: Vec<u32> = Vec::new();
     let mut nb_space_control_indices = Vec::new();
     let mut utf16_pos: u32 = 0;
+    field_end_idx = 0;
 
     for (part_index, part) in text_parts.iter().enumerate() {
         match part.as_str() {
-            "\u{0002}" | "\u{0003}" | "\u{0004}" => {
+            "\u{0004}" => {
+                let (orphan, index) = field_end_slots[field_end_idx];
+                field_end_idx += 1;
+                if orphan {
+                    para.orphan_field_ends[index].pos = utf16_pos;
+                } else {
+                    para.field_ranges[index].end_pos = utf16_pos;
+                }
+                utf16_pos += 8;
+            }
+            "\u{0002}" | "\u{0003}" => {
                 utf16_pos += 8;
             }
             PAGE_FOOTER_SLOT_PART => {
@@ -1407,6 +1424,7 @@ fn parse_paragraph_body(
                 para.title_marks.push(TitleMark {
                     char_idx: visual_text.chars().count(),
                     ignore: part.as_str() == TITLE_MARK_PART_IGNORE,
+                    pos: utf16_pos,
                 });
                 utf16_pos += 8;
             }
@@ -9838,6 +9856,7 @@ mod tests {
             vec![TitleMark {
                 char_idx: 0,
                 ignore: true,
+                ..Default::default()
             }]
         );
         // 표시 8 + 글자 2 + 끝 마커 1
@@ -9863,6 +9882,7 @@ mod tests {
             vec![TitleMark {
                 char_idx: 1,
                 ignore: false,
+                ..Default::default()
             }]
         );
     }

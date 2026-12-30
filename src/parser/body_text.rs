@@ -981,6 +981,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                         control_idx: field_ctrl_idx,
                         end_field_id: 0,
                         inner_slot_count: ctrl_idx.saturating_sub(field_ctrl_idx + 1),
+                        end_pos: code_unit_pos,
                     });
                 } else {
                     // 짝 FIELD_BEGIN 이 **앞 문단**에 있는 다단락 필드의 종료 마커.
@@ -1002,6 +1003,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                         field_id: 0,
                         begin_ctrl_id: 0,
                         memo_index: 0,
+                        pos: code_unit_pos,
                     });
                 }
             } else if is_extended_only_ctrl_char(ch) {
@@ -1025,10 +1027,12 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                     tags::CTRL_TITLE_MARK_IGNORE_ON => title_marks.push(TitleMark {
                         char_idx: char_count,
                         ignore: true,
+                        pos: code_unit_pos,
                     }),
                     tags::CTRL_TITLE_MARK_IGNORE_OFF => title_marks.push(TitleMark {
                         char_idx: char_count,
                         ignore: false,
+                        pos: code_unit_pos,
                     }),
                     _ => {}
                 }

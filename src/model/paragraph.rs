@@ -8,6 +8,8 @@ mod char_style;
 mod character_conversion;
 mod control_source;
 mod marker_head;
+#[cfg(test)]
+mod stream;
 
 pub use marker_head::MarkerHead;
 
@@ -836,6 +838,8 @@ pub struct TitleMark {
     pub char_idx: usize,
     /// `ignore` 속성 — `true` 면 `Mtit`, `false` 면 `Mign`
     pub ignore: bool,
+    /// 이 표시의 8유닛 자리가 시작하는 스트림 위치.
+    pub pos: u32,
 }
 
 /// 필드 텍스트 범위 (0x03 FIELD_BEGIN ~ 0x04 FIELD_END 사이 텍스트)
@@ -863,6 +867,8 @@ pub struct FieldRange {
     /// 본문으로 표시한다(10k 스윕 G-순수증식 16경로 근인). 이 값만큼 슬롯을
     /// 지나서 fieldEnd 를 놓으면 원본 범위가 보존된다.
     pub inner_slot_count: usize,
+    /// 끝 표지의 8유닛 자리가 시작하는 스트림 위치.
+    pub end_pos: u32,
 }
 
 /// 고아 FIELD_END (0x04) — 짝이 되는 FIELD_BEGIN 이 다른 문단에 있는
@@ -889,6 +895,8 @@ pub struct OrphanFieldEnd {
     /// distinct 8-unit memo end marker whose sixth unit is this number; 0 means
     /// the field is not a memo.
     pub memo_index: u32,
+    /// 끝 표지의 8유닛 자리가 시작하는 스트림 위치.
+    pub pos: u32,
 }
 
 impl FieldRange {
@@ -1912,7 +1920,11 @@ impl Paragraph {
 
     /// 제목 차례 표시를 넣는다. 글자와 개체의 논리적 위치와 저장 줄은 그대로 둔다.
     pub(crate) fn insert_title_mark(&mut self, char_idx: usize, ignore: bool) -> bool {
-        let mark = TitleMark { char_idx, ignore };
+        let mark = TitleMark {
+            char_idx,
+            ignore,
+            ..Default::default()
+        };
         if self.title_marks.contains(&mark) {
             return false;
         }
@@ -3699,6 +3711,7 @@ impl Paragraph {
             .map(|m| TitleMark {
                 char_idx: m.char_idx - split_pos,
                 ignore: m.ignore,
+                ..Default::default()
             })
             .collect();
         self.title_marks.retain(|m| m.char_idx < split_pos);
@@ -3911,6 +3924,7 @@ impl Paragraph {
                     control_idx: fr.control_idx,
                     end_field_id: fr.end_field_id,
                     inner_slot_count: fr.inner_slot_count,
+                    ..Default::default()
                 });
             } else if fr.end_char_idx <= split_pos && !moves_range_end(self, fr) && !ends_after {
                 // 완전히 원래 문단 쪽
@@ -3943,6 +3957,7 @@ impl Paragraph {
                         }
                         _ => 0,
                     },
+                    ..Default::default()
                 });
             } else {
                 // 경계에 걸친 필드: 원래 문단에서 종료
@@ -3956,6 +3971,7 @@ impl Paragraph {
                     end_field_id: fr.end_field_id,
                     // 문단이 잘려 안쪽 슬롯 소속이 불확실해진다 — 보수적으로 0.
                     inner_slot_count: 0,
+                    ..Default::default()
                 });
             }
         }
@@ -4326,6 +4342,7 @@ impl Paragraph {
                 TitleMark {
                     char_idx: m.char_idx + self_text_len,
                     ignore: m.ignore,
+                    ..Default::default()
                 },
             )?;
         }
@@ -4408,6 +4425,7 @@ impl Paragraph {
                     control_idx: fr.control_idx + ctrl_offset,
                     end_field_id: fr.end_field_id,
                     inner_slot_count: fr.inner_slot_count,
+                    ..Default::default()
                 },
             )?;
         }
@@ -4441,6 +4459,7 @@ impl Paragraph {
                             control_idx: ci,
                             end_field_id: end.field_id,
                             inner_slot_count,
+                            ..Default::default()
                         },
                     )?;
                 }
