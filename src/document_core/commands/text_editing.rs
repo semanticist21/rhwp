@@ -5301,6 +5301,10 @@ impl DocumentCore {
         if !std::mem::take(&mut self.pending_cell_format_vpos) {
             return;
         }
+        // 칸 안 표의 높이는 쪽 나누기가 맞추지 않으므로 서식을 바꾼 칸을 적어 두고 줄 위치를 쌓은 뒤 맞춘다.
+        let nested = self.nested_paragraph_paths(&|control, path, para| {
+            matches!(control, Control::Table(_)) && path.len() > 1 && para.cell_format_vpos_dirty
+        });
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
         for section in &mut self.document.sections {
             walk(&mut section.paragraphs, |node| {
@@ -5345,6 +5349,9 @@ impl DocumentCore {
                 Ok(())
             })
             .expect("cell formatting traversal is infallible");
+        }
+        for (section_idx, para_idx, path) in nested.into_iter().rev() {
+            self.fit_nested_table_by_path(section_idx, para_idx, &path, true);
         }
     }
 
