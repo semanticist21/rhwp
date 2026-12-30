@@ -872,7 +872,8 @@ fn erase_deleted(
     Ok(lifted)
 }
 
-/// `[from, to)`가 링크의 글 전부면 링크의 시작과 끝 표지까지 넓힌 범위. 한글은 링크 글을 모두 지우면 링크도 없앤다.
+/// `[from, to)`가 링크의 글 전부면 링크의 시작과 끝 표지까지 넓힌 범위. 글이 없는 링크는
+/// 누를 수도 고칠 수도 없어 함께 없앤다. 한글은 추적을 끄고 만든 링크를 빈 채로 남긴다.
 fn whole_link(p: &Paragraph, from: u32, to: u32) -> Option<(u32, u32)> {
     let slots = crate::serializer::body_text::control_stream_slots(p);
     let ends = crate::serializer::body_text::field_stream_ends(p);

@@ -409,8 +409,9 @@ fn own_insertion(
     })
 }
 
-/// 글자 `[start, end)`가 링크에 닿은 자기 삽입의 글이면 그 시작 표지의 순서와 기록 번호, 조각의 글을 모두 덮는지.
-/// 링크 말고 다른 개체가 든 범위는 아니다.
+/// 글자 `[start, end)`가 링크에 닿은 자기 삽입의 글이면 그 시작 표지의 순서와 기록 번호, 조각을 모두 덮는지.
+/// 링크 말고 다른 개체가 든 범위는 아니다. 조각에 각주 같은 개체가 남으면 그 개체는 삽입으로 남아야 하므로 모두 덮은 것이
+/// 아니다.
 fn own_link_text(
     p: &Paragraph,
     start: usize,
@@ -428,17 +429,19 @@ fn own_link_text(
     }
     let (from, to) = stream_span(p, start, end, sides)?;
     let slots = crate::serializer::body_text::control_stream_slots(p);
-    if slots
-        .iter()
-        .enumerate()
-        .any(|(index, slot)| slot.is_some_and(|(at, _)| from <= at && at < to) && !is_link(index))
-    {
+    let holds_object = |from: u32, to: u32| {
+        (slots.iter().enumerate()).any(|(index, slot)| {
+            slot.is_some_and(|(at, _)| from <= at && at < to) && !is_link(index)
+        })
+    };
+    if holds_object(from, to) {
         return None;
     }
     let items = &p.tracking.as_ref()?.items;
     let (index, id) = own_insertion(items, from, to, info, author)?;
     let edge = |at: u32| p.char_offsets.partition_point(|&pos| pos < at);
-    let whole = [edge(items[index].pos), edge(items[index + 1].pos)] == [start, end];
+    let [open, close] = [items[index].pos, items[index + 1].pos];
+    let whole = [edge(open), edge(close)] == [start, end] && !holds_object(open, close);
     Some((index, id, whole))
 }
 
@@ -471,9 +474,14 @@ fn erase_link_text(
             .copied()
             .flatten()
             .ok_or_else(unsupported)?;
-        // 숨은 원문이 안에 남으면 링크도 남아야 한다.
-        if (tracking.items.iter())
-            .any(|e| matches!(e.item, TrackedItem::Hidden(_)) && e.pos == from + width / 2)
+        let ends = crate::serializer::body_text::field_stream_ends(p);
+        let end = (p.field_ranges.iter().zip(ends))
+            .find(|(range, _)| range.control_idx == control)
+            .and_then(|(_, end)| end);
+        // 각주 같은 개체나 숨은 원문이 안에 남으면 링크도 남아야 한다.
+        if end != Some(from + width / 2)
+            || (tracking.items.iter())
+                .any(|e| matches!(e.item, TrackedItem::Hidden(_)) && e.pos == from + width / 2)
         {
             continue;
         }

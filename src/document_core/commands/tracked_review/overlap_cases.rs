@@ -288,7 +288,7 @@ fn decided(case: &Case, state: &State, id: usize, accept: bool) -> State {
         _ => true,
     });
     let before = empty_links(case, state);
-    // 한글은 글을 모두 지운 링크를 없앤다. 다른 삭제가 한쪽 표지만 덮고 있으면 `differs`가 남은 빈 링크도 받는다.
+    // 글을 모두 지운 링크는 없앤다. 다른 삭제가 한쪽 표지만 덮고 있으면 `differs`가 남은 빈 링크도 받는다.
     while let Some(at) = left.windows(2).position(|pair| {
         empty_link(case, pair).is_some_and(|f| !before.contains(&f))
             && pair[0].deletes == pair[1].deletes
@@ -641,7 +641,7 @@ fn a_field_whose_start_is_hidden_closes_after_the_field_before_it() {
     }
 }
 
-/// 글을 모두 지운 책갈피와 메모는 빈 채로 남고, 링크는 한글처럼 함께 없어진다.
+/// 글을 모두 지운 책갈피와 메모는 빈 채로 남고, 링크는 함께 없어진다.
 #[test]
 fn a_change_over_the_whole_text_of_a_field_is_decided() {
     let both = |id| [[(id, true)], [(id, false)]];
@@ -1553,6 +1553,86 @@ fn deleting_own_text_in_or_across_a_link_removes_only_that_text() {
     }
     println!("답 {}", wrong.join("\n답 "));
     assert!(wrong.is_empty(), "{}", wrong.len());
+}
+
+/// 링크에 닿은 자기 글을 모두 지워도 같은 삽입에 든 각주나 수식은 삽입으로 남아, 거절하면 사라지고 수락하면 남는다.
+#[test]
+fn deleting_own_text_at_a_link_keeps_an_object_in_the_insertion_tracked() {
+    let objects = |document: &Document| {
+        let controls = document.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls);
+        controls
+            .filter(|c| matches!(c, Control::Footnote(_) | Control::Equation(_)))
+            .count()
+    };
+    // 처음 글, 넣을 자리와 글, 개체 자리, 개체까지 덮도록 고친 표지, 링크, 차례로 지울 글자, 남는 글
+    let cases = [
+        ("가라", 1, "나다마", 2, None, 1..2, vec![3, 2, 1], "가라"),
+        ("가라", 1, "나다마", 2, None, 1..2, vec![1, 1, 1], "가라"),
+        ("가라", 1, "나다마", 3, None, 3..4, vec![1, 1, 1], "가라"),
+        ("가라", 1, "나다마", 2, None, 1..4, vec![3, 2, 1], "가라"),
+        ("갇", 0, "개", 0, Some([0, 9]), 1..2, vec![0], "갇"),
+        ("갇", 1, "개", 2, Some([1, 10]), 0..1, vec![1], "갇"),
+    ];
+    for (base, at, typed, object, marks, link, cuts, left) in cases {
+        for equation in [false, true] {
+            let name = format!("{base} {typed} {object} {link:?} {cuts:?} 수식 {equation}");
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.insert_text_native(0, 0, 0, base).unwrap();
+            let edit = |core: &mut DocumentCore, from, to, text: &str| {
+                core.record_text_edit(0, 0, &[], from, to, text, "사람0", WHEN, true)
+            };
+            edit(&mut core, at, at, typed).unwrap();
+            let shift = core.document.sections[0].paragraphs[0].char_offsets[0];
+            if equation {
+                core.insert_equation_native(0, 0, object, "x", 1000, 0)
+                    .unwrap();
+            } else {
+                core.insert_footnote_native(0, 0, object).unwrap();
+            }
+            if let Some(marks) = marks {
+                let p = &mut core.document.sections[0].paragraphs[0];
+                let items = &mut p.tracking.as_mut().unwrap().items;
+                items
+                    .iter_mut()
+                    .zip(marks)
+                    .for_each(|(item, at)| item.pos = shift + at);
+            }
+            core.insert_hyperlink_native(
+                &HyperlinkTarget::body(0, 0),
+                link.start,
+                link.end,
+                "https://example.com/",
+            )
+            .unwrap();
+            for cut in cuts {
+                edit(&mut core, cut, cut + 1, "")
+                    .unwrap_or_else(|why| panic!("{name} {cut} {why}"));
+            }
+            let [hwp, hwpx] = saved(&core.document).map(|bytes| opened(&bytes));
+            for (form, document) in [
+                ("열린", core.document.clone()),
+                ("HWP", hwp),
+                ("HWPX", hwpx),
+            ] {
+                let name = format!("{name} {form}");
+                assert_eq!(document.sections[0].paragraphs[0].text, left, "{name}");
+                assert_eq!(objects(&document), 1, "{name}");
+                let change = number(&document, 0).unwrap_or_else(|| panic!("{name} 기록 없음"));
+                for accept in [false, true] {
+                    let mut core = DocumentCore::new_empty();
+                    core.set_document(document.clone());
+                    core.decide_text_change(change, accept).unwrap();
+                    assert_eq!(core.document.sections[0].paragraphs[0].text, left, "{name}");
+                    assert_eq!(objects(&core.document), usize::from(accept), "{name}");
+                    assert_eq!(number(&core.document, 0), None, "{name}");
+                }
+            }
+        }
+    }
 }
 
 /// 0번이 다시 나눈 문단에서 엔터까지 0번의 것이거나, 지우는 조각 안에 다른 사람의 표지가 있어도 앞 문단의 글이 남는다.
