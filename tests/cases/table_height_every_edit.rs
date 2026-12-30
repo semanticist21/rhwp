@@ -240,7 +240,7 @@ impl Nested {
 fn every_kind_of_edit_settles_the_outer_table_at_once() {
     const NONE: Edit = |_| {};
     // (편집, 준비, 편집 하나)
-    let edits: [(&str, Edit, Edit); 40] = [
+    let edits: &[(&str, Edit, Edit)] = &[
         (
             "안쪽 표 바깥 여백 줄이기",
             |t| t.inner_cell(r#"{"height":4000}"#),
@@ -488,7 +488,7 @@ fn every_kind_of_edit_settles_the_outer_table_at_once() {
         ),
     ];
     let mut wrong = Vec::new();
-    for (name, prepare, edit) in edits {
+    for &(name, prepare, edit) in edits {
         for (inline, loaded) in [(true, false), (false, false), (true, true), (false, true)] {
             let mut nested = Nested::new(inline);
             prepare(&mut nested);
