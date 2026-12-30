@@ -6925,13 +6925,19 @@ impl DocumentCore {
         let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
             &self.document.sections[section_idx].paragraphs[para_idx],
         );
+        // 저장 줄이 없던 문단은 두 쪽 모두 새 좌표를 받는다.
+        let fresh_start = if stored_end_for_reset.is_some() {
+            new_para_idx
+        } else {
+            para_idx
+        };
         self.reflow_paragraph(section_idx, para_idx);
         self.reflow_paragraph(section_idx, new_para_idx);
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
         crate::renderer::composer::recalculate_section_vpos(
             &mut self.document.sections[section_idx].paragraphs,
             para_idx,
-            Some(new_para_idx..new_para_idx + 1),
+            Some(fresh_start..new_para_idx + 1),
             stored_end_for_reset,
             &self.styles,
             self.dpi,
@@ -6961,7 +6967,7 @@ impl DocumentCore {
             crate::renderer::composer::recalculate_section_vpos(
                 &mut self.document.sections[section_idx].paragraphs,
                 para_idx,
-                Some(new_para_idx..new_para_idx + 1),
+                Some(fresh_start..new_para_idx + 1),
                 stored_end_for_reset,
                 &self.styles,
                 self.dpi,

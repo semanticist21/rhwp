@@ -10378,6 +10378,13 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut skipped_unlined = false;
     // start_para 에서 이어지는 변조 구간 안인가 — 구간 뒤 첫 원본 문단에서 false 가 된다.
     let mut in_start_run = true;
+    // 변조 구간 앞의 저장 end. 구간의 새 문단은 제 저장 좌표가 없어, 구간과 저장 줄 없는 문단 뒤에 오는
+    // 원본 문단의 이동량은 여기서 잰다.
+    let mut run_stored_end = if is_ignored(start_para) {
+        orig_prev_end
+    } else {
+        start_stored_end
+    };
     // 이번 재계산에서 바닥을 넘겨 흐름에 이은 첫 저장 쪽 원점의 편집 이동량.
     // 그 뒤로 옮긴 문단은 저장 좌표를 기록해 두고, 같은 이동을 되돌리면 복원한다.
     let mut event_shift: Option<i32> = None;
@@ -10482,6 +10489,18 @@ pub(crate) fn recalculate_section_vpos_with_start(
             });
         let retained_start =
             pi == start_para && !is_ignored(pi) && start.retained_origin == Some(current_start);
+        // 편집 문단 바로 앞에 저장 줄 없는 문단이 있으면 그 높이는 편집 문단의 저장 좌표에만 남아 있다. 앞쪽은 바뀌지
+        // 않았으므로 이번에 바꾼 위 간격만 옮긴다. 저장 줄이 없던 편집 문단은 좌표도 없다.
+        let start_after_unlined = (pi == start_para
+            && pi > 0
+            && !is_ignored(pi)
+            && start_stored_end.is_some()
+            && prev_idx.is_some_and(|prev| prev + 1 < pi))
+        .then(|| {
+            let shape = paragraphs[pi].para_shape_id;
+            let before = |own| boundary_gap_for_shapes(paragraphs[pi - 1].para_shape_id, own);
+            before(shape) - previous.para_shape_id.map_or(before(shape), before)
+        });
         // 편집이 앞 문단을 아래로 밀어 바닥을 넘겼으면 이 저장 쪽 원점은 옛 경계다.
         // 명시적 쪽·단·구역 나눔은 내용 이동과 무관하므로 그대로 둔다. 파서가 HWP3 자연 쪽
         // 경계에서 승격한 합성 쪽 나눔은 저장 당시 쪽 끝일 뿐이라 같은 옛 경계로 본다. 두면
@@ -10530,14 +10549,14 @@ pub(crate) fn recalculate_section_vpos_with_start(
         } else if is_reset || follows_stored_float || retained_start {
             // 단/쪽 리셋 또는 편집한 글줄의 표 끝 원점은 저장 좌표를 유지한다.
             0
-        } else if let Some(delta) = bridge_delta {
+        } else if let Some(delta) = start_after_unlined.or(bridge_delta) {
             // 미수정 개체 호스트 다리는 아래 일반 경로의 끝 이동에 편집 문단의 간격 변화까지 더한다.
             delta
         } else if skipped_unlined && !para_modified {
             // 저장 줄 없는 문단의 높이는 조판이 그때 정하고, 그 자리는 이 문단의 저장
             // 좌표에만 남아 있다. 앞 문단 end 의 이동만 옮겨 그 간격을 지킨다.
-            let stored_prev_end = if prev_idx == Some(start_para) && !is_ignored(start_para) {
-                start_stored_end.or(orig_prev_end)
+            let stored_prev_end = if in_start_run {
+                run_stored_end.or(orig_prev_end)
             } else {
                 orig_prev_end
             };
@@ -10713,6 +10732,9 @@ pub(crate) fn recalculate_section_vpos_with_start(
         // 다음 문단의 시작 vpos 계산 (이동 후 end = 저장 end + delta)
         if let Some(end) = orig_end {
             next_vpos = end.saturating_add(tail_delta);
+        }
+        if pi == start_para && !is_ignored(pi) {
+            run_stored_end = run_stored_end.or(orig_end);
         }
         orig_prev_first = Some(orig_first);
         orig_prev_end = orig_end;
