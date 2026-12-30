@@ -183,7 +183,7 @@ fn regulatory_39_wrapper_offset_and_physical_tail_advance_the_following_flow() {
     // 문단 370의 표는 래퍼고, 그린 표는 래퍼의 칸 안에 자기 주소로 있다.
     let outer = body_node(&page, "Table", 370);
     assert!((coord(outer, "y") + child_top - expected_top).abs() < 0.2);
-    let placed = nested(cell(outer, 0, 0));
+    let placed = support::nested(cell(outer, 0, 0));
     assert!(
         (coord(placed, "y") - expected_top).abs() < 0.2,
         "the wrapper's offset and top margins must be consumed once"
