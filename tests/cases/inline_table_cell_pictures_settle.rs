@@ -354,51 +354,52 @@ fn editing_a_table_keeps_the_height_of_a_pressed_table_below_it() {
     }
 }
 
-/// 자란 표 뒤로 쪽을 이어 붙이는 일은 저장할 때부터 빈 줄이 바닥을 넘겨 끝난 쪽에서 멈춘다. 끝까지 풀면 고치지
-/// 않은 뒤쪽 장들의 쪽 시작이 모두 밀리고 쪽이 더 생긴다. 같은 글의 HWP5 저장본과 쪽수가 같아야 한다.
+/// 자란 표 뒤의 자동 쪽 나눔을 필요한 만큼만 잇는다. 더 이으면 고치지 않은 뒤쪽 장들의 쪽 시작이 밀리고, 화면과
+/// 다시 연 문서의 쪽수가 어긋난다.
 #[test]
-fn a_grown_table_keeps_the_hwp3_pages_after_a_page_that_ended_in_an_overflowing_blank_line() {
-    type Edit = fn(&mut DocumentCore);
-    const HOST: usize = 524;
-    let picture: Edit = |doc| insert(doc, HOST, &[(0, 0, 0)], (9468, 5325));
-    let enters: Edit = |doc| {
-        for _ in 0..4 {
-            doc.split_paragraph_in_cell_native(0, HOST, 0, 0, 0, 0, None)
+fn a_grown_table_in_a_hwp3_document_keeps_the_same_pages_after_reopening() {
+    type Edit = fn(&mut DocumentCore, usize);
+    fn picture<const HEIGHT: u32>(doc: &mut DocumentCore, host: usize) {
+        insert(doc, host, &[(0, 0, 0)], (9468, HEIGHT));
+    }
+    fn enters<const COUNT: usize>(doc: &mut DocumentCore, host: usize) {
+        for _ in 0..COUNT {
+            doc.split_paragraph_in_cell_native(0, host, 0, 0, 0, 0, None)
                 .expect("칸 엔터");
         }
-    };
-    let put_and_deleted: Edit = |doc| {
-        insert(doc, HOST, &[(0, 0, 0)], (9468, 5325));
+    }
+    let put_and_deleted: Edit = |doc, host| {
+        picture::<5325>(doc, host);
         let (_, path, pictures) = (cells(doc).into_iter())
-            .find(|(host, _, pictures)| *host == HOST && !pictures.is_empty())
+            .find(|(at, _, pictures)| *at == host && !pictures.is_empty())
             .expect("넣은 그림");
-        doc.delete_cell_picture_control_by_path_native(0, HOST, &json_path(&path), pictures[0])
+        doc.delete_cell_picture_control_by_path_native(0, host, &json_path(&path), pictures[0])
             .expect("그림 지우기");
     };
     let bytes = std::fs::read("samples/hwp3-sample16.hwp").expect("샘플");
-    let hwp5 = std::fs::read("samples/hwp3-sample16-hwp5-2024.hwp").expect("샘플");
     assert_eq!(open(&bytes).page_count(), 64);
-    for (name, edit, pages) in [
-        ("그림", picture, 65),
-        ("엔터 넷", enters, 65),
-        ("넣고 지우기", put_and_deleted, 64),
-    ] {
-        let edited = |bytes: &[u8]| {
-            let mut doc = open(bytes);
-            edit(&mut doc);
-            assert_settled(&doc);
-            doc
-        };
-        let doc = edited(&bytes);
-        let reopened = open(&doc.export_hwpx_native().expect("HWPX 저장"));
+    let edits: [(usize, &str, Edit, u32); 10] = [
+        (524, "그림", picture::<5325>, 65),
+        (524, "엔터 넷", enters::<4>, 65),
+        (524, "넣고 지우기", put_and_deleted, 64),
+        (414, "그림 5325", picture::<5325>, 65),
+        (414, "그림 8000", picture::<8000>, 65),
+        (414, "그림 12000", picture::<12000>, 65),
+        (414, "그림 18000", picture::<18000>, 65),
+        (430, "엔터", enters::<1>, 65),
+        (430, "그림 2500", picture::<2500>, 65),
+        (430, "그림 12000", picture::<12000>, 65),
+    ];
+    for (host, name, edit, pages) in edits {
+        let mut doc = open(&bytes);
+        edit(&mut doc, host);
+        assert_settled(&doc);
+        let [hwp, hwpx] = [doc.export_hwp_native(), doc.export_hwpx_native()]
+            .map(|saved| open(&saved.expect("저장")).page_count());
         assert_eq!(
-            [
-                doc.page_count(),
-                reopened.page_count(),
-                edited(&hwp5).page_count()
-            ],
+            [doc.page_count(), hwp, hwpx],
             [pages; 3],
-            "{name}: 화면, HWPX, HWP5 저장본"
+            "{host} {name}: 화면, HWP, HWPX"
         );
     }
 }

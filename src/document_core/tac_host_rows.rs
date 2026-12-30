@@ -1030,129 +1030,14 @@ enum Flow {
     Nested,
 }
 
-/// 이어진 본문 줄을 본문 높이로 나눈 쪽. `top`은 지금 쪽 첫 줄의 자리, `turns`는 쪽이 넘어간 횟수다.
-#[derive(Clone, Copy, Default)]
-struct Sheets {
-    top: i32,
-    turns: usize,
-}
-
-impl Sheets {
-    fn place(&mut self, (top, end): (i32, i32), bottom: i32) {
-        if top > self.top && end.saturating_sub(self.top) > bottom {
-            self.top = top;
-            self.turns += 1;
-        }
-    }
-}
-
-/// 마지막 저장 쪽 경계 뒤의 줄이 옮기기 전과 뒤에 놓이는 쪽. 옮긴 뒤에만 쪽이 더 넘어가면 다음 경계는 옛 자리다.
-struct FlowPages {
-    bottom: i32,
-    stored: Sheets,
-    moved: Sheets,
-    /// 저장 줄이 이미 넘긴 쪽 수. 바닥을 조금 넘겨 끝난 마지막 문단은 그 쪽에 남으므로 빼고 센다.
-    settled: usize,
-    joined: bool,
-    /// 마지막에 놓은 문단이 저장할 때부터 바닥을 넘겨 끝난 빈 줄인가. 빈 줄은 쪽 끝에서 넘쳐도 되므로, 이은 쪽이
-    /// 그렇게 끝나면 다음 경계는 그대로 맞다.
-    blank_tail: bool,
-    /// 이은 쪽의 첫 줄을 놓을 차례다.
-    opens_page: bool,
-}
-
-impl FlowPages {
-    /// `from` 앞의 줄까지 놓는다. `from`이 문단 가운데면 바로 앞줄이 `delta`만큼 자란 줄이다.
-    fn before(paragraphs: &[Paragraph], from: (usize, usize), delta: i32, bottom: i32) -> Self {
-        let mut pages = Self {
-            bottom,
-            stored: Sheets::default(),
-            moved: Sheets::default(),
-            settled: 0,
-            joined: false,
-            blank_tail: false,
-            opens_page: false,
-        };
-        let first = |index: usize| {
-            paragraphs[index]
-                .line_segs
-                .first()
-                .map(|seg| seg.vertical_pos)
-        };
-        let mut origin = from.0;
-        let mut below = first(origin);
-        while origin > 0 && paragraphs[origin].column_type == ColumnBreakType::None {
-            let above = first(origin - 1);
-            if above.zip(below).is_some_and(|(above, below)| above > below) {
-                break;
-            }
-            origin -= 1;
-            below = above.or(below);
-        }
-        for para in &paragraphs[origin..from.0] {
-            pages.place(para, 0..para.line_segs.len(), 0);
-        }
-        if let (Some(para), Some(row)) = (paragraphs.get(from.0), from.1.checked_sub(1)) {
-            pages.place(para, 0..row, 0);
-            if let Some(line) = para.line_segs.get(row) {
-                let (top, end) = line_span(para, line);
-                pages.stored.place((top, end), bottom);
-                pages.moved.place((top, end.saturating_add(delta)), bottom);
-            }
-        }
-        pages
-    }
-
-    fn place(&mut self, para: &Paragraph, lines: std::ops::Range<usize>, shift: i32) {
-        self.settled = self.stored.turns;
-        // 글 편집(`recalculate_section_vpos_with_start`)의 `trailing_blank`와 같은 자리다.
-        self.blank_tail = para.text.is_empty()
-            && para.controls.is_empty()
-            && paragraph_flow_end(para).is_some_and(|end| end > self.bottom);
-        for line in &para.line_segs[lines] {
-            let (top, end) = line_span(para, line);
-            self.stored.place((top, end), self.bottom);
-            let moved = (top.saturating_add(shift), end.saturating_add(shift));
-            self.moved.place(moved, self.bottom);
-            // 이은 쪽의 첫 줄부터 새 쪽으로 가면 그 쪽은 저장된 그대로다.
-            if std::mem::take(&mut self.opens_page) {
-                self.moved.turns = 0;
-            }
-        }
-    }
-
-    fn overflowed(&self) -> bool {
-        if self.joined {
-            self.moved.turns > 0 && !self.blank_tail
-        } else {
-            self.moved.turns > self.settled
-        }
-    }
-
-    /// 다음 저장 쪽을 지금 흐름에 잇는다.
-    fn join(&mut self) {
-        self.stored = Sheets::default();
-        self.moved.turns = 0;
-        self.joined = true;
-        self.opens_page = true;
-    }
-}
-
-/// 줄이 차지하는 자리(위, 아래). 아래 줄 간격은 쪽 바닥을 넘어도 된다.
-fn line_span(para: &Paragraph, line: &LineSeg) -> (i32, i32) {
-    let end = line_flow_end(line, para.controls.is_empty());
-    (line.vertical_pos, end.saturating_sub(line.line_spacing))
-}
-
 /// `from`(문단, 줄)부터 같은 저장 흐름의 vpos를 `delta`만큼 옮기고 옮긴 문단을 돌려준다.
 /// 쪽·단 시작으로 vpos가 앞줄보다 작아지는 줄부터는 저장 좌표를 그대로 둔다. 한컴이 쪽 아래에
 /// 맞춰 앞 문단에 겹쳐 적은 마지막 문단은 쪽 아래를 떠나므로 앞 문단 끝에 이어 붙인다.
 /// 파서가 HWP3 자연 쪽 경계에서 승격한 합성 쪽 나눔(`page_break_synthesized`)은 사용자 나눔이
-/// 아니다. 본문이 자라 앞쪽 줄이 다음 쪽으로 넘어가면 그 경계는 옛 자리이므로 나눔을 풀고 흐름에
-/// 잇는다. 두면 넘친 앞 문단 하나만 든 쪽이 생긴다. 한컴은 합성 나눔 없이 다시 흘리고
+/// 아니다. 본문이 자라 바로 앞 문단 끝이 본문 바닥을 넘으면 그 경계는 옛 자리이므로 나눔을 풀고
+/// 흐름에 잇는다. 두면 넘친 앞 문단 하나만 든 쪽이 생긴다. 한컴은 합성 나눔 없이 다시 흘리고
 /// 저장도 합성 나눔을 내보내지 않으므로, 풀지 않으면 화면만 저장본보다 한 쪽 많다.
-/// 이은 쪽에는 넘어온 줄이 더 놓인다. 그 쪽도 넘치면 다음 나눔도 잇고, 다 들어가면 거기서 멈춘다([`FlowPages`]). 하나만 이으면
-/// 몇 번에 나눠 자랐는지에 따라, 끝까지 이으면 고치지 않은 뒤쪽까지 쪽 수가 달라진다.
+/// 잇는 경계는 하나다. 그 뒤 경계는 옮긴 내용이 새 쪽에 들어가는지 알 수 없어 그대로 둔다.
 fn shift_following(
     paragraphs: &mut [Paragraph],
     from: (usize, usize),
@@ -1160,10 +1045,9 @@ fn shift_following(
     mut delta: i32,
     flow: Flow,
 ) -> Vec<usize> {
-    let body_bottom = (matches!(flow, Flow::Body) && delta > 0)
+    let mut body_bottom = (matches!(flow, Flow::Body) && delta > 0)
         .then(|| crate::renderer::composer::single_column_body_height(paragraphs))
         .flatten();
-    let mut pages = body_bottom.map(|bottom| FlowPages::before(paragraphs, from, delta, bottom));
     let mut shifted = Vec::new();
     let mut previous_first = None;
     for (index, next) in paragraphs.iter_mut().enumerate().skip(from.0) {
@@ -1171,15 +1055,15 @@ fn shift_following(
         if index > from.0 && next.column_type != ColumnBreakType::None {
             stale_break = next.column_type == ColumnBreakType::Page
                 && next.page_break_synthesized
-                && pages.as_ref().is_some_and(FlowPages::overflowed);
+                && body_bottom
+                    .zip(previous_end)
+                    .is_some_and(|(bottom, end)| end.saturating_add(delta) > bottom);
             if !stale_break {
                 break;
             }
             next.column_type = ColumnBreakType::None;
             next.page_break_synthesized = false;
-            if let Some(pages) = &mut pages {
-                pages.join();
-            }
+            body_bottom = None;
         }
         let start = if index == from.0 { from.1 } else { 0 };
         let end = paragraph_flow_end(next);
@@ -1203,9 +1087,6 @@ fn shift_following(
             .find(|&line| next.line_segs[line].vertical_pos < next.line_segs[line - 1].vertical_pos)
             .unwrap_or(next.line_segs.len());
         next.stored_flow_shifted = true;
-        if let Some(pages) = &mut pages {
-            pages.place(next, start..stop, delta);
-        }
         for seg in &mut next.line_segs[start..stop] {
             seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
         }
