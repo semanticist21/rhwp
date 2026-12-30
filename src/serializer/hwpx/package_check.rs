@@ -191,9 +191,7 @@ pub fn check_package(hwpx_bytes: &[u8], doc: &Document) -> PackageCheckReport {
         .bin_data_content
         .iter()
         .enumerate()
-        .filter(|(i, b)| {
-            !crate::model::bin_data::has_no_stream(b, *i, &doc.doc_info.bin_data_list)
-        })
+        .filter(|(i, b)| !crate::model::bin_data::has_no_stream(b, *i, &doc.doc_info.bin_data_list))
         .map(|(_, b)| b)
         .partition(|b| b.extension == "ooxml_chart");
     let zip_bin: Vec<&String> = names.iter().filter(|n| n.starts_with("BinData/")).collect();
