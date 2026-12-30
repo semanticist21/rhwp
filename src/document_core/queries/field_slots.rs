@@ -223,7 +223,7 @@ pub(crate) fn wrap_field_slots(
     let (begin_ctrl_id, memo_index) = crate::parser::body_text::field_end_identity(&field);
     let para = &mut list[start.0];
     para.shift_field_controls_for_insert(begin.control);
-    para.open_stream(begin.raw, 8);
+    para.open_field_begin(begin.raw, &field);
     para.align_ctrl_data_records();
     para.controls.insert(begin.control, Control::Field(field));
     para.ctrl_data_records.insert(begin.control, None);

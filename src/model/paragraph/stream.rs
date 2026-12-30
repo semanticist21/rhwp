@@ -211,7 +211,7 @@ impl Paragraph {
     /// `controls[control_idx]`가 된다.
     pub(crate) fn insert_field(&mut self, control_idx: usize, begin: u32, end: u32, field: Field) {
         self.shift_field_controls_for_insert(control_idx);
-        self.open_stream(begin, CTRL_CHAR_CODE_UNITS);
+        self.open_field_begin(begin, &field);
         let end_pos = end + CTRL_CHAR_CODE_UNITS;
         self.open_stream(end_pos, CTRL_CHAR_CODE_UNITS);
         self.align_ctrl_data_records();
@@ -289,6 +289,17 @@ impl Paragraph {
         self.shift_format_positions(pos, width);
         if let Some(tracking) = &mut self.tracking {
             tracking.insert(pos, width);
+        }
+    }
+
+    /// `pos`에 `field`의 시작 표지 자리를 연다.
+    pub(crate) fn open_field_begin(&mut self, pos: u32, field: &Field) {
+        if !field.is_memo() {
+            return self.open_stream(pos, CTRL_CHAR_CODE_UNITS);
+        }
+        self.shift_format_positions(pos, CTRL_CHAR_CODE_UNITS);
+        if let Some(tracking) = &mut self.tracking {
+            tracking.insert_memo_begin(pos, CTRL_CHAR_CODE_UNITS);
         }
     }
 

@@ -406,6 +406,18 @@ impl ParagraphTracking {
         self.insert_saved_lines(at, len);
     }
 
+    /// 메모의 시작 표지가 `at`에 들어왔다. 한글처럼 그 자리에서 시작하는 영역은 메모 안에 둔다.
+    pub(crate) fn insert_memo_begin(&mut self, at: u32, len: u32) {
+        let inside = |t: &TrackedAt| {
+            t.pos > at || (t.pos == at && matches!(t.item, TrackedItem::Begin { .. }))
+        };
+        let first = self.items.iter().position(inside);
+        for t in &mut self.items[first.unwrap_or(self.items.len())..] {
+            t.pos += len;
+        }
+        self.insert_saved_lines(at, len);
+    }
+
     /// `[start, end)`의 글을 길이가 `len`인 표지 둘로 감쌌다. 그 글을 모두 덮던 영역은 표지까지 덮고, 일부만 덮던 영역은
     /// 표지 안에 남는다.
     pub(crate) fn wrap(&mut self, start: u32, end: u32, len: u32) {
