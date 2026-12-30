@@ -745,7 +745,13 @@ impl DocumentCore {
     pub(crate) fn write_page_starts(&self, document: &mut Document, starts: &[ShiftedPageEdge]) {
         for &edge in starts {
             if let Some(section) = document.sections.get_mut(edge.0) {
-                let above = self.flow_end_above(edge.0, &section.paragraphs, edge.1 .0);
+                // 위 흐름의 끝은 앞 문단에 다시 잇는 자리만 쓴다. 문단이 많으면 재는 데 오래 걸린다.
+                let above = match edge {
+                    (section_idx, (para_idx, 0), None) => {
+                        self.flow_end_above(section_idx, &section.paragraphs, para_idx)
+                    }
+                    _ => 0,
+                };
                 write_page_edge(&mut section.paragraphs, edge, above, &self.styles, self.dpi);
             }
         }
