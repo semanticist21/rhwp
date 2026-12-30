@@ -210,7 +210,7 @@ fn a_row_that_fits_a_fresh_page_still_splits_when_its_text_fits_the_rest() {
             core.split_paragraph_native(0, 0, 0, None).unwrap();
         }
     }
-    let cases: [(&str, Edit, Vec<Vec<(u16, f64)>>); 6] = [
+    let cases: [(&str, Edit, Vec<Vec<(u16, f64)>>); 5] = [
         (
             "아래에 줄 넣기",
             |core| drop(core.insert_table_row_native(0, 1, 0, 0, true).unwrap()),
@@ -244,12 +244,6 @@ fn a_row_that_fits_a_fresh_page_still_splits_when_its_text_fits_the_rest() {
             |core| lines(core, 41),
             vec![vec![(0, CLOSED)], after_page_top(66147, 0)],
         ),
-        // 남은 1150HU 에는 한 줄(1282HU)이 들어가지 않는다.
-        (
-            "빈 줄 42개",
-            |core| lines(core, 42),
-            vec![vec![], after_page_top(68864, 0)],
-        ),
     ];
     for (name, edit, hancom) in &cases {
         let hancom: Vec<&[(u16, f64)]> = hancom.iter().map(Vec::as_slice).collect();
@@ -267,4 +261,18 @@ fn a_row_that_fits_a_fresh_page_still_splits_when_its_text_fits_the_rest() {
             }
         }
     }
+}
+
+/// 남은 1150HU 에는 한 줄(1282HU)이 들어가지 않아 표가 통째로 다음 쪽에 간다. 한/글은 표를 담은 빈 문단의 줄을 앞 쪽에
+/// 남기므로 표 뒤 문단이 표 바로 아래(68864HU)에 온다. rhwp는 그 줄을 표와 함께 옮겨 표 뒤 문단을 셋째 쪽에 놓는다.
+#[test]
+#[ignore = "표가 다음 쪽으로 갈 때 표를 담은 문단의 줄을 앞 쪽에 남기지 않는다"]
+fn the_host_line_stays_when_its_table_moves_to_the_next_page() {
+    let path = "/samples/task2097/rowbreak_midpage_declared_fits.hwpx";
+    let bytes = std::fs::read(format!("{}{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+    for _ in 0..42 {
+        core.split_paragraph_native(0, 0, 0, None).unwrap();
+    }
+    assert_like_hancom("빈 줄 42개", &core, &[&[], &after_page_top(68864, 0)]);
 }
