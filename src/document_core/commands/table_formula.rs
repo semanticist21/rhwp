@@ -1160,17 +1160,22 @@ impl DocumentCore {
                             .is_none_or(|edited| refs.iter().any(|&r| covers(table, edited, r))))
             })
             .collect();
-        let mut results: Vec<String> = formulas.iter().map(|f| f.text.clone()).collect();
+        // 오류로 정해진 식은 먼저 적어, 그 셀을 읽는 앞쪽 식도 새 글로 계산한다.
+        let mut results: Vec<String> = (formulas.iter().zip(&invalid))
+            .map(|(f, &invalid)| {
+                if invalid {
+                    INVALID_RESULT_TEXT.to_string()
+                } else {
+                    f.text.clone()
+                }
+            })
+            .collect();
         // 앞 셀이 뒤 셀의 계산식을 참조해도 바뀐 값을 쓰도록 바뀌지 않을 때까지 되풀이한다. 순환은
         // 위에서 뺐으므로 참조 깊이만큼 돈다.
         for _ in 0..=formulas.len() {
             let mut changed = false;
             for (i, formula) in formulas.iter().enumerate() {
-                if !active[i] {
-                    continue;
-                }
-                if invalid[i] {
-                    results[i] = INVALID_RESULT_TEXT.to_string();
+                if !active[i] || invalid[i] {
                     continue;
                 }
                 let evaluated = evaluate_formula_in_table(

@@ -1088,8 +1088,14 @@ fn a_function_whose_only_cell_is_gone_is_an_error_like_hancom() {
             core.set_table_cell_formula(0, para, control, index + 1, &formula, "%g")
                 .unwrap();
         }
+        // A1은 뒤 칸의 결과를 읽는다. 그 칸이 오류가 되면 옛 값으로 남지 않는다.
+        core.set_table_cell_formula(0, para, control, 0, "=B1+1", "%g")
+            .unwrap();
         edit(&mut core, para, &path);
         check(&mut core, para, control, label);
+        let mut found = Vec::new();
+        tables(&core.document().sections[0].paragraphs, &mut found);
+        assert_eq!(found[0].cells[0].paragraphs[0].text, "1", "{label}");
     }
 }
 
