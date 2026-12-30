@@ -21,6 +21,15 @@ fn table(core: &DocumentCore, (section, para, control): At) -> &Table {
     }
 }
 
+/// 표 속성 창이 보이는 높이. 여러 쪽에 걸친 표는 저장할 값, 곧 첫 쪽 조각의 높이를 보인다.
+fn shown_height(core: &DocumentCore, (section, para, control): (usize, usize, usize)) -> u32 {
+    let shown = core
+        .get_table_properties_native(section, para, control)
+        .unwrap();
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    shown["tableHeight"].as_u64().unwrap() as u32
+}
+
 /// 화면, HWP 저장본, HWPX 저장본에서 읽은 값.
 fn everywhere<T>(core: &DocumentCore, read: impl Fn(&DocumentCore) -> T) -> [T; 3] {
     [
@@ -56,7 +65,7 @@ fn a_table_split_over_pages_keeps_the_height_of_its_first_page() {
             65758,
         ),
     ] {
-        let heights = |core: &DocumentCore| everywhere(core, |core| table(core, at).common.height);
+        let heights = |core: &DocumentCore| everywhere(core, |core| shown_height(core, at));
         let (section, para, control) = at;
         let mut core = open(path);
         core.insert_table_column_native(section, para, control, 0, true)
@@ -312,7 +321,7 @@ fn deleting_a_row_made_tall_by_text_does_not_stretch_the_rest() {
     core.insert_table_row_native(at.0, at.1, at.2, 1, true)
         .unwrap();
     core.delete_table_row_native(at.0, at.1, at.2, 1).unwrap();
-    let heights = everywhere(&core, |core| table(core, at).common.height);
+    let heights = everywhere(&core, |core| shown_height(core, at));
     assert_eq!(heights, [4800; 3]);
 }
 
@@ -331,9 +340,7 @@ fn a_table_grown_over_pages_opens_split_again() {
         .unwrap();
     let pages = core.page_count();
     assert!(pages > 1);
-    let read = everywhere(&core, |core| {
-        (core.page_count(), table(core, at).common.height)
-    });
+    let read = everywhere(&core, |core| (core.page_count(), shown_height(core, at)));
     println!("나누지 않음 {read:?}");
     assert_eq!(read.map(|(pages, _)| pages), [pages; 3]);
     assert!(read[1].1 > 100_000 && read[1] == read[2]);
@@ -365,9 +372,7 @@ fn a_table_grown_over_pages_opens_split_again() {
             .unwrap();
         let pages = core.page_count();
         assert!(pages > 1);
-        let read = everywhere(&core, |core| {
-            (core.page_count(), table(core, at).common.height)
-        });
+        let read = everywhere(&core, |core| (core.page_count(), shown_height(core, at)));
         println!("나눔 {page_break} {read:?}");
         assert_eq!(read.map(|(pages, _)| pages), [pages; 3], "{page_break}");
         assert_eq!(read[1], read[2], "{page_break}");
@@ -382,9 +387,7 @@ fn a_table_grown_over_pages_opens_split_again() {
         core.insert_table_row_native(at.0, at.1, at.2, row, true)
             .unwrap();
         core.delete_table_row_native(at.0, at.1, at.2, row).unwrap();
-        everywhere(&core, |core| {
-            (core.page_count(), table(core, at).common.height)
-        })
+        everywhere(&core, |core| (core.page_count(), shown_height(core, at)))
     };
     let read = swapped("samples/hwpx_sample2.hwpx", (0, 4, 0), 1);
     assert_eq!(read, [(read[0].0, 55_190); 3]);

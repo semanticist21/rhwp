@@ -253,7 +253,7 @@ impl FollowingLines {
     }
 }
 
-// 글자처럼 취급 표는 셀 편집 후 sync_tac_host_rows가 호스트 줄의 높이와
+// 글자처럼 취급 표는 셀 편집 후 settle_tables가 호스트 줄의 높이와
 // 뒤 문단의 원본 좌표도 함께 바꾼다. 표 전체나 다른 셀 내용은 보관하지 않는다.
 struct InlineFrame {
     heights: Vec<(usize, u32, Option<[u8; 4]>)>,

@@ -7042,10 +7042,7 @@ impl DocumentCore {
                         state.requested_page_count.saturating_sub(previous_pages),
                         storage,
                     )?;
-                    if !section_done
-                        && previous_closed == Some(cursor.closed_page_count())
-                        && tac_host_rows.is_empty()
-                    {
+                    if !section_done && previous_closed == Some(cursor.closed_page_count()) {
                         // Nothing published changed. Keep the live continuation and
                         // the new measurements without rebuilding earlier page trees.
                         state.active = Some((engine, cursor));
