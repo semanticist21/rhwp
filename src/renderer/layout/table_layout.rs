@@ -4727,7 +4727,8 @@ impl LayoutEngine {
                         );
 
                         let first_child = col_node.children.len();
-                        let drawn_depth = enclosing_cell_ctx.as_ref().map_or(0, |ctx| ctx.path.len());
+                        let drawn_depth =
+                            enclosing_cell_ctx.as_ref().map_or(0, |ctx| ctx.path.len());
                         let in_wrapper = self.in_table_wrapper.replace(true);
                         let y_end = self.layout_table_with_wrapper_margin(
                             tree,
