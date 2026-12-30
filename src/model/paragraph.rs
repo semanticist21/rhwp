@@ -1770,12 +1770,7 @@ impl Paragraph {
     /// 번호가 작으므로, 여러 개체를 번호로 걷는 쪽은 남은 번호를 그만큼 당겨야 한다.
     pub(crate) fn remove_control_and_memos(&mut self, control_idx: usize) -> (Control, Vec<usize>) {
         let held = self.memos_holding(control_idx);
-        if let Some(&Some((start, _))) =
-            crate::serializer::body_text::control_stream_slots(self).get(control_idx)
-        {
-            self.remove_stream_slot(start, true);
-        }
-        let control = self.remove_control_entry(control_idx);
+        let control = self.take_control(control_idx);
         // 그림만 고른 메모와 댓글은 마지막 그림이 사라질 때 함께 걷는다. 원래 빈 메모는 남긴다.
         let mut collapsed: Vec<usize> = (held.into_iter())
             .filter(|&index| {
@@ -1789,6 +1784,16 @@ impl Paragraph {
         collapsed.sort_unstable_by(|a, b| b.cmp(a));
         collapsed.retain(|&index| self.unwrap_field_control(index));
         (control, collapsed)
+    }
+
+    /// 컨트롤 하나와 그 자리만 걷는다. 이 개체를 품은 필드는 비어도 남는다.
+    pub(crate) fn take_control(&mut self, control_idx: usize) -> Control {
+        if let Some(&Some((start, _))) =
+            crate::serializer::body_text::control_stream_slots(self).get(control_idx)
+        {
+            self.remove_stream_slot(start, true);
+        }
+        self.remove_control_entry(control_idx)
     }
 
     /// `control_idx` 개체를 품은, 글이 없는 메모들의 컨트롤 번호.

@@ -6,7 +6,7 @@ use crate::document_core::queries::BookmarkPlace;
 use crate::serializer::body_text::control_stream_slots;
 use std::collections::{BTreeMap, BTreeSet};
 
-const WHEN: &str = "2026-12-28T01:00:00Z";
+pub(super) const WHEN: &str = "2026-12-28T01:00:00Z";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cell {
@@ -287,32 +287,7 @@ fn decided(case: &Case, state: &State, id: usize, accept: bool) -> State {
         Cell::End(f) => whole.iter().any(|c| c.cell == Cell::Begin(f)),
         _ => true,
     });
-    let before = empty_links(case, state);
-    // 글을 모두 지운 링크는 없앤다. 다른 삭제가 한쪽 표지만 덮고 있으면 `differs`가 남은 빈 링크도 받는다.
-    while let Some(at) = left.windows(2).position(|pair| {
-        empty_link(case, pair).is_some_and(|f| !before.contains(&f))
-            && pair[0].deletes == pair[1].deletes
-    }) {
-        left.drain(at..at + 2);
-    }
     left
-}
-
-/// 이어진 두 칸이 글을 모두 잃은 링크면 그 번호.
-fn empty_link(case: &Case, pair: &[Left]) -> Option<usize> {
-    match (pair[0].cell, pair[1].cell) {
-        (Cell::Begin(f), Cell::End(g)) if f == g && case.fields[f] == FieldType::Hyperlink => {
-            Some(f)
-        }
-        _ => None,
-    }
-}
-
-/// 글을 모두 잃은 링크의 번호.
-fn empty_links(case: &Case, state: &State) -> Vec<usize> {
-    (state.windows(2))
-        .filter_map(|pair| empty_link(case, pair))
-        .collect()
 }
 
 /// 숨은 글과 숨은 문단 끝까지 저장 순서로 편 글.
@@ -403,13 +378,8 @@ fn differs(case: &Case, state: &State, document: &Document) -> Option<String> {
         return Some(format!("숨은 글 {all} 답 {stored}"));
     }
     let mut wanted: BTreeMap<String, usize> = BTreeMap::new();
-    // 표지 한쪽이 숨은 채 글을 잃은 링크는 남아도 되고 없어져도 된다.
-    let spare = empty_links(case, state);
-    let mut halves = spare.len();
+    let mut halves = 0;
     for (index, kind) in case.fields.iter().enumerate() {
-        if spare.contains(&index) {
-            continue;
-        }
         let place = |mark: Cell| state.iter().position(|c| c.cell == mark);
         let Some((from, to)) = place(Cell::Begin(index)).zip(place(Cell::End(index))) else {
             continue;
@@ -434,22 +404,13 @@ fn differs(case: &Case, state: &State, document: &Document) -> Option<String> {
     let loose: usize = (paragraphs.iter())
         .map(|p| p.orphan_field_ends.len() + unclosed(p))
         .sum();
-    let name = format!("{:?}", FieldType::Hyperlink);
-    for _ in &spare {
-        if fields.get(&name) > wanted.get(&name) {
-            let left = fields.remove(&name).unwrap() - 1;
-            if left > 0 {
-                fields.insert(name.clone(), left);
-            }
-        }
-    }
     if fields != wanted {
         return Some(format!("필드 {fields:?} 답 {wanted:?}"));
     }
     (loose > halves).then(|| format!("짝 없는 필드 표지 {loose}"))
 }
 
-fn opened(bytes: &[u8]) -> Document {
+pub(super) fn opened(bytes: &[u8]) -> Document {
     if bytes.starts_with(b"PK") {
         crate::parser::hwpx::parse_hwpx(bytes).unwrap()
     } else {
@@ -457,7 +418,7 @@ fn opened(bytes: &[u8]) -> Document {
     }
 }
 
-fn saved(document: &Document) -> [Vec<u8>; 2] {
+pub(super) fn saved(document: &Document) -> [Vec<u8>; 2] {
     [
         crate::serializer::serialize_document(document).unwrap(),
         crate::serializer::hwpx::serialize_hwpx(document).unwrap(),
@@ -495,11 +456,8 @@ fn decide(
     let next = decided(case, state, id, accept);
     let covers = |c: &Left| c.insert == Some(id) || c.deletes.contains(&id);
     let Some(current) = number(document, id) else {
-        // 덮은 글이 모두 사라진 변경은 기록도 없다. 글을 모두 잃어 없어졌을 수 있는 링크의 표지는 세지 않는다.
-        let spare = empty_links(case, state);
-        let marks =
-            |c: &Left| matches!(c.cell, Cell::Begin(f) | Cell::End(f) if spare.contains(&f));
-        return match state.iter().any(|c| covers(c) && !marks(c)) {
+        // 덮은 글과 표지가 모두 사라진 변경은 기록도 없다.
+        return match state.iter().any(covers) {
             true => Outcome::Wrong(format!("사람{id}의 기록이 없다")),
             false => Outcome::Right,
         };
@@ -641,7 +599,7 @@ fn a_field_whose_start_is_hidden_closes_after_the_field_before_it() {
     }
 }
 
-/// 글을 모두 지운 책갈피와 메모는 빈 채로 남고, 링크는 함께 없어진다.
+/// 글을 모두 지운 필드는 빈 채로 남는다.
 #[test]
 fn a_change_over_the_whole_text_of_a_field_is_decided() {
     let both = |id| [[(id, true)], [(id, false)]];
@@ -677,7 +635,6 @@ fn a_change_over_the_whole_text_of_a_field_is_decided() {
 }
 
 /// 문단 끝에 있는 필드의 글을 모두 지우고 HWPX로 저장해도 숨은 글은 필드 안에 남아야 한다.
-/// 글이 하나도 남지 않은 링크에는 지운 글을 되돌리지 못해 거절한다.
 #[test]
 fn text_deleted_from_a_whole_field_returns_into_the_field() {
     for field in [FieldType::Bookmark, FieldType::Memo] {
@@ -720,10 +677,10 @@ fn joining_paragraphs_keeps_the_shape_number_of_a_format_change() {
 }
 
 /// 작은 의사 난수. 씨앗이 같으면 같은 사례가 나온다.
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
+    pub(super) fn roll(&mut self, sides: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -1035,7 +992,13 @@ impl SplitText {
         link: &std::ops::Range<usize>,
         forms: std::ops::Range<usize>,
     ) -> Vec<String> {
-        let linked: Vec<char> = "가나ABCDEF다라".chars().collect::<Vec<_>>()[link.clone()].to_vec();
+        // 링크가 든 문단과 그 문단에서 링크의 시작과 끝 글자 자리
+        let head = lines(&self.core.document, self.cell.is_some())[0]
+            .text
+            .chars()
+            .count();
+        let linked = usize::from(link.start >= head);
+        let [first, last] = [link.start, link.end].map(|at| at - linked * head);
         let mut wrong = Vec::new();
         let [hwp, hwpx] = saved(&self.core.document).map(|bytes| opened(&bytes));
         for (form, document) in [
@@ -1066,14 +1029,17 @@ impl SplitText {
             if own != number(&text.core.document, 0).is_some() {
                 wrong.push(format!("{name} 남은 기록 {}", text.history()));
             }
-            // 앞에서 이어지는 링크의 끝만 덮은 삽입은 아직 거절하지 못한다.
-            let covers_end = link.start < 2 && link.end < 8;
             let steps: &[&[(usize, bool)]] = &[&[(0, true), (2, true)], &[(0, false), (2, false)]];
-            text.check(&name, &steps[..2 - usize::from(covers_end)], &mut wrong);
-            let left: String = (text.letters.iter())
-                .filter(|c| linked.contains(&c.0))
-                .map(|c| c.0)
-                .collect();
+            text.check(&name, steps, &mut wrong);
+            // 표지가 지운 글자 사이에 든 링크는 사라지고, 가장자리에 닿기만 한 링크는 비어도 남는다.
+            let mut marks = Some((first, last));
+            for cut in cuts.iter().filter(|_| linked == line) {
+                let across = |at: usize| cut.start < at && at < cut.end;
+                let pull = |at: usize| at - (at.clamp(cut.start, cut.end) - cut.start);
+                marks = marks
+                    .filter(|&(from, to)| !across(from) && !across(to))
+                    .map(|(from, to)| (pull(from), pull(to)));
+            }
             for (form, document) in [("그대로", text.core.document.clone())].into_iter().chain(
                 ["HWP", "HWPX"]
                     .into_iter()
@@ -1087,9 +1053,12 @@ impl SplitText {
                             .map(move |r| chars[r.start_char_idx..r.end_char_idx].iter().collect())
                     })
                     .collect();
-                let want: Vec<String> = (!left.is_empty())
-                    .then(|| left.clone())
-                    .into_iter()
+                let shown: Vec<char> = lines(&document, self.cell.is_some())[linked]
+                    .text
+                    .chars()
+                    .collect();
+                let want: Vec<String> = (marks.iter())
+                    .map(|&(from, to)| shown[from..to].iter().collect())
                     .collect();
                 if found != want {
                     wrong.push(format!("{name} {form} 링크 {found:?} 바람 {want:?}"));
@@ -1517,7 +1486,8 @@ fn erase_pieces(
     found
 }
 
-/// 자기가 넣은 글의 안, 전체, 한쪽, 둘레에 링크가 있어도 자기 글을 지우면 그 글만 사라지고 남은 글의 링크는 남는다.
+/// 자기가 넣은 글의 안, 전체, 한쪽, 둘레에 링크가 있어도 자기 글을 지우면 그 글만 사라진다. 링크는 표지가 지운 글자 사이에
+/// 들 때만 사라진다.
 #[test]
 fn deleting_own_text_in_or_across_a_link_removes_only_that_text() {
     let mut wrong = Vec::new();
