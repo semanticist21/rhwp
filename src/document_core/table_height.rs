@@ -67,21 +67,33 @@ fn cell_height(table: &Table, cell: &Cell) -> i64 {
         &table.padding
     };
     let width = i64::from(cell.width) - i64::from(padding.left) - i64::from(padding.right);
-    let need = content_bottom(&cell.paragraphs, width)
+    let cut = !table.common.treat_as_char && table.layout_page_break() != TablePageBreak::None;
+    let need = content_bottom(&cell.paragraphs, width, cut)
         + i64::from(padding.top)
         + i64::from(padding.bottom);
     declared.max(need)
 }
 
-/// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자의 끝 가운데 가장 아래다.
-fn content_bottom(paragraphs: &[Paragraph], width: i64) -> i64 {
-    let (mut bottom, mut above) = (0, 0);
+/// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자의 끝 가운데 가장 아래다. 행을 쪽에서
+/// 자르는 표(`cut`)의 칸은 쪽마다 줄 자리를 0에서 다시 세므로 조각의 높이를 더한다.
+fn content_bottom(paragraphs: &[Paragraph], width: i64, cut: bool) -> i64 {
+    let (mut before, mut bottom, mut above) = (0, 0, 0);
+    let mut last: Option<&LineSeg> = None;
     let mut placed: Vec<ObjectBox> = Vec::new();
     for para in paragraphs {
-        let first = para.line_segs.first().map(|line| line.vertical_pos);
-        if first.is_some_and(|first| i64::from(first) < above) {
+        let first = para.line_segs.first();
+        if first.is_some_and(|first| i64::from(first.vertical_pos) < above) {
             // 줄 자리가 되감기면 다음 쪽에 놓인 조각이다. 앞 쪽 개체와는 겹치지 않는다.
             placed.clear();
+        }
+        let mut turn_page = |last: Option<&LineSeg>, line: &LineSeg, bottom: &mut i64| {
+            if let Some(last) = last.filter(|last| cut && line.vertical_pos < last.vertical_pos) {
+                before += line_end(last).max(*bottom);
+                *bottom = 0;
+            }
+        };
+        if let Some(first) = first {
+            turn_page(last, first, &mut bottom);
         }
         for (index, control) in para.controls.iter().enumerate() {
             let Some(mut object) = ObjectBox::new(control, width) else {
@@ -92,12 +104,15 @@ fn content_bottom(paragraphs: &[Paragraph], width: i64) -> i64 {
             bottom = bottom.max(object.bottom);
             placed.push(object);
         }
+        last = None;
         for line in &para.line_segs {
+            turn_page(last, line, &mut bottom);
             bottom = bottom.max(i64::from(line.vertical_pos) + i64::from(line.line_height));
+            last = Some(line);
         }
-        above = para.line_segs.last().map_or(above, line_end);
+        above = last.map_or(above, line_end);
     }
-    bottom
+    before + bottom
 }
 
 /// 개체 닻이 놓인 줄의 위 끝. 저장된 줄은 개체가 민 뒤의 자리라 앞 줄의 끝에서 잰다. 첫 줄은 문단 위 간격만큼도 아래에
