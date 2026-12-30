@@ -357,6 +357,23 @@ fn long_pasted_table_continues_on_the_next_page() {
     }
 }
 
+/// 첫 쪽 조각의 높이가 표 전체 높이와 5% 안에서 비슷한 표도 다시 열 때 한 쪽에 눌러 담지 않는다.
+#[test]
+fn table_just_longer_than_the_page_reopens_split() {
+    for rows in 47..=54 {
+        for (text, at) in [("", 0), ("가나다라", 4)] {
+            let mut core = if text.is_empty() {
+                blank()
+            } else {
+                with_text(text)
+            };
+            core.paste_html_native(0, 0, at, &long(rows))
+                .expect("paste");
+            assert_rows(&core, rows, 1, &format!("'{text}' 뒤 {rows}행"));
+        }
+    }
+}
+
 /// 한컴 12.30(`b5-in`, `b5-mid`, `b5-default2`)은 칸 문단을 나누지 않고 커서 자리에 앵커를 두며 표를
 /// 그 글줄 위에 그린다. 긴 표는 행 사이에서 나뉘고 글은 표가 끝난 쪽에 이어진다(`a4b`).
 #[test]
@@ -805,7 +822,7 @@ fn row_edits_keep_the_first_page_height_of_a_split_table() {
     let first = piece / row;
     let bytes = source.export_hwpx_native().expect("HWPX");
     type Edit = fn(&mut DocumentCore, usize, usize);
-    let edits: [(&str, Edit, u32); 5] = [
+    let edits: [(&str, Edit, u32); 6] = [
         (
             "2행 아래 삽입",
             |core, para, control| {
@@ -835,6 +852,17 @@ fn row_edits_keep_the_first_page_height_of_a_split_table() {
             |core, para, control| {
                 core.delete_table_row_native(0, para, control, 59)
                     .expect("delete");
+            },
+            piece,
+        ),
+        // 남은 표가 첫 쪽 조각보다 조금만 길어도 눌러 담지 않는다
+        (
+            "17행 삭제",
+            |core, para, control| {
+                for _ in 0..17 {
+                    core.delete_table_row_native(0, para, control, 1)
+                        .expect("delete");
+                }
             },
             piece,
         ),

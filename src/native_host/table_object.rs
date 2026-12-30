@@ -307,18 +307,22 @@ impl NativeEditor {
         if !width_changed && !height_changed {
             return Ok(self.outcome(false, false));
         }
+        let gap = |count: usize| {
+            table.inner_cell_spacing_hu(count) + i64::from(table.outer_cell_spacing_hu())
+        };
         let columns = if width_changed {
-            scaled_sizes(&columns, width)?
+            let content_width = u32::try_from(i64::from(width) - gap(columns.len()))
+                .map_err(|_| invalid("requested width is smaller than the table's cell spacing"))?;
+            scaled_sizes(&columns, content_width)?
         } else {
             columns
         };
         let rows = if height_changed {
             // A new table starts with padding-only cells. Its estimated text
             // height belongs to the rows, not to an extra outer allowance.
-            let allowance =
-                if crate::renderer::float_placement::is_new_table_laid_out_by_rows(table) {
-                    table.inner_cell_spacing_hu(rows.len())
-                        + i64::from(table.outer_cell_spacing_hu())
+            let allowance = gap(rows.len())
+                + if crate::renderer::float_placement::is_new_table_laid_out_by_rows(table) {
+                    0
                 } else {
                     i64::from(table.row_height_surplus(&[]))
                 };
@@ -405,7 +409,8 @@ fn fixed_grid(table: &Table) -> Option<(Vec<u32>, Vec<u32>)> {
     let rows = table.get_raw_row_heights();
     let width: u64 = columns.iter().copied().map(u64::from).sum();
     let height: u64 = rows.iter().copied().map(u64::from).sum();
-    if width != u64::from(table.common.width)
+    if width + u64::from(table.grid_cell_spacing_hu(table.col_count))
+        != u64::from(table.common.width)
         || height > u64::from(table.common.height)
         || table.common.width > i32::MAX as u32
         || table.common.height > i32::MAX as u32

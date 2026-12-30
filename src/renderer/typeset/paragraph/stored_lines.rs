@@ -536,6 +536,7 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 
 /// 재조판으로 재기준한 좌표를 저장 쪽 경계의 증거로 다시 사용하지 않는다.
 /// 직렬화용으로 보존한 원본 좌표와 해당 저장 줄의 진행량을 같은 축에서 읽는다.
+/// 진행량은 글을 잰 값의 오차를 가늠하는 데 쓰므로 표나 그림이 정한 줄 높이는 넣지 않는다.
 pub(in crate::renderer::typeset) fn stored_tail_end_and_advance_hu(
     para: &Paragraph,
 ) -> Option<(i32, i32)> {
@@ -554,7 +555,12 @@ pub(in crate::renderer::typeset) fn stored_tail_end_and_advance_hu(
         .and_then(|positions| positions.get(index).copied())
         .unwrap_or(line.vertical_pos);
     let advance = line.line_height.saturating_add(line.line_spacing);
-    Some((source_vpos.saturating_add(advance), advance))
+    let text_advance = if crate::renderer::inline_object_explains_row(para, line) {
+        line.line_spacing
+    } else {
+        advance
+    };
+    Some((source_vpos.saturating_add(advance), text_advance))
 }
 
 /// 현재 단에서 실제 소비한 재구성 본문 앞의 원본 프레임을 찾는다.
@@ -659,11 +665,31 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
     {
         return false;
     }
+    // 줄에 놓인 내용만 든 문단은 앞 표가 옮겨진 만큼 함께 흐른다. 떠 있는 개체의 자리는 문단 줄에 없어
+    // 지금 흐름만으로 쪽을 다시 정할 수 없으므로 저장된 쪽에 둔다.
+    use crate::model::control::Control;
+    let flows_in_line = paragraphs.get(para_idx).is_some_and(|para| {
+        para.controls.iter().all(|control| match control {
+            Control::Table(table) => table.common.treat_as_char,
+            Control::Picture(picture) => picture.common.treat_as_char,
+            Control::Shape(shape) => shape.common().treat_as_char,
+            _ => true,
+        })
+    });
     for item in current_items.iter().rev() {
         use crate::renderer::pagination::PageItem;
         let para_index = match item {
             PageItem::FullParagraph { para_index }
             | PageItem::PartialParagraph { para_index, .. } => *para_index,
+            // 앞 표가 자라 옮겨진 표 문단은 글 문단처럼 옛 쪽 구성을 보장하지 않는다.
+            PageItem::Table { para_index, .. }
+                if flows_in_line
+                    && paragraphs
+                        .get(*para_index)
+                        .is_some_and(|para| para.stored_flow_shifted) =>
+            {
+                *para_index
+            }
             // 개체 항목은 독립 배치 owner다. host의 합성 줄을 본문 재조판으로
             // 오인하지 않고, 이 owner 뒤의 저장 경계는 기존 개체 경로가 맡는다.
             _ => return false,

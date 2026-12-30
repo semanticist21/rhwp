@@ -45,10 +45,7 @@ fn paragraph_minimum_width(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64
                     .iter()
                     .copied()
                     .sum::<u32>()
-                    .saturating_add(
-                        u32::from(table.cell_spacing.max(0).unsigned_abs())
-                            * (u32::from(table.col_count) + 1),
-                    )
+                    .saturating_add(table.grid_cell_spacing_hu(table.col_count))
                     .saturating_add(table.outer_margin_left.max(0) as u32)
                     .saturating_add(table.outer_margin_right.max(0) as u32),
             ),
@@ -162,8 +159,6 @@ pub(super) fn reserve_content_heights(table: &mut Table, styles: &ResolvedStyleS
             cell.height = rows.iter().sum();
         }
     }
-    // 표 높이에는 행 사이와 위아래의 칸 간격도 들어간다(한컴 2024: 1150×3 + 750×4).
-    let spacing = u32::from(table.cell_spacing.max(0).unsigned_abs())
-        * (heights.len() as u32).saturating_add(1);
-    table.sync_ctrl_height(heights.iter().sum::<u32>().saturating_add(spacing));
+    let gaps = table.grid_cell_spacing_hu(table.row_count);
+    table.sync_ctrl_height(heights.iter().sum::<u32>().saturating_add(gaps));
 }

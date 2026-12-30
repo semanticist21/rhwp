@@ -147,6 +147,7 @@ impl TypesetEngine {
                     paint_paragraphs.get(para_index + 1),
                     crate::renderer::typeset::preceding_stored_line(&paint_paragraphs, para_index),
                     &paint_paragraphs,
+                    None,
                 );
                 continue;
             }

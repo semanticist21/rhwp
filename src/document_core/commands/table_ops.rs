@@ -276,14 +276,18 @@ impl DocumentCore {
             (section_idx, parent_para_idx, control_idx),
             before.filter(|_| edited),
         );
+        // 여러 쪽에 걸친 표의 높이는 첫 쪽 조각이다. 줄 수가 바뀌어도 첫 쪽이 차 있으면 그대로다(한컴 2024: 70행 63726 →
+        // 71행·69행 63726, 한 쪽에 들어가는 40행 59280).
+        let first_page = {
+            let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+            table.certain_first_page_height()
+        } && matches!(
+            self.document.sections[section_idx].paragraphs[parent_para_idx].controls.get(control_idx),
+            Some(Control::Table(table))
+                if self.body_table_is_split(section_idx, parent_para_idx, control_idx, table)
+        );
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let declared = i64::from(table.common.height);
-        // 여러 쪽에 걸친 자리차지 표의 높이는 첫 쪽 조각이다. 한컴 2024는 행을 넣거나 지워도 표가 그보다 길면
-        // 그대로 두고(70행 63726 → 71행·69행 63726), 한 쪽에 들어가면 표 전체를 적는다(40행 59280).
-        // 한 쪽보다 긴 행이 있어 칸 안에서 나뉜 표는 재지 않았으므로 종전 계산을 따른다.
-        let holds_piece = crate::renderer::float_placement::is_para_topbottom_float(&table.common)
-            && table.holds_first_page_height()
-            && (table.get_row_heights().iter()).all(|&row| i64::from(row) <= declared);
         let held_rows = declared >= i64::from(table.edited_row_height_sum(&[]));
         // 수식·각주처럼 표가 아닌 개체와 함께 쓰는 줄은 표 높이만으로 다시 정하지 못한다.
         let line_shared_with_object = {
@@ -302,9 +306,7 @@ impl DocumentCore {
         let after = self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer);
         if let (Some(before), Some(after)) = (before, after) {
             let delta = after - before;
-            let height = if holds_piece {
-                declared.min(after)
-            } else if delta.abs() <= 10 {
+            let height = if delta.abs() <= 10 {
                 declared
             } else {
                 declared + delta
@@ -312,7 +314,9 @@ impl DocumentCore {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
             // 칸 높이를 넘친 글은 표 높이에 아직 없을 수 있다. 그 줄을 지워도 남은 칸 높이의 합보다 낮아지지 않는다.
             let rows = i64::from(table.edited_row_height_sum(&[]));
-            let height = if held_rows && height + 10 < rows {
+            let height = if first_page {
+                declared.min(rows)
+            } else if held_rows && height + 10 < rows {
                 rows
             } else {
                 height
@@ -381,6 +385,10 @@ impl DocumentCore {
                                 / previous) as i32;
                         line.line_height = height;
                         line.text_height = height;
+                        let top = |para: &crate::model::paragraph::Paragraph| {
+                            Some(para.line_segs.first()?.vertical_pos)
+                        };
+                        let tops: Vec<_> = paragraphs.iter().map(top).collect();
                         recalculate_section_vpos_with_start(
                             paragraphs,
                             parent_para_idx,
@@ -390,6 +398,11 @@ impl DocumentCore {
                             self.dpi,
                             doc_hwp3_layout,
                         );
+                        // 칸에 글을 넣어 표가 자란 때처럼 옮긴 문단을 표시한다. 옛 쪽 시작이 남으면 쪽이 늘어난다.
+                        for (para, old) in paragraphs.iter_mut().zip(tops).skip(parent_para_idx + 1)
+                        {
+                            para.stored_flow_shifted |= top(para) != old;
+                        }
                     }
                 }
             }
@@ -4079,6 +4092,7 @@ impl DocumentCore {
         self.held_table_heights
             .insert((section_idx, parent_para_idx, control_idx));
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        let spaced = table.cell_spacing > 0;
         let prior_height = table.common.height;
         let (reflow_cells, _) = Self::apply_cell_resize_updates(
             table,
@@ -4100,6 +4114,10 @@ impl DocumentCore {
             self.release_row_floor(section_idx, parent_para_idx);
         }
         self.recompose_cell_host(section_idx, parent_para_idx);
+        if spaced {
+            self.resized_spaced_tables
+                .insert((section_idx, parent_para_idx, control_idx));
+        }
         self.paginate_if_needed();
 
         Ok("{\"ok\":true}".to_string())
@@ -5081,11 +5099,21 @@ impl DocumentCore {
             .map(|(idx, s)| (idx as u8, s.para_shape_id, s.char_shape_id as u32))
             .unwrap_or((0, 0, 0));
 
+        let spacing = json_i16(json, "cellSpacing");
+        let content_rows = if spacing.is_some() {
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+            self.table_row_content_heights(table.clone(), &[], parent_para_idx, control_idx)
+        } else {
+            Vec::new()
+        };
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
 
-        if let Some(v) = json_i16(json, "cellSpacing") {
-            table.cell_spacing = v;
+        let prior_height = table.common.height;
+        if let Some(v) = spacing {
+            table.set_cell_spacing(v, &content_rows);
         }
+        let resized = table.common.height != prior_height;
+        let inline_resized = resized && table.common.treat_as_char;
         if let Some(v) = json_i16(json, "paddingLeft") {
             table.padding.left = v;
         }
@@ -5530,11 +5558,22 @@ impl DocumentCore {
             self.reflow_attached_caption(section_idx, parent_para_idx, path, true)?;
         }
 
+        if resized && path.len() == 1 {
+            // 간격으로 바뀐 표 높이도 크기 조절처럼 그 표가 놓인 줄과 뒤 문단이 따른다.
+            self.held_table_heights
+                .insert((section_idx, parent_para_idx, control_idx));
+            self.resized_spaced_tables
+                .insert((section_idx, parent_para_idx, control_idx));
+            self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior_height)?;
+        }
         if path.len() > 1 {
             // 칸 안 표: 표를 담은 칸 문단의 줄 높이와 뒤 문단 위치가 표 크기를 따른다.
             let depth = path.len() - 1;
             let container = &path[..depth];
             let host = container[depth - 1].2;
+            if inline_resized {
+                self.invalidate_resized_table_host(section_idx, parent_para_idx, container)?;
+            }
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, host);
             self.recalculate_cell_paragraph_vpos_by_path(
                 section_idx,
@@ -5568,7 +5607,12 @@ impl DocumentCore {
             );
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        // 표를 품은 문단만 다시 짜야 쪽 나누기가 바뀐 높이로 저장 줄을 맞춘다. 번호를 다시 매겼으면 다른 문단도 바뀐다.
+        if resized && !(caption_created || caption_changed || numbering.is_some()) {
+            self.recompose_table_host(section_idx, parent_para_idx);
+        } else {
+            self.recompose_section(section_idx);
+        }
         self.paginate_if_needed();
 
         if caption_created {
@@ -5640,47 +5684,20 @@ impl DocumentCore {
         control_idx: usize,
         page: u32,
     ) -> Result<Option<crate::renderer::render_tree::BoundingBox>, HwpError> {
-        self.read_top_level_table_node(section_idx, parent_para_idx, control_idx, page, |node| {
+        self.with_top_level_table(section_idx, parent_para_idx, control_idx, page, |node| {
             node.bbox
         })
     }
 
-    /// `page`에 그린 본문 표 조각의 높이(화소). 행과 칸 간격만 세고 바깥 선의 굵기는 뺀다.
-    pub(crate) fn top_level_table_rows_height(
+    /// `page`에 그린 본문 표의 노드를 `read`에 넘긴다. 그 쪽에 표가 없으면 None이다.
+    pub(crate) fn with_top_level_table<R>(
         &self,
         section_idx: usize,
         parent_para_idx: usize,
         control_idx: usize,
         page: u32,
-    ) -> Result<Option<f64>, HwpError> {
-        use crate::renderer::render_tree::RenderNodeType;
-
-        let spacing = self.document.sections[section_idx].paragraphs[parent_para_idx]
-            .controls
-            .get(control_idx)
-            .map_or(0, |control| match control {
-                Control::Table(table) => i32::from(table.cell_spacing.max(0)),
-                _ => 0,
-            });
-        let spacing = crate::renderer::hwpunit_to_px(spacing, self.dpi);
-        self.read_top_level_table_node(section_idx, parent_para_idx, control_idx, page, |node| {
-            let cells = (node.children.iter())
-                .filter(|child| matches!(child.node_type, RenderNodeType::TableCell(_)));
-            let bottom = cells
-                .map(|cell| cell.bbox.y + cell.bbox.height)
-                .fold(node.bbox.y, f64::max);
-            (bottom + spacing - node.bbox.y).min(node.bbox.height)
-        })
-    }
-
-    fn read_top_level_table_node<T>(
-        &self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        control_idx: usize,
-        page: u32,
-        read: impl Fn(&crate::renderer::render_tree::RenderNode) -> T,
-    ) -> Result<Option<T>, HwpError> {
+        read: impl FnOnce(&crate::renderer::render_tree::RenderNode) -> R,
+    ) -> Result<Option<R>, HwpError> {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
         fn find_table(node: &RenderNode, sec: usize, ppi: usize, ci: usize) -> Option<&RenderNode> {
@@ -5702,7 +5719,7 @@ impl DocumentCore {
         }
 
         self.with_page_tree_cached(page, |tree| {
-            Ok(find_table(&tree.root, section_idx, parent_para_idx, control_idx).map(&read))
+            Ok(find_table(&tree.root, section_idx, parent_para_idx, control_idx).map(read))
         })
     }
 
