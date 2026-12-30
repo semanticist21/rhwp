@@ -253,3 +253,73 @@ fn tables_split_over_pages_where_hancom_splits_them() {
         failures.join("\n")
     );
 }
+
+/// 1482짜리 줄 70개 표를 한컴에서 고쳐 저장한 높이(2026-12-30 측정). 자리 차지와 어울림이 같다.
+#[test]
+fn row_edits_keep_the_height_of_the_first_page_piece() {
+    type Edit = fn(&mut DocumentCore);
+    const ENTERS: usize = 5;
+    let edits: [(&str, Edit, u32); 7] = [
+        (
+            "2행 아래 넣기",
+            |doc| drop(doc.insert_table_row_native(0, 1, 0, 1, true).unwrap()),
+            63726,
+        ),
+        (
+            "60행 아래 넣기",
+            |doc| drop(doc.insert_table_row_native(0, 1, 0, 59, true).unwrap()),
+            63726,
+        ),
+        (
+            "2행 지우기",
+            |doc| drop(doc.delete_table_row_native(0, 1, 0, 1).unwrap()),
+            63726,
+        ),
+        (
+            "60행 지우기",
+            |doc| drop(doc.delete_table_row_native(0, 1, 0, 59).unwrap()),
+            63726,
+        ),
+        (
+            "30행 지우기",
+            |doc| (0..30).for_each(|_| drop(doc.delete_table_row_native(0, 1, 0, 1).unwrap())),
+            59280,
+        ),
+        ("3행 Enter", |doc| enter(doc, 2 * 2, ENTERS), 62634),
+        ("61행 Enter", |doc| enter(doc, 60 * 2, ENTERS), 63726),
+    ];
+    fn enter(doc: &mut DocumentCore, cell: usize, times: usize) {
+        for _ in 0..times {
+            doc.split_paragraph_in_cell_native(0, 1, 0, cell, 0, 0, None)
+                .unwrap();
+        }
+    }
+    let pieces = |doc: &DocumentCore| {
+        let mut seen = Seen::default();
+        for page in 0..doc.page_count() {
+            seen.read(&doc.build_page_render_tree(page).unwrap().root, page);
+        }
+        (seen.boxes, seen.after)
+    };
+    for wrap in ["TOP_AND_BOTTOM", "SQUARE"] {
+        let source = Case {
+            wrap,
+            height: 63726,
+            rows: vec![(1482, 1); 70],
+            ..Case::parse(CASES.lines().next().unwrap())
+        }
+        .document();
+        for (name, edit, height) in edits {
+            let mut doc = DocumentCore::from_bytes(&source).unwrap();
+            edit(&mut doc);
+            for (format, bytes) in [
+                ("HWP", doc.export_hwp_native().unwrap()),
+                ("HWPX", doc.export_hwpx_native().unwrap()),
+            ] {
+                assert_eq!(written_height(&bytes), height, "{wrap} {name} {format}");
+                let opened = DocumentCore::from_bytes(&bytes).unwrap();
+                assert_eq!(pieces(&opened), pieces(&doc), "{wrap} {name} {format}");
+            }
+        }
+    }
+}
