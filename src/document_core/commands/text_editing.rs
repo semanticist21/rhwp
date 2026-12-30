@@ -5270,6 +5270,7 @@ impl DocumentCore {
             );
         }
         self.refit_inline_caption_host_line(section_idx, parent_para_idx, control_idx, cell_idx);
+        self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
     }
 
     /// [#6639] 각 셀을 한 번 순회한다. 저장 RowBreak 원점은 유지하고 변경된 조각만 갱신한다.
@@ -5815,6 +5816,23 @@ impl DocumentCore {
         self.wrap_cell_text_around_objects(section_idx, parent_para_idx, path);
         self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, path);
         self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
+        if let Some(&(control_idx, ..)) = path.first() {
+            self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
+        }
+    }
+
+    /// 고친 표가 불러온 때와 같아졌으면 표 높이를 되돌린다.
+    fn restore_loaded_table_height(&mut self, section: usize, para: usize, control: usize) {
+        let paragraph = self
+            .document
+            .sections
+            .get_mut(section)
+            .and_then(|section| section.paragraphs.get_mut(para));
+        if let Some(Control::Table(table)) =
+            paragraph.and_then(|paragraph| paragraph.controls.get_mut(control))
+        {
+            table.restore_loaded_height();
+        }
     }
 
     /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자,

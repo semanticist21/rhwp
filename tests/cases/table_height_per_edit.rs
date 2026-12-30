@@ -299,3 +299,36 @@ fn an_unlined_table_pushed_to_the_next_page_stays_there_in_the_hwp_copy() {
         }
     }
 }
+
+/// 한컴이 저장한 표에는 행 높이의 합이 표 높이보다 큰 것이 있다. 줄을 넣었다 지우면 불러온 높이로 돌아온다.
+#[test]
+fn enter_then_backspace_gives_back_the_loaded_table_height() {
+    let sample = "samples/hwpx/ta-pic-001-r.hwpx";
+    let (at, cell) = ((0, 2), 2);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(sample);
+    let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let height = |core: &DocumentCore| {
+        let Control::Table(table) = &core.document().sections[0].paragraphs[at.0].controls[at.1]
+        else {
+            panic!("표가 아니다")
+        };
+        (table.common.height, drawn(core, at).0)
+    };
+    let start = height(&core);
+    for merge_by_path in [false, true] {
+        enter(&mut core, at.0, &[(at.1, cell, 0)]);
+        if merge_by_path {
+            core.merge_paragraph_in_cell_by_path(0, at.0, &[(at.1, cell, 1)])
+                .unwrap();
+        } else {
+            core.merge_paragraph_in_cell_native(0, at.0, at.1, cell, 1)
+                .unwrap();
+        }
+        let back = height(&core);
+        assert_eq!(back.0, start.0, "{sample}: 저장할 표 높이");
+        assert!(
+            (back.1 - start.1).abs() < 0.1,
+            "{sample}: 그린 높이 {start:?} -> {back:?}"
+        );
+    }
+}

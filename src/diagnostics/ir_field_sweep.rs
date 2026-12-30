@@ -985,6 +985,7 @@ fn sweep_table(base: &str, a: &Table, b: &Table, out: &mut DivergenceCollector) 
         raw_table_record_extra,
         label,
         layout_page_break_cache: _,
+        loaded_frame: _,
     } = a;
 
     macro_rules! f {
@@ -1062,6 +1063,7 @@ fn sweep_cell(base: &str, a: &Cell, b: &Cell, out: &mut DivergenceCollector) {
         field_name,
         dirty_flag,
         meta_tag,
+        loaded_frame: _,
     } = a;
 
     macro_rules! f {
