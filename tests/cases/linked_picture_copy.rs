@@ -162,7 +162,12 @@ fn a_loaded_link_keeps_showing_after_the_import() {
 #[test]
 fn pictures_are_pasted_into_a_document_with_charts() {
     const CHART: &[u8] = include_bytes!("../fixtures/chart_blank_value/filled.hwpx");
-    let chart = |doc: &HwpDocument| doc.get_chart_data_by_index_native(0).unwrap();
+    // HWP에는 차트 파트가 없어 읽은 곳(source)은 다르다.
+    let chart = |doc: &HwpDocument| {
+        let data = doc.get_chart_data_by_index_native(0).unwrap();
+        let data: Value = serde_json::from_str(&data).unwrap();
+        (data["labels"].clone(), data["series"].clone())
+    };
     let insert = |doc: &mut HwpDocument| {
         let out =
             doc.insert_picture_native(0, 0, 0, &[], PNG, 2400, 2400, 32, 32, "png", "", None, None);
