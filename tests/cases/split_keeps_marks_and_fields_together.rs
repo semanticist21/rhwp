@@ -321,18 +321,16 @@ fn a_header_left_behind_takes_its_slot_along() {
     assert!(wrong.is_empty(), "{}개\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// 주인 없는 8유닛이 남은 문단을 받아도 HWPX 저장은 필드를 비우지 않는다.
+/// 필드 뒤에 주인 없는 8유닛이 남은 문단을 받아도 HWPX 저장은 필드를 비우지 않는다. 필드 앞에 남으면 그 자리가 시작
+/// 표지의 자리가 되므로, 편집이 그런 자리를 남기는지는 쪽을 나눌 때 위치 확인이 가린다.
 #[test]
 fn a_stray_slot_does_not_empty_a_field_in_hwpx() {
     for field in ["링크", "메모", "블록 책갈피"] {
         let (core, para, _) = document(field, 2, false);
         let mut document = core.document().clone();
         let broken = &mut document.sections[0].paragraphs[para];
-        for offset in &mut broken.char_offsets[3..] {
+        for offset in &mut broken.char_offsets[6..] {
             *offset += 8;
-        }
-        for range in &mut broken.field_ranges {
-            range.end_pos += 8;
         }
         broken.char_count += 8;
         let bytes = rhwp::serializer::hwpx::serialize_hwpx(&document).unwrap();

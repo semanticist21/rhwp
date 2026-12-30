@@ -2238,13 +2238,16 @@ impl Paragraph {
                 })
                 .unwrap_or(gap.len())
         } else if at == len && len > 0 {
-            // 문단 끝에 친 글은 거기 걸린 조판 부호 앞, 글을 품지 않는 빈 필드 뒤에 둔다.
-            let skipped = |i: usize| match gap[i].slot {
-                StreamSlot::Control(_) => (edges.iter().enumerate())
-                    .any(|(ri, edge)| edge.2 && edge.0 == Some(i) && holds_nothing(ri)),
-                _ => true,
-            };
-            (0..gap.len()).find(|&i| !skipped(i)).unwrap_or(gap.len())
+            // 문단 끝에 친 글은 거기 걸린 조판 부호 앞, 글을 품지 않는 빈 필드 뒤에 둔다. 그런 필드의 앞에 있는 부호는
+            // 필드와 함께 앞에 남는다.
+            let passed = (edges.iter().enumerate())
+                .filter(|&(ri, edge)| edge.2 && holds_nothing(ri))
+                .filter_map(|(_, edge)| edge.1)
+                .max()
+                .map_or(0, |end| end + 1);
+            (passed..gap.len())
+                .find(|&i| control(i).is_some())
+                .unwrap_or(gap.len())
         } else {
             gap.len()
         };
@@ -3131,9 +3134,11 @@ impl Paragraph {
         self.markpen_marks.retain(stays);
 
         // 3. char_shapes 분할
-        // 문단 끝에 걸린 개체의 모양은 새 문단이 잇지 않는다.
+        // 문단 끝에 걸린 개체의 모양은 새 문단이 잇지 않는다. 문단 끝 표지의 모양도 앞 문단에 둔다. 빈 뒷문단으로
+        // 넘기면 그 문단을 다시 합쳐도 돌아오지 않는다.
+        let keep_tail = stream.is_none() && split_pos > 0 && utf16_split == text_end;
         let shape_at = match split_pos.checked_sub(1) {
-            Some(last) if stream.is_none() && utf16_split == text_end => {
+            Some(last) if keep_tail => {
                 let next = slots.iter().find(|e| e.char_idx == split_pos);
                 next.map_or(utf16_split, |e| e.pos)
                     .max(self.char_offsets.get(last).map_or(0, |&at| at + 1))
@@ -3156,7 +3161,7 @@ impl Paragraph {
         // 분할 지점 이후의 char_shapes를 새 문단으로 이동 (위치 조정)
         let mut has_zero_pos = false;
         for cs in &self.char_shapes {
-            if cs.start_pos >= utf16_split {
+            if !keep_tail && cs.start_pos >= utf16_split {
                 let new_pos = cs.start_pos - utf16_split;
                 if new_pos == 0 {
                     has_zero_pos = true;
@@ -3180,7 +3185,7 @@ impl Paragraph {
 
         // 원래 문단의 char_shapes: 분할 지점 이후 제거
         self.char_shapes
-            .retain(|cs| cs.start_pos < utf16_split.max(1));
+            .retain(|cs| keep_tail || cs.start_pos < utf16_split.max(1));
         if self.char_shapes.is_empty() {
             self.char_shapes.push(CharShapeRef {
                 start_pos: 0,

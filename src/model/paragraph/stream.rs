@@ -396,7 +396,8 @@ impl Paragraph {
         }
     }
 
-    /// 표지의 위치와 글자 번호가 서로 맞는가. 편집이 글자 위치를 손으로 옮기고 표지를 빠뜨리면 여기서 드러난다.
+    /// 표지의 위치와 글자 번호가 서로 맞고 임자 없는 자리가 없는가. 편집이 글자 위치를 손으로 옮기고 표지를 빠뜨리거나
+    /// 뺀 컨트롤의 자리를 남기면 여기서 드러난다.
     pub(crate) fn stream_disagreement(&self) -> Option<String> {
         if self.field_ranges.is_empty()
             && self.orphan_field_ends.is_empty()
@@ -406,7 +407,7 @@ impl Paragraph {
         }
         let mut faults = Vec::new();
         self.stream_slots(&mut faults);
-        if let Some(fault) = (faults.iter()).find(|f| matches!(f, StreamFault::Overlap(_))) {
+        if let Some(fault) = (faults.iter()).find(|f| !matches!(f, StreamFault::NoRoom(_))) {
             return Some(format!("{fault:?}: {:?}", self.stream_marks()));
         }
         let ranges = self.field_ranges.iter();
@@ -554,6 +555,14 @@ mod tests {
                 let shown = &faults[..faults.len().min(4)];
                 out.push(format!("SOURCE {name}: {} {shown:?}", faults.len()));
             }
+            // 파서가 스트림에서 센 필드의 글자 번호와, 위치만으로 계산한 번호가 같다.
+            for section in &doc.sections {
+                crate::document_core::hyperlink::walk_paragraphs(&section.paragraphs, &mut |p| {
+                    if let Some(fault) = p.stream_disagreement() {
+                        out.push(format!("MARKS {name}: {fault}"));
+                    }
+                });
+            }
             // 원본 스트림을 그대로 내보내지 않고 저장기가 다시 쓰게 한다.
             let mut rebuilt = doc.clone();
             rebuilt.doc_info.raw_stream_dirty = true;
@@ -634,6 +643,6 @@ mod tests {
             count("FAIL"),
             count("SOURCE"),
         );
-        assert_eq!(count("ORDER"), 0);
+        assert_eq!((count("ORDER"), count("MARKS")), (0, 0));
     }
 }
