@@ -6359,6 +6359,17 @@ impl DocumentCore {
         self.paginate_if_needed();
     }
 
+    /// 문서를 바꾸지 않고 모든 구역의 모든 문단을 다시 재고 쪽을 나눈다. 조판이 문서를 읽기만 하는지 보는
+    /// 검사용이며 편집 경로는 부르지 않는다.
+    #[doc(hidden)]
+    pub fn repaginate_all_native(&mut self) {
+        self.mark_all_sections_dirty();
+        self.dirty_paragraphs = (self.document.sections.iter())
+            .map(|section| Some(vec![true; section.paragraphs.len()]))
+            .collect();
+        self.paginate_if_needed();
+    }
+
     /// 모든 구역을 페이지로 분할한다 (dirty 구역만 재처리, 증분 표 측정).
     ///
     /// [Task #1046] 사후 reflow(A) 접근은 페이지네이터↔렌더러 측정 드리프트로 인해

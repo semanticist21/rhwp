@@ -710,6 +710,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "queries/rendering.rs",
+        "repaginate_all_native",
+        Exempt::SessionState,
+        "모든 구역을 다시 재고 쪽으로 나눌 뿐이다. 문서가 바뀌지 않았으므로 원본도 그대로다.",
+    ),
+    (
+        "queries/rendering.rs",
         "repaginate_if_needed",
         Exempt::SessionState,
         "dirty 구역을 다시 쪽으로 나눌 뿐(pagination·측정 캐시). 문서 IR 무변경 — \
