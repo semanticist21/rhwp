@@ -287,24 +287,21 @@ fn editing_a_split_table_updates_its_first_page_height() {
 #[test]
 fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
     const ROWS: usize = 4;
-    let mut made = DocumentCore::new_empty();
-    made.create_blank_document_native().unwrap();
-    made.create_table_ex_native(0, 0, 0, ROWS as u16, 1, true, Some(&[40000]), None)
-        .unwrap();
-    let (para, control, _) = table(&made);
-    for cell in 0..ROWS {
-        made.insert_text_in_cell_native(
-            0,
-            para,
-            control,
-            cell,
-            0,
-            0,
-            &"가나다라마바사아 ".repeat(30),
-        )
-        .unwrap();
-    }
-    let opened = made.export_hwpx_native().unwrap();
+    let made = |width: u32| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.create_table_ex_native(0, 0, 0, ROWS as u16, 1, true, Some(&[width]), None)
+            .unwrap();
+        let (para, control, _) = table(&core);
+        for cell in 0..ROWS {
+            let text = "가나다라마바사아 ".repeat(30);
+            core.insert_text_in_cell_native(0, para, control, cell, 0, 0, &text)
+                .unwrap();
+        }
+        core
+    };
+    let opened = made(40000).export_hwpx_native().unwrap();
+    let (para, control, _) = table(&made(40000));
     let narrowed = |gap: i16| {
         let mut core = DocumentCore::from_bytes(&opened).unwrap();
         if gap > 0 {
@@ -323,6 +320,12 @@ fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
         (size(&core).1, drawn_pieces(&core, para, control))
     };
     let (plain, _) = narrowed(0);
+    // 처음부터 그 너비로 만든 표처럼 늘어난 줄을 모두 담는다.
+    let whole = saved(&made(36000)).map(|core| size(&core).1);
+    assert!(
+        whole.iter().all(|height| height.abs_diff(plain) <= 4),
+        "{plain} {whole:?}"
+    );
     for gap in [75, 150, 300, 850] {
         let gaps = gap as u32 * (ROWS as u32 + 1);
         let (height, drawn) = narrowed(gap);
