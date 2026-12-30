@@ -292,8 +292,9 @@ pub fn run(doc: &mut DocumentCore, seed: u32, steps: usize) -> Vec<String> {
             // 묶음 편집은 쪽 나누기를 끝으로 미룬다. 그 앞뒤 문서를 견준다.
             doc.begin_batch_native().expect("묶음 시작");
             let (name, done) = edit(doc, &mut random);
-            // 미뤄 둔 칸 서식의 줄 자리는 편집의 몫이다.
+            // 미뤄 둔 칸 서식의 줄 자리와 표 높이는 편집의 몫이다.
             doc.document_mut();
+            doc.settle_tables();
             let edited = model(doc.document());
             doc.end_batch_native().expect("묶음 끝");
             note(

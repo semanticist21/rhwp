@@ -709,6 +709,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "pending job을 drain하거나 기존 paginate로 fallback. 편집 IR은 선행 뮤테이터가 이미 무효화.",
     ),
     (
+        "table_height.rs",
+        "settle_tables",
+        Exempt::SessionState,
+        "편집 명령이 고친 표의 높이만 쪽을 나누기 앞에서 정한다. 그 명령이 원본을 이미 무효화했다.",
+    ),
+    (
         "queries/rendering.rs",
         "repaginate_all_native",
         Exempt::SessionState,

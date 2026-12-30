@@ -121,7 +121,8 @@ struct Settle<'a> {
 impl DocumentCore {
     /// 편집한 표의 높이와 그 표가 놓인 줄을 쪽을 나누기 앞에서 한 번 정한다. 안쪽 표부터 정하므로 바깥 표는 정해진
     /// 안쪽 높이를 읽는다. 편집하지 않은 표는 저장된 높이를 둔다.
-    pub(crate) fn settle_tables(&mut self) {
+    #[doc(hidden)]
+    pub fn settle_tables(&mut self) {
         // 불러오는 동안에는 편집한 표가 없다.
         if self.render_normalization.loaded_frames.is_none() {
             return;
