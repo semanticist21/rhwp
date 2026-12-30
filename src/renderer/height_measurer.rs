@@ -1923,6 +1923,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     if fitted.row_heights.is_empty()
         || table.common.height == 0
         || table.stored_size_includes_hidden_guide()
+        || table.spaced_first_page_height()
     {
         return Ok((fitted, false));
     }
@@ -2414,6 +2415,22 @@ pub struct MeasuredSection {
     pub gained_tables: bool,
 }
 crate::storage::clone_fields!(MeasuredSection, {fallback_paragraphs, tables, gained_tables});
+
+/// 잰 표에서 (문단, 컨트롤) 자리의 표. 잰 순서가 곧 자리 순서라 바로 찾고, 문단을 옮겨 순서가 어긋난
+/// 목록만 처음부터 훑는다. 표만 든 문단이 수백 개면 문단마다 훑는 값이 글자 입력에 그대로 드러난다.
+pub(crate) fn find_measured_table(
+    tables: &[MeasuredTable],
+    para_index: usize,
+    control_index: usize,
+) -> Option<&MeasuredTable> {
+    let place = (para_index, control_index);
+    match tables.binary_search_by_key(&place, |t| (t.para_index, t.control_index)) {
+        Ok(found) => tables.get(found),
+        Err(_) => tables
+            .iter()
+            .find(|t| (t.para_index, t.control_index) == place),
+    }
+}
 
 /// 높이 측정 엔진
 pub struct HeightMeasurer {
@@ -6820,7 +6837,14 @@ let body_height=match nested_body_heights
             })
             .map(|r| (row_heights[r] - declared_row_height_px(table, r, self.dpi)).max(0.0))
             .sum();
+        // 저장한 표 높이가 칸 높이와 간격의 합을 담고 있었으면, 고친 칸이 자란 만큼 다른 행을 줄이지 않는다.
+        // 한컴 2024는 고친 행만 키우고 표 높이를 그만큼 늘린다.
+        // 행이 표 높이보다 낮으면 줄일 일이 없으므로 표 높이까지 늘리는 규칙을 그대로 쓴다.
+        let grown_by_edit = raw_table_height > common_h
+            && self.render_normalization.table_text_reflowed(table)
+            && table.edited_row_height_sum(&[]) <= table.common.height.saturating_add(10);
         let table_height = if stored_rows.is_some()
+            || grown_by_edit
             || stale_recomposed_rows.iter().any(|changed| *changed)
         {
             // The source table's declared height predates a verified new line.
@@ -6964,6 +6988,7 @@ let body_height=match nested_body_heights
             // 마지막 행을 쪽 경계에서 나눈 원본의 개체 높이는 첫 조각의 높이다. 행 선언과의
             // 차이는 모순이 아니라 다음 쪽으로 넘어간 줄이다.
             && !crate::renderer::stored_float_anchor::stored_last_row_split_inside_cell(table)
+            && !table.spaced_first_page_height()
             && {
                 // [#5757] 비-TAC 표의 **선언끼리 모순** 축소: Σ셀선언(cellSz)이 표
                 // 선언높이(hp:sz)를 넘는 문서에서 한글은 표 선언을 지킨다
@@ -8381,9 +8406,7 @@ impl MeasuredSection {
         para_index: usize,
         control_index: usize,
     ) -> Option<&MeasuredTable> {
-        self.tables
-            .iter()
-            .find(|t| t.para_index == para_index && t.control_index == control_index)
+        find_measured_table(&self.tables, para_index, control_index)
     }
 
     /// 문단 인덱스로 측정된 문단 정보 전체를 조회한다.

@@ -459,6 +459,10 @@ pub(crate) fn declared_tail_row_height(
     if row_count < 2 || table.row_count as usize != row_count || table.common.height == 0 {
         return None;
     }
+    // 첫 쪽 조각만 적은 높이로는 다음 쪽에 놓인 마지막 행이 비었는지 알 수 없다.
+    if table.spaced_first_page_height() {
+        return None;
+    }
     let last_row = row_count - 1;
 
     // A verified side-by-side picture band can grow an earlier row beyond

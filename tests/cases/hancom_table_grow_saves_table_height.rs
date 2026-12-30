@@ -95,7 +95,8 @@ fn unchanged_table_keeps_its_saved_height() {
 
 #[test]
 fn spaced_table_copied_into_a_cell_keeps_its_height_when_nothing_overflows() {
-    // 칸 간격 표를 셀에 붙여도 내용이 넘치지 않으면 본문 원본처럼 선언 높이를 지킨다.
+    // 칸 간격 표를 셀에 붙여도 내용이 넘치지 않으면 본문 원본처럼 표 높이를 지킨다.
+    // 한컴 2024는 줄 3003·4004에 간격 400을 세 번(줄 사이와 위아래 바깥) 더해 8207로 적는다.
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
     core.insert_text_native(0, 0, 0, "본문 앞").unwrap();
@@ -155,10 +156,10 @@ fn spaced_table_copied_into_a_cell_keeps_its_height_when_nothing_overflows() {
             }
         };
         let reopened = DocumentCore::from_bytes(&save(&core)).unwrap();
-        assert_eq!(heights(&reopened), vec![7007, 7007]);
+        assert_eq!(heights(&reopened), vec![8207, 8207]);
         // 다시 연 원본을 그대로 저장해도 키우지 않는다.
         let resaved = DocumentCore::from_bytes(&save(&reopened)).unwrap();
-        assert_eq!(heights(&resaved), vec![7007, 7007]);
+        assert_eq!(heights(&resaved), vec![8207, 8207]);
     }
 }
 
