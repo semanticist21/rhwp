@@ -818,8 +818,6 @@ pub(crate) fn stored_plain_object_row_frame_heights(table: &Table) -> Option<Vec
     if (row_count < 2 && !centered_single_cell)
         || table.common.treat_as_char
         || table.layout_page_break() != TablePageBreak::RowBreak
-        // 첫 쪽 조각의 높이는 마지막 행 안에서 끝나도 그 행의 끝이 아니다.
-        || table.spaced_first_page_height()
         || !(is_para_topbottom_float(&table.common) || plain_square)
         || table.common.height > i32::MAX as u32
         || table
