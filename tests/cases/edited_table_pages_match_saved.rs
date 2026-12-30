@@ -484,7 +484,8 @@ fn a_cell_no_longer_split_over_pages_is_not_split_again_on_reopening() {
     // 한컴이 저장한 칸 줄에는 옛 쪽 경계가 있다. 고친 뒤 그 칸이 한 쪽에 놓이면 저장본도 그래야 한다.
     let mut core = open("samples/issue6028/2307287_construction_machinery_spec.hwp");
     core.insert_table_row_native(0, 3, 0, 0, true).unwrap();
-    assert_eq!(everywhere(&core, |core| core.page_count()), [4; 3]);
+    // 표가 자란 만큼 아래 표들이 내려가 마지막 빈 문단이 다섯째 쪽으로 간다.
+    assert_eq!(everywhere(&core, |core| core.page_count()), [5; 3]);
 
     let mut core = open("samples/issue9479/cell_tac_negative_line_spacing.hwp");
     let count = table(&core, (0, 4, 0)).cells[0].paragraphs.len();

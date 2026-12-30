@@ -48,9 +48,11 @@ fn customs_aeo_page_seven_keeps_all_rows_and_text_inside_the_body() {
         panic!("붙임 3 표");
     };
     assert_eq!(source.common.text_wrap, TextWrap::Square);
+    // 파일에 적힌 높이는 쪽 끝에서 닫은 조각이다.
+    let written = source.written_height.expect("첫 쪽 조각의 높이");
     let mut heights = source.get_raw_row_heights();
     assert_eq!(heights.len(), 10);
-    let surplus = heights.iter().sum::<u32>() - source.common.height;
+    let surplus = heights.iter().sum::<u32>() - written;
     assert!(surplus > 0);
     heights[9] -= surplus;
 
@@ -68,7 +70,7 @@ fn customs_aeo_page_seven_keeps_all_rows_and_text_inside_the_body() {
         .find(|n| matches!(&n.node_type, RenderNodeType::Table(t) if t.para_index == Some(HOST)))
         .expect("7쪽 붙임 3 표");
     assert!(bottom(table) <= bottom(body), "표가 본문 아래로 넘쳤다");
-    assert!((table.bbox.height - f64::from(source.common.height) / HU_PER_PX).abs() <= 0.5);
+    assert!((table.bbox.height - f64::from(written) / HU_PER_PX).abs() <= 0.5);
 
     let mut seen = std::collections::BTreeSet::new();
     for node in &table.children {

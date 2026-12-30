@@ -30751,8 +30751,6 @@ content_cell_y + pad_top + match cell.vertical_align {
     ) -> f64 {
         let profile = self.profile.get();
         if !(profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
-            || profile.session_edited()
-            || cell.dirty_flag
             // Opening a freshly split row still owns its full flow advance:
             // progressing serialized lines do not authenticate that opening
             // frame's page tail. Once the row is a physical continuation,
@@ -30780,14 +30778,12 @@ content_cell_y + pad_top + match cell.vertical_align {
             return 0.0;
         }
         // 현재 유닛과 실제 연속 LineSeg가 잉크와 후속 전진을 함께 인증한다.
-        // 같은 셀의 다른 문단을 재조판했다는 이유로 이 현재 줄의 간격을 지우지 않는다.
+        // 편집해 다시 짠 줄도 마지막 줄의 간격은 다음 조각의 것이다.
         let unit = &units[end - 1];
         let Some(para) = cell.paragraphs.get(unit.para_idx) else {
             return 0.0;
         };
         if !crate::renderer::cell_paragraph_has_only_text_metadata(para)
-            || para.stored_text_partition_is_dirty()
-            || para.cell_format_vpos_dirty
             || unit.vis_end != unit.vis_start + 1
         {
             return 0.0;
@@ -30811,8 +30807,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                 && unit.vis_end == para.line_segs.len()
                 && next.vis_start == 0
                 && next_para.controls.is_empty()
-                && !next_para.stored_text_partition_is_dirty()
-                && !next_para.cell_format_vpos_dirty
                 && crate::renderer::typeset::is_reparsed_single_column_cell_split_row(
                     table,
                     usize::from(cell.row),
