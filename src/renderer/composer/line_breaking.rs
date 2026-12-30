@@ -10285,6 +10285,66 @@ pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32>
         })
 }
 
+/// 앞 문단의 아래 간격과 뒤 문단의 위 간격(HWPUNIT).
+fn paragraph_boundary_gap(
+    prev: u16,
+    curr: u16,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) -> i32 {
+    let spacing_after = styles
+        .para_styles
+        .get(prev as usize)
+        .map(|style| style.spacing_after)
+        .unwrap_or(0.0);
+    let spacing_before = styles
+        .para_styles
+        .get(curr as usize)
+        .map(|style| style.spacing_before)
+        .unwrap_or(0.0);
+    let spacing_before =
+        crate::renderer::hwp3_variant_flow_spacing_before(spacing_before, is_hwp3_variant);
+    px_to_hwpunit(spacing_after + spacing_before, dpi)
+}
+
+/// 줄을 새로 낸 문단의 자리를 앞뒤 저장 좌표에서 정한다. 바로 앞 문단에 줄이 없으면 그 높이는 바로 뒤 문단의
+/// 저장 좌표에만 남아 있다.
+pub(crate) fn place_unlined_paragraph(
+    paragraphs: &mut [Paragraph],
+    para: usize,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) {
+    let shape = |at: usize| paragraphs[at].para_shape_id;
+    let gap =
+        |prev, curr| paragraph_boundary_gap(shape(prev), shape(curr), styles, dpi, is_hwp3_variant);
+    let Some(lined) = (0..para).rfind(|&at| !paragraphs[at].line_segs.is_empty()) else {
+        return;
+    };
+    let (Some(own), Some(end), Some(before)) = (
+        paragraphs[para]
+            .line_segs
+            .first()
+            .map(|line| line.vertical_pos),
+        paragraph_flow_end(&paragraphs[para]),
+        paragraph_flow_end(&paragraphs[lined]),
+    ) else {
+        return;
+    };
+    let after = before + gap(para - 1, para);
+    let above_next = paragraphs
+        .get(para + 1)
+        .and_then(|next| next.line_segs.first())
+        .map(|line| line.vertical_pos - gap(para, para + 1) - (end - own))
+        .filter(|&top| lined + 1 < para && top > after);
+    let shift = above_next.unwrap_or(after) - own;
+    for line in &mut paragraphs[para].line_segs {
+        line.vertical_pos += shift;
+    }
+}
+
 pub(crate) fn recalculate_section_vpos_with_start(
     paragraphs: &mut [Paragraph],
     start_para: usize,
@@ -10309,21 +10369,8 @@ pub(crate) fn recalculate_section_vpos_with_start(
 
     // 문단 경계 gap (HWPUNIT) = 앞 문단 spacing_after + 뒤 문단 spacing_before.
     // recalculate_cell_paragraph_vpos 의 boundary_gaps 와 동일 산식.
-    let boundary_gap_for_shapes = |prev: u16, curr: u16| -> i32 {
-        let spacing_after = styles
-            .para_styles
-            .get(prev as usize)
-            .map(|style| style.spacing_after)
-            .unwrap_or(0.0);
-        let spacing_before = styles
-            .para_styles
-            .get(curr as usize)
-            .map(|style| style.spacing_before)
-            .unwrap_or(0.0);
-        let spacing_before =
-            crate::renderer::hwp3_variant_flow_spacing_before(spacing_before, is_hwp3_variant);
-        px_to_hwpunit(spacing_after + spacing_before, dpi)
-    };
+    let boundary_gap_for_shapes =
+        |prev: u16, curr: u16| paragraph_boundary_gap(prev, curr, styles, dpi, is_hwp3_variant);
     let boundary_gap = |prev: &Paragraph, curr: &Paragraph| {
         boundary_gap_for_shapes(prev.para_shape_id, curr.para_shape_id)
     };
@@ -10734,7 +10781,9 @@ pub(crate) fn recalculate_section_vpos_with_start(
             next_vpos = end.saturating_add(tail_delta);
         }
         if pi == start_para && !is_ignored(pi) {
-            run_stored_end = run_stored_end.or(orig_end);
+            // 저장 줄이 없던 문단은 원점 0에서 줄을 냈으므로, 제자리에 놓은 끝에서 잰다.
+            let placed = prev_idx.is_some() && orig_first == 0;
+            run_stored_end = run_stored_end.or(if placed { Some(next_vpos) } else { orig_end });
         }
         orig_prev_first = Some(orig_first);
         orig_prev_end = orig_end;

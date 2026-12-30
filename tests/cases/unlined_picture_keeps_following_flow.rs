@@ -50,12 +50,17 @@ fn paragraphs_below_a_picture_without_lines_move_only_by_the_edit() {
             None,
         )
         .unwrap();
+    source.document_mut().sections[0].paragraphs[PICTURE]
+        .line_segs
+        .clear();
     let hwp = source.export_hwp_with_adapter_snapshot().unwrap();
     let hwpx = source.export_hwpx_native().unwrap();
-    assert_eq!(
-        tops(&HwpDocument::from_bytes(&hwpx).unwrap())[PICTURE],
-        None
-    );
+    for bytes in [&hwp, &hwpx] {
+        assert_eq!(
+            tops(&HwpDocument::from_bytes(bytes).unwrap())[PICTURE],
+            None
+        );
+    }
 
     for (format, bytes) in [("HWP", &hwp), ("HWPX", &hwpx)] {
         let open = || HwpDocument::from_bytes(bytes).unwrap();
@@ -91,5 +96,46 @@ fn paragraphs_below_a_picture_without_lines_move_only_by_the_edit() {
         doc.split_paragraph_native(0, PICTURE, 0, None).unwrap();
         assert_eq!(tops(&doc)[PICTURE], Some(PICTURE as i32 * LINE), "{format}");
         assert_eq!(below(&doc), moved(1), "{format} 그림 앞에서 나누기");
+    }
+}
+
+/// 저장 줄이 없는 문단이 이어져도, 그 문단을 고치면 아래는 늘어난 만큼만 움직이고 쪽 처음으로 되감기지 않는다.
+#[test]
+fn editing_a_paragraph_among_unlined_ones_moves_the_rest_by_the_edit() {
+    let mut source = HwpDocument::create_empty();
+    source.create_blank_document_native().unwrap();
+    for para in 0..10 {
+        source.insert_text_native(0, para, 0, "가나").unwrap();
+        source.split_paragraph_native(0, para, 2, None).unwrap();
+    }
+    source.insert_text_native(0, 10, 0, "끝").unwrap();
+    for para in 3..=6 {
+        source.document_mut().sections[0].paragraphs[para]
+            .line_segs
+            .clear();
+    }
+    for bytes in [
+        source.export_hwp_with_adapter_snapshot().unwrap(),
+        source.export_hwpx_native().unwrap(),
+    ] {
+        let open = || HwpDocument::from_bytes(&bytes).unwrap();
+        assert_eq!(tops(&open())[3..=6], [None; 4]);
+        let before = below(&open());
+        let moved: Vec<i32> = before.iter().map(|top| top + LINE).collect();
+        for para in 2..=7 {
+            let mut doc = open();
+            doc.insert_text_native(0, para, 1, "다").unwrap();
+            assert_eq!(below(&doc), before, "{para} 입력");
+            doc.delete_text_native(0, para, 1, 1).unwrap();
+            assert_eq!(below(&doc), before, "{para} 지우기");
+
+            let mut doc = open();
+            doc.split_paragraph_native(0, para, 1, None).unwrap();
+            assert_eq!(below(&doc), moved, "{para} 나누기");
+            let placed: Vec<i32> = tops(&doc).into_iter().flatten().collect();
+            assert!(placed.is_sorted(), "{para} 나누기 {placed:?}");
+            doc.merge_paragraph_native(0, para + 1).unwrap();
+            assert_eq!(below(&doc), before, "{para} 다시 합치기");
+        }
     }
 }
