@@ -178,6 +178,22 @@ fn a_recorded_deletion_across_paragraphs_keeps_the_first_format() {
     }
 }
 
+/// 뒤 두 문단을 먼저 이은 뒤 앞 문단과 이어도 첫 문단의 정렬로 보인다. 이으며 남긴 기록은 사람이 바꾼 모양이 아니다.
+#[test]
+fn joining_onto_an_already_joined_paragraph_keeps_the_first_format() {
+    for in_cell in [false, true] {
+        let (mut core, place) = document(in_cell);
+        delete_across(&mut core, &place, 1, 4, 0);
+        delete_across(&mut core, &place, 0, 6, 0);
+        check(
+            &core,
+            &place,
+            &[("abcdef둘째 글셋째", "Justify")],
+            &format!("칸 {in_cell}, 뒤부터"),
+        );
+    }
+}
+
 #[test]
 fn restoring_the_deleted_paragraph_end_restores_its_format() {
     for in_cell in [false, true] {

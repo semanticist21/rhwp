@@ -4,7 +4,7 @@
 
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
-use rhwp::model::style::FillType;
+use rhwp::model::style::{BorderLineType, FillType};
 
 const HTML: &str =
     "<table><tr><td style=\"background-color:#ffcc00;border:1px solid #000\">가</td>\
@@ -57,9 +57,9 @@ fn first_cell_background_does_not_become_the_table_background() {
     }
 }
 
-/// 칠이 없는 3번 BorderFill 은 전처럼 표에 쓴다. HWP 는 "색 없음"도 단색 채우기로 저장한다.
+/// 한컴 2024는 붙인 표에 늘 바탕 없는 검정 0.12mm 실선을 쓴다. 칠이 없는 3번 BorderFill 이 있어도 빌리지 않는다.
 #[test]
-fn transparent_third_border_fill_is_still_used_for_the_table() {
+fn a_transparent_third_border_fill_is_not_borrowed_for_the_table() {
     let mut core =
         DocumentCore::from_bytes(include_bytes!("../../samples/hwp_table_test-m.hwp")).unwrap();
     let third = &core.document().doc_info.border_fills[2].fill;
@@ -76,5 +76,13 @@ fn transparent_third_border_fill_is_still_used_for_the_table() {
             _ => None,
         })
         .expect("pasted table");
-    assert_eq!(pasted.border_fill_id, 3);
+    assert_ne!(pasted.border_fill_id, 3);
+    let own = &core.document().doc_info.border_fills[usize::from(pasted.border_fill_id) - 1];
+    assert_eq!(own.fill.fill_type, FillType::None);
+    for line in &own.borders {
+        assert_eq!(
+            (line.line_type, line.width, line.color),
+            (BorderLineType::Solid, 1, 0)
+        );
+    }
 }

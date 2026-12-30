@@ -114,17 +114,7 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         id: u32,
     ) -> Result<Option<u32>, HwpError> {
-        let attrs = [id, id + 1].map(|id| {
-            tc::change_records(&self.document.doc_info)
-                .nth(id as usize - 1)
-                .and_then(|r| tc::change_attrs_from_record(&r.data))
-        });
-        let [Some(deletion), Some(shape)] = attrs else {
-            return Ok(None);
-        };
-        if shape.kind != "ParaShape"
-            || (shape.author_id, &shape.date) != (deletion.author_id, &deletion.date)
-        {
+        if !self.made_by_join(id + 1) {
             return Ok(None);
         }
         let p = self.code_paragraph_mut(section, parent, path)?;
@@ -182,13 +172,30 @@ impl DocumentCore {
             return Err(unsupported());
         }
         // 이은 문단은 살아남은 마지막 문단 끝의 모양으로 보인다. 앞 문단의 모양을 지키려고 한컴처럼 마지막 문단을 앞
-        // 문단의 모양에 맞추고 문단 모양 변경으로 남긴다. 거절하면 그 문단의 제 모양이 돌아온다.
-        next.set_visible_shape(front_shape);
+        // 문단의 모양에 맞추고 문단 모양 변경으로 남긴다. 거절하면 그 문단의 제 모양이 돌아온다. 사람이 바꾼 문단 모양이
+        // 이미 기록된 문단은 그대로 둔다. 기록은 바꾸기 전 모양만 지니므로 맞추면 바꾼 모양을 되찾을 수 없다.
+        let shape = match next.visible_shape_change() {
+            Some(change) if !self.made_by_join(change) => next.para_shape_id,
+            _ => front_shape,
+        };
+        next.set_visible_shape(shape);
         let mut meta = next.capture_meta();
         // 뒤 문단도 숨은 경계로 이은 문단이면 이 경계가 여는 것은 그 첫 저장 문단이다.
         (meta.para_shape_id, meta.style_id) = next.stored_format(None);
         self.record_paragraph_boundary(section, parent, path, offset, Some(meta), author, date)?;
-        self.show_shape(section, next_parent, &next_path, front_shape, author, date)
+        self.show_shape(section, next_parent, &next_path, shape, author, date)
+    }
+
+    /// 문단 모양 변경 `shape`가 문단 끝을 지우며 함께 남긴 것인지. 같은 사람이 같은 때 삭제 바로 뒤에 남긴다.
+    fn made_by_join(&self, shape: u32) -> bool {
+        let attrs = |id: u32| {
+            tc::change_records(&self.document.doc_info)
+                .nth(id.checked_sub(1)? as usize)
+                .and_then(|r| tc::change_attrs_from_record(&r.data))
+        };
+        let deletion = shape.checked_sub(1).and_then(attrs);
+        matches!((deletion, attrs(shape)), (Some(d), Some(s))
+            if d.kind == "Delete" && s.kind == "ParaShape" && (d.author_id, &d.date) == (s.author_id, &s.date))
     }
 
     /// 문단을 `shape` 모양으로 보이고 문단 모양 변경으로 남긴다. 이미 그 모양이면 아무것도 하지 않는다.
