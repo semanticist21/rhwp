@@ -6869,7 +6869,9 @@ let body_height=match nested_body_heights
             && common_h > 0.0
             && raw_table_height > common_h + shrink_threshold
             && raw_table_height - reflowed_row_growth > common_h + shrink_threshold
-            && raw_table_height <= common_h * TAC_SHRINK_MAX_OVERFLOW_RATIO
+            // 간격은 넘치지 않으므로 행끼리 견준다. 간격까지 넣으면 크게 넘친 행도 눌러 글이 잘린다.
+            && raw_table_height - row_gaps
+                <= (common_h - row_gaps) * TAC_SHRINK_MAX_OVERFLOW_RATIO
         {
             // [#5748] 비례 축소가 '내용이 딱 맞는 행'까지 누르면 그 행의 글자가
             // 칸 클립에 잘린다(156682735 제목 셋째 줄 8.3px 잘림). 한글은 저장

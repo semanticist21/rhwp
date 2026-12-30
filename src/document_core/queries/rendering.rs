@@ -6481,7 +6481,12 @@ impl DocumentCore {
         force_breaks: &[std::collections::HashSet<usize>],
         storage: &S,
     ) -> Result<(), S::Error> {
-        while self.paginate_viewport_pass_with_storage(force_breaks, None, 0, storage)? {}
+        // ponytail: 줄이 자리를 잡지 못하는 문서에서 멎지 않게 64번에서 멈춘다. 남은 줄은 다음 편집이 맞춘다.
+        for _ in 0..64 {
+            if !self.paginate_viewport_pass_with_storage(force_breaks, None, 0, storage)? {
+                break;
+            }
+        }
         Ok(())
     }
 

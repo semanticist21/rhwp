@@ -3133,7 +3133,7 @@ impl LayoutEngine {
         let height: i64 = row_heights.into_iter().flatten().sum();
         table.common.height > 0
             && height + i64::from(table.cell_spacing) * i64::from(table.row_count.saturating_sub(1))
-                > i64::from(table.common.height)
+                > table.rows_frame_height_hu()
     }
 
     /// 저장 표 개체 높이가 앞 `k`개 행 상자의 합과 같으면 그 `k`를 반환한다.
@@ -3162,7 +3162,7 @@ impl LayoutEngine {
                 }
             }
         }
-        let declared = i64::from(table.common.height);
+        let declared = table.rows_frame_height_hu();
         let spacing = i64::from(table.cell_spacing);
         let mut prefix = 0i64;
         for (index, row_height) in row_heights.iter().enumerate().take(rows - 1) {
@@ -6182,7 +6182,7 @@ impl LayoutEngine {
             + i64::from(previous.line_height)
             + i64::from(padding.top)
             + i64::from(padding.bottom);
-        let declared_frame = i64::from(table.common.height);
+        let declared_frame = table.rows_frame_height_hu();
         if (frame_end - declared_frame).abs() <= 2 {
             return true;
         }
@@ -23352,7 +23352,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             if !previous_unit.empty_spacer
                 || !next_unit.empty_spacer
                 || table.common.height == 0
-                || (i64::from(table.common.height) - frame_end).abs() > 2
+                || (table.rows_frame_height_hu() - frame_end).abs() > 2
             {
                 return None;
             }
@@ -23401,7 +23401,9 @@ content_cell_y + pad_top + match cell.vertical_align {
                 .map(|row| self.row_cut_content_height(table, row, &[], &[], styles))
                 .sum::<f64>()
                 + hwpunit_to_px(table.cell_spacing as i32, self.dpi) * f64::from(cell.row);
-            if (before + prefix - hwpunit_to_px(table.common.height as i32, self.dpi)).abs() > 0.5
+            if (before + prefix - hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi))
+                .abs()
+                > 0.5
                 || table
                     .cells
                     .iter()
@@ -24528,7 +24530,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     + i64::from(padding.bottom);
                                 if table.common.height == 0
                                     || cell.row == 0
-                                    || visible_end > i64::from(table.common.height)
+                                    || visible_end > table.rows_frame_height_hu()
                                 {
                                     return 0.0;
                                 }
@@ -24907,7 +24909,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             return trim;
         }
 
-        let declared_box = hwpunit_to_px(signed_hwpunit(table.common.height), self.dpi);
+        let declared_box = hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi);
         if declared_box <= 0.0 {
             return 0.0;
         }
@@ -25973,7 +25975,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                         || para.line_segs.iter().any(|line| line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0))
                     || units.iter().any(|unit| unit.page_frame_reset_before)
                     || before + units.iter().map(|unit| unit.height).sum::<f64>() + top + bottom
-                        > hwpunit_to_px(table.common.height as i32, self.dpi)
+                        > hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi)
             }))
             || table.cells.iter().any(|cell| cell.dirty_flag || cell.paragraphs.iter().any(|p|
                 p.stored_text_partition_is_dirty() || p.cell_format_vpos_dirty))
@@ -26023,7 +26025,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             .map(|height| i64::from(*height))
             .sum::<i64>()
             + spacing * row as i64;
-        let declared = i64::from(table.common.height);
+        let declared = table.rows_frame_height_hu();
         let total: i64 = rows.iter().map(|height| i64::from(*height)).sum::<i64>()
             + spacing * rows.len().saturating_sub(1) as i64;
         if declared >= total || declared <= before || declared >= before + i64::from(rows[row]) {
@@ -27710,7 +27712,7 @@ content_cell_y + pad_top + match cell.vertical_align {
         );
         let spacing = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
         let first = rows[..cut.end_row].iter().sum::<f64>() + spacing * (cut.end_row - 1) as f64;
-        let minimum = hwpunit_to_px(table.common.height as i32, self.dpi);
+        let minimum = hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi);
         let total = rows.iter().sum::<f64>() + spacing * rows.len().saturating_sub(1) as f64;
         if minimum <= first || minimum >= total {
             return None;

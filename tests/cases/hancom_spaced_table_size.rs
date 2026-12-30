@@ -339,3 +339,71 @@ fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
         );
     }
 }
+
+/// 여러 쪽에 걸친 간격 있는 표에 글자를 하나씩 친다. 첫 쪽에 놓이는 줄이 칠 때마다 오가지 않고, 저장해 다시 연
+/// 문서와 같으며, 친 글자를 지우면 처음 높이로 돌아온다.
+#[test]
+fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
+    const KEYS: usize = 6;
+    let state = |core: &DocumentCore, para: usize, control: usize| {
+        (size(core).1, drawn_pieces(core, para, control))
+    };
+    for (rows, chars, gap) in [
+        (2, 420, 75),
+        (2, 640, 850),
+        (3, 330, 75),
+        (3, 330, 850),
+        (5, 240, 283),
+        (5, 510, 150),
+        (8, 240, 850),
+    ] {
+        let mut made = DocumentCore::new_empty();
+        made.create_blank_document_native().unwrap();
+        made.create_table_ex_native(0, 0, 0, rows, 2, false, None, None)
+            .unwrap();
+        let (para, control, _) = table(&made);
+        let text: String = "가나다라마바사 ".chars().cycle().take(chars).collect();
+        for cell in 0..usize::from(rows) * 2 {
+            made.insert_text_in_cell_native(0, para, control, cell, 0, 0, &text)
+                .unwrap();
+        }
+        made.set_table_properties_native(
+            0,
+            para,
+            control,
+            &format!(r#"{{"cellSpacing":{gap},"pageBreak":2}}"#),
+        )
+        .unwrap();
+        let opened = made.export_hwpx_native().unwrap();
+        for deferred in [false, true] {
+            let name = format!("{rows}x2 {chars}자 간격 {gap} 미룸 {deferred}");
+            let mut core = DocumentCore::from_bytes(&opened).unwrap();
+            let mut states = vec![state(&core, para, control)];
+            assert!(states[0].1.len() > 1, "{name}");
+            for key in 0..KEYS {
+                if deferred {
+                    core.insert_text_in_cell_native_deferred_pagination(
+                        0, para, control, 1, 0, key, "가",
+                    )
+                    .unwrap();
+                    core.flush_deferred_pagination();
+                } else {
+                    core.insert_text_in_cell_native(0, para, control, 1, 0, key, "가")
+                        .unwrap();
+                }
+                states.push(state(&core, para, control));
+            }
+            for turn in states.windows(3) {
+                assert!(turn[0] != turn[2] || turn[0] == turn[1], "{name}: {turn:?}");
+            }
+            for reopened in saved(&core) {
+                assert_eq!(&state(&reopened, para, control), &states[KEYS], "{name}");
+            }
+            for key in (0..KEYS).rev() {
+                core.delete_text_in_cell_native(0, para, control, 1, 0, key, 1)
+                    .unwrap();
+            }
+            assert_eq!(state(&core, para, control), states[0], "{name}");
+        }
+    }
+}

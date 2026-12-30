@@ -254,11 +254,12 @@ impl DocumentCore {
     /// 적는 값이고, 전체 높이로 두면 나뉜 줄을 칸 높이보다 낮게 그려 다시 연 문서와 달라진다. 쪽을 나눈 뒤에 부른다.
     pub(crate) fn settle_first_page_heights(&mut self) {
         let hosts = std::mem::take(&mut self.resized_spaced_tables);
-        // 높이를 고쳐 다시 나누면 첫 쪽에 놓이는 줄이 한 번 더 달라질 수 있다.
-        for _ in 0..3 {
+        // 높이를 고쳐 다시 나누면 첫 쪽에 놓이는 줄이 한 번 더 달라질 수 있다. 두 높이가 서로를 부르는 표도 있으므로
+        // 두 번째부터는 줄이기만 한다. 어느 높이에서 시작하든 작은 쪽에서 멈춰 글자를 칠 때마다 줄이 오가지 않는다.
+        for round in 0..4 {
             let mut changed = false;
             for &host in &hosts {
-                changed |= self.settle_first_page_height(host);
+                changed |= self.settle_first_page_height(host, round > 0);
             }
             if !changed {
                 return;
@@ -268,7 +269,7 @@ impl DocumentCore {
     }
 
     /// 표 높이를 고쳤으면 true다.
-    fn settle_first_page_height(&mut self, host: (usize, usize, usize)) -> bool {
+    fn settle_first_page_height(&mut self, host: (usize, usize, usize), only_lower: bool) -> bool {
         let (section_idx, para_idx, control_idx) = host;
         let control = (self.document.sections.get(section_idx))
             .and_then(|section| section.paragraphs.get(para_idx))
@@ -287,7 +288,10 @@ impl DocumentCore {
         }
         let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
         match paragraph.controls.get_mut(control_idx) {
-            Some(Control::Table(table)) if table.common.height != first_page => {
+            Some(Control::Table(table))
+                if first_page < table.common.height
+                    || (!only_lower && first_page > table.common.height) =>
+            {
                 table.sync_ctrl_height(first_page);
             }
             _ => return false,
