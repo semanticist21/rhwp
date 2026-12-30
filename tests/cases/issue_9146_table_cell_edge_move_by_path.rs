@@ -247,24 +247,16 @@ fn grids(doc: &DocumentCore) -> Vec<Grid> {
     out
 }
 
-/// 여러 쪽에 걸친 70행 표는 표 높이(sz)를 빼고 대조한다. 한/글은 62818HU 를 그대로 두지만,
-/// rhwp 는 칸 글을 다시 배치한 표를 저장할 때 표 높이를 잰 행 높이 합(70 × 1282HU)으로 적는다
-/// (`grown_table_heights`, 이 명령 밖의 기존 저장 규칙 — `resizeTableCells` 로 같은 칸 너비를
-/// 바꿔도 같다). 칸 격자·크기는 모두 대조한다.
-fn comparable(c: &Case, mut grids: Vec<Grid>) -> Vec<Grid> {
-    if c.sample == "long" {
-        for g in &mut grids {
-            g.3 = 0;
-        }
-    }
-    grids
-}
-
+/// 합친 칸 표의 높이는 한/글 2022 값에서 100을 뺀다. 한/글 2022까지는 합친 칸만 걸쳐 높이가 남지 않는 행에도 100을 주지만
+/// 한/글 2024는 0으로 둔다(2020이 20 크게 적은 표를 2024에서 고치면 80짜리 행이 그대로 남아 행의 합과 같다).
 fn assert_matches_hancom(doc: &DocumentCore, c: &Case, why: &str) {
-    let expected = hancom(c.sample, c.start, c.op);
+    let mut expected = grids(&hancom(c.sample, c.start, c.op));
+    if c.sample == "merged" {
+        expected[0].3 -= 100;
+    }
     assert_eq!(
-        comparable(c, grids(doc)),
-        comparable(c, grids(&expected)),
+        grids(doc),
+        expected,
         "{why}: {} {} {}",
         c.sample,
         c.start,

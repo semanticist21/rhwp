@@ -304,13 +304,15 @@ fn the_body_below_a_table_without_stored_lines_moves_with_its_picture() {
 }
 
 #[test]
-fn a_picture_in_a_row_kept_at_its_loaded_height_settles_the_table_height() {
-    // 불러온 행이 내용보다 높다. 표 높이를 내용과 행에 번갈아 맞추면 쪽 나누기가 끝나지 않는다.
+fn a_picture_in_a_table_stored_taller_than_its_row_fits_the_row_to_its_content() {
+    // 표 높이(10386)가 행보다 크게 적힌 표다. 한컴 2024는 이런 표를 열 때부터 행 높이로 그린다(12000으로 적은 8000짜리
+    // 표가 8000). 표 높이를 내용과 행에 번갈아 맞추면 쪽 나누기가 끝나지 않는다.
     const TALL: &str = "tests/fixtures/group_textbox_cell/cell-group-textbox.hwp";
     let mut doc = DocumentCore::from_bytes(&std::fs::read(TALL).expect("견본")).expect("열기");
-    let before = first_cell(&doc, 1).1;
     insert_picture(&mut doc, 1);
-    assert!(first_cell(&doc, 1).1 >= before - 0.5);
+    let row = first_cell(&doc, 1).1;
+    let height = f64::from(declared(&doc).2) * 96.0 / 7200.0;
+    assert!((row - height).abs() <= 1.0, "행 {row:.1}, 표 {height:.1}");
 }
 
 #[test]
@@ -493,14 +495,13 @@ fn a_table_made_with_row_heights_keeps_the_height_it_draws() {
 }
 
 #[test]
-fn a_row_stretched_by_the_table_size_survives_saving_after_a_cell_picture() {
-    // 칸 높이(282)보다 표 높이(10386)가 커서 불러온 행이 표 크기로 늘어나 있다. 그림 둘레로 다시 짠
-    // 칸 줄이 합성 줄로 남으면 저장 파일에 줄이 빠지고, 다시 연 표는 그 행을 늘리지 않았다.
+fn a_row_of_a_table_stored_taller_than_it_reopens_as_edited_after_a_cell_picture() {
+    // 표 높이(10386)가 칸 높이(282)보다 크게 적힌 표다. 고치면 행이 내용 높이가 된다. 그림 둘레로 다시 짠 칸 줄이
+    // 합성 줄로 남으면 저장 파일에 줄이 빠져 다시 연 행의 높이가 달라진다.
     const TALL: &str = "tests/fixtures/group_textbox_cell/cell-group-textbox.hwp";
     let path = "[{\"controlIndex\":0,\"cellIndex\":0,\"cellParaIndex\":0}]";
     for inline in [false, true] {
         let mut doc = DocumentCore::from_bytes(&std::fs::read(TALL).expect("견본")).expect("열기");
-        let loaded = first_cell(&doc, 1).1;
         let inserted: serde_json::Value = serde_json::from_str(
             &doc.insert_picture_in_cell_native(
                 0,
@@ -531,23 +532,32 @@ fn a_row_stretched_by_the_table_size_survives_saving_after_a_cell_picture() {
             )
             .expect("글자처럼");
         }
+        let picture_row = first_cell(&doc, 1).1;
         let with_picture = [
             ("HWP", doc.export_hwp_native().expect("HWP 저장")),
             ("HWPX", doc.export_hwpx_native().expect("HWPX 저장")),
         ];
         doc.delete_cell_picture_control_by_path_native(0, 1, path, picture)
             .expect("그림 지우기");
+        let deleted_row = first_cell(&doc, 1).1;
+        assert!(
+            (deleted_row - 1282.0 * 96.0 / 7200.0).abs() <= 0.5,
+            "{deleted_row:.1}"
+        );
         let deleted = [
             ("HWP", doc.export_hwp_native().expect("HWP 저장")),
             ("HWPX", doc.export_hwpx_native().expect("HWPX 저장")),
         ];
-        for (step, saves) in [("그림", with_picture), ("지운 뒤", deleted)] {
+        for (step, edited, saves) in [
+            ("그림", picture_row, with_picture),
+            ("지운 뒤", deleted_row, deleted),
+        ] {
             for (format, bytes) in saves {
                 let reopened = DocumentCore::from_bytes(&bytes).expect("다시 열기");
                 let row = first_cell(&reopened, 1).1;
                 assert!(
-                    (row - loaded).abs() <= 0.5,
-                    "글자처럼 {inline} {step} {format}: 다시 연 행 {row:.1}, 처음 {loaded:.1}"
+                    (row - edited).abs() <= 0.5,
+                    "글자처럼 {inline} {step} {format}: 다시 연 행 {row:.1}, 편집한 행 {edited:.1}"
                 );
             }
         }
@@ -705,9 +715,9 @@ fn a_take_place_picture_moves_the_line_holding_an_inline_table_after_text() {
 }
 
 #[test]
-fn resizing_a_row_of_a_table_stretched_by_its_size_adds_the_dragged_amount() {
-    // 표 높이(20000)가 행 높이 합보다 큰 표(한/글에서 표 크기를 키운 표)는 행을 표 높이까지 늘려 그린다.
-    // 경계선 끌기는 그린 표에 끈 만큼만 더한다. 늘어난 몫이 여유분에서 빠지면 표가 행 내용 높이 합(3846)으로 줄었다.
+fn resizing_a_row_of_a_table_stored_taller_than_its_rows_sets_that_row() {
+    // 표 높이(20000)가 행 높이 합보다 크게 적힌 표다. 고친 표는 한컴 2024처럼 행 높이의 합이다(12000으로 적은
+    // 8000짜리 표가 8000). 끈 행은 정한 높이가 되고 나머지 행은 내용 높이다.
     let mut doc = DocumentCore::new_empty();
     doc.create_blank_document_native().expect("빈 문서");
     doc.create_table_ex_native(0, 0, 0, 3, 2, false, None, None)
@@ -742,38 +752,37 @@ fn resizing_a_row_of_a_table_stretched_by_its_size_adds_the_dragged_amount() {
         0,
         para,
         &[(control, 0, 0)],
-        "[{\"cellIdx\":0,\"heightDelta\":100},{\"cellIdx\":1,\"heightDelta\":100}]",
+        "[{\"cellIdx\":0,\"height\":6766},{\"cellIdx\":1,\"height\":6766}]",
     )
     .expect("첫 행 키우기");
-    assert_eq!(declared(&doc).2, 20100, "행 크기 조절");
+    assert_eq!(declared(&doc).2, 6766 + 2 * 1282, "행 크기 조절");
     assert!(
-        (drawn_height(&doc) - px(20100)).abs() <= 1.0,
+        (drawn_height(&doc) - px(6766 + 2 * 1282)).abs() <= 1.0,
         "그린 표 {:.1}",
         drawn_height(&doc)
     );
 }
 
 #[test]
-fn resizing_the_row_of_a_one_row_table_stretched_by_its_size_keeps_the_stretch() {
-    // 한 행 표도 표 높이(10386)가 칸 높이(282)보다 커서 행을 표 높이로 늘려 그린다. 한 행 표의 여유분을
-    // 세지 않으면 행을 100 키울 때 표 높이가 칸 높이(382)로 무너졌다.
+fn resizing_the_row_of_a_one_row_table_stored_taller_than_it_sets_the_table_height() {
+    // 표 높이(10386)가 칸 높이(282)보다 크게 적힌 한 행 표도 정한 행 높이가 표 높이다.
     const TALL: &str = "tests/fixtures/group_textbox_cell/cell-group-textbox.hwp";
     let mut doc = DocumentCore::from_bytes(&std::fs::read(TALL).expect("견본")).expect("열기");
-    let (para, control, height, _) = declared(&doc);
+    let (para, control, ..) = declared(&doc);
     doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가")
         .expect("칸 글");
     doc.resize_table_cells_by_cell_path_native(
         0,
         para,
         &[(control, 0, 0)],
-        "[{\"cellIdx\":0,\"heightDelta\":100}]",
+        "[{\"cellIdx\":0,\"height\":10486}]",
     )
     .expect("행 키우기");
     let resized = declared(&doc).2;
     let row = first_cell(&doc, para).1;
     assert!(
-        resized >= height && (row - f64::from(resized) * 96.0 / 7200.0).abs() <= 1.0,
-        "표 높이 {height} → {resized}, 그린 행 {row:.1}"
+        resized == 10486 && (row - f64::from(resized) * 96.0 / 7200.0).abs() <= 1.0,
+        "표 높이 {resized}, 그린 행 {row:.1}"
     );
 }
 

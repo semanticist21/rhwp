@@ -269,6 +269,28 @@ fn a_page_high_cell_with_a_picture_is_still_cut_at_the_page_bottom() {
         0,
     );
     let before = body_tables(&doc);
+    // lr-진단
+    for (i, p) in doc.document().sections[0].paragraphs.iter().enumerate() {
+        println!(
+            "문단 {i} {:?}",
+            p.line_segs
+                .iter()
+                .map(|l| (l.vertical_pos, l.line_height, l.tag))
+                .collect::<Vec<_>>()
+        );
+        for c in &p.controls {
+            if let Control::Table(t) = c {
+                println!(
+                    "표 {} 칸 {} v {} {:?}",
+                    t.common.height,
+                    t.cells[0].height,
+                    t.common.vertical_offset as i32,
+                    t.common.text_wrap
+                );
+            }
+        }
+    }
+    println!("{before:?} 쪽 {}", doc.page_count());
     assert!(before[&(1, 1)].0 > before[&(1, 0)].0);
     for after in insert_picture(&mut doc, 1, 0) {
         assert!(

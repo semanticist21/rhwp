@@ -12,7 +12,7 @@ use super::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{
-    Caption, CaptionDirection, CommonObjAttr, ShapeObject, TextWrap, VertAlign, VertRelTo,
+    Caption, CaptionDirection, CommonObjAttr, ShapeObject, VertAlign, VertRelTo,
 };
 use crate::model::table::{Cell, Table};
 use crate::renderer::composer::{caption_height_px_in_context, inline_control_occupied_size_hwp};
@@ -65,39 +65,54 @@ fn cell_height(table: &Table, cell: &Cell) -> i64 {
     } else {
         &table.padding
     };
-    let content = cell.paragraphs.iter().map(content_bottom).max();
-    let need = content.unwrap_or(0) + i64::from(padding.top) + i64::from(padding.bottom);
+    let need =
+        content_bottom(&cell.paragraphs) + i64::from(padding.top) + i64::from(padding.bottom);
     declared.max(need)
 }
 
-/// 칸 위에서 잰 문단 내용의 아래 끝. 자리를 차지하는 뜬 개체가 글줄보다 아래로 내려가면 그 끝이다.
-fn content_bottom(para: &Paragraph) -> i64 {
-    let Some(first) = para.line_segs.first() else {
-        return 0;
+/// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자(바깥 여백 포함)의 끝 가운데 가장
+/// 아래다. 글 앞·뒤로 놓은 개체도 센다. `쪽 영역 안으로 제한`을 끈 개체와 쪽·종이에 붙은 개체는 칸을 벗어나므로 세지
+/// 않는다.
+fn content_bottom(paragraphs: &[Paragraph]) -> i64 {
+    let (mut bottom, mut above) = (0, 0);
+    for para in paragraphs {
+        // 개체는 문단 위 끝에서 잰다. 첫 줄은 문단 위 간격이나 자리를 차지한 개체만큼 그보다 아래에 있을 수 있고, 다음
+        // 쪽에 놓인 문단은 첫 줄이 앞 문단의 끝보다 위에 있다.
+        let mut top = above;
+        if let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) {
+            top = above.min(i64::from(first.vertical_pos));
+            above = i64::from(last.vertical_pos)
+                + i64::from(last.line_height)
+                + i64::from(last.line_spacing);
+        }
+        let lines = (para.line_segs.iter())
+            .map(|line| i64::from(line.vertical_pos) + i64::from(line.line_height));
+        let objects = (para.controls.iter())
+            .filter_map(|control| Some((common(control)?, outer_margins(control)?)))
+            .filter(|(common, _)| {
+                !common.treat_as_char
+                    && common.flow_with_text
+                    && common.vert_rel_to == VertRelTo::Para
+            })
+            .map(|(common, margins)| {
+                let offset = match common.vert_align {
+                    VertAlign::Top => i64::from(common.vertical_offset as i32),
+                    _ => 0,
+                };
+                (top + offset).max(0) + i64::from(common.height) + margins
+            });
+        bottom = lines.chain(objects).fold(bottom, i64::max);
+    }
+    bottom
+}
+
+/// 개체의 위아래 바깥 여백을 더한 값. 표는 제 자리에 적는다.
+fn outer_margins(control: &Control) -> Option<i64> {
+    let (top, bottom) = match control {
+        Control::Table(table) => (table.outer_margin_top, table.outer_margin_bottom),
+        _ => common(control).map(|common| (common.margin.top, common.margin.bottom))?,
     };
-    let lines = (para.line_segs.iter())
-        .map(|line| i64::from(line.vertical_pos) + i64::from(line.line_height));
-    let floats = (para.controls.iter())
-        .filter_map(common)
-        .filter(|common| {
-            !common.treat_as_char
-                && !matches!(
-                    common.text_wrap,
-                    TextWrap::BehindText | TextWrap::InFrontOfText
-                )
-        })
-        .map(|common| {
-            let base = match common.vert_rel_to {
-                VertRelTo::Para => i64::from(first.vertical_pos),
-                _ => 0,
-            };
-            let offset = match common.vert_align {
-                VertAlign::Top => i64::from(common.vertical_offset as i32),
-                _ => 0,
-            };
-            base + offset + i64::from(common.height) + i64::from(common.margin.bottom)
-        });
-    lines.chain(floats).max().unwrap_or(0).max(0)
+    Some(i64::from(top) + i64::from(bottom))
 }
 
 fn common(control: &Control) -> Option<&CommonObjAttr> {
