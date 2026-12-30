@@ -349,39 +349,19 @@ impl Paragraph {
         self.set_stored_format(self.format_owner(), (shape, self.style_id));
     }
 
-    /// 보이는 모양의 주인인 저장 문단이 `tracking` 항목에서 차지하는 자리.
-    fn format_owner_items(&self) -> std::ops::Range<usize> {
-        let items = self.tracking.as_ref().map_or(&[][..], |t| &t.items);
-        let first = self.format_owner().map_or(0, |at| at + 1);
-        let len = (items[first..].iter()).position(|t| matches!(t.item, TrackedItem::Break(_)));
-        first..len.map_or(items.len(), |len| first + len)
-    }
-
-    /// 보이는 모양의 주인인 저장 문단에 이미 남은 문단 모양 변경의 번호.
-    pub(crate) fn visible_shape_change(&self) -> Option<u32> {
-        let items = &self.tracking.as_ref()?.items[self.format_owner_items()];
-        items.iter().find_map(|t| match t.item {
-            TrackedItem::Begin {
-                kind: PARA_SHAPE,
-                change,
-                ..
-            } => Some(change),
-            _ => None,
-        })
-    }
-
     /// 보이는 모양의 주인인 저장 문단에 문단 모양 변경을 남긴다. 이미 기록이 있으면 처음 모양을 지키려고 그대로 둔다.
     pub(crate) fn record_visible_shape(&mut self, change: impl FnOnce() -> u32) {
-        if self.visible_shape_change().is_some() {
-            return;
-        }
         let owner = self.format_owner();
         let end = self.stream_len();
-        let std::ops::Range {
-            start: first,
-            end: last,
-        } = self.format_owner_items();
         let items = &mut self.tracking.get_or_insert_with(Default::default).items;
+        let is_break = |t: &TrackedAt| matches!(t.item, TrackedItem::Break(_));
+        let first = owner.map_or(0, |at| at + 1);
+        let last = (items[first..].iter().position(is_break)).map_or(items.len(), |at| first + at);
+        let recorded = (items[first..last].iter())
+            .any(|t| matches!(t.item, TrackedItem::Begin { kind, .. } if kind == PARA_SHAPE));
+        if recorded {
+            return;
+        }
         let from = owner.map_or(0, |at| items[at].pos);
         let to = items.get(last).map_or(end, |t| t.pos);
         let change = change();

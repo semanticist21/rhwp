@@ -302,3 +302,88 @@ fn removing_an_inserted_end_before_a_joined_paragraph_keeps_the_front_format() {
     );
     check_rejected(&core, &place, &["Right", "Center", "Right"], "넣은 끝");
 }
+
+/// 한컴 2024에서 잰 결과. 뒤 문단은 이을 때 앞 문단의 모양을 받는다. 그 문단의 문단 모양을 기록하며 바꾼 적이 있으면 그
+/// 기록만 남아 맨 처음 모양을 가리키고, 없으면 이을 때의 모양을 지닌 기록이 새로 생긴다.
+#[test]
+fn deciding_a_join_and_a_format_change_apart_follows_hancom() {
+    for in_cell in [false, true] {
+        for recorded in [false, true] {
+            let (mut core, place) = document(in_cell);
+            let (para, path) = place.at(1);
+            let shape = |core: &DocumentCore| place.lines(core)[1].para_shape_id;
+            let before = shape(&core);
+            let props = r#"{"alignment":"right"}"#;
+            match place.cell {
+                Some(control) => {
+                    core.apply_para_format_in_cell_native(0, para, control, 0, 1, props)
+                }
+                None => core.apply_para_format_native(0, para, props),
+            }
+            .unwrap();
+            if recorded {
+                let mut row = serde_json::json!({"kind": "ParaShape", "sectionIndex": 0,
+                    "paragraphIndex": para, "charOffset": 0, "endCharOffset": 0,
+                    "previousShapeId": before, "currentShapeId": shape(&core)});
+                if let Some(control) = place.cell {
+                    row["cellPath"] = serde_json::json!([
+                        {"controlIndex": control, "cellIndex": 0, "cellParaIndex": 1}
+                    ]);
+                    assert_eq!(path.len(), 1);
+                }
+                core.record_format_changes_json(&format!("[{row}]"), AUTHOR, DATE)
+                    .unwrap();
+            }
+            delete_across(&mut core, &place, 0, 6, 0);
+            let own = if recorded { "Center" } else { "Right" };
+            // 기록 번호: 기록하며 바꾼 문단은 서식이 먼저, 아니면 삭제가 먼저다.
+            let (join, format) = if recorded { (2, 1) } else { (1, 2) };
+            let hwp = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+            let hwpx = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+            for (kind, mut doc) in [("화면", core), ("HWP", hwp), ("HWPX", hwpx)] {
+                let what = format!("칸 {in_cell}, 기록 {recorded}, {kind}");
+                assert_eq!(
+                    place.look(&doc),
+                    look(&[("abcdef둘째 글", "Justify"), ("셋째", "Right")]),
+                    "{what}"
+                );
+                assert_eq!(change_records(&doc.document().doc_info).count(), 2);
+                let mut decide = |steps: &[(u32, bool)]| {
+                    let id = doc.save_snapshot_native();
+                    for &(change, accept) in steps {
+                        doc.decide_text_change(change, accept).unwrap();
+                    }
+                    let left = change_records(&doc.document().doc_info).count();
+                    let seen = (aligns(&doc, &place), left);
+                    doc.restore_snapshot_native(id).unwrap();
+                    seen
+                };
+                let shown = |lines: &[&str]| -> Vec<String> {
+                    lines.iter().map(|line| line.to_string()).collect()
+                };
+                // 합치기만 거절하면 뒤 문단은 앞 문단의 모양이고 서식 기록이 남는다.
+                assert_eq!(
+                    decide(&[(join, false)]),
+                    (shown(&["Justify", "Justify", "Right"]), 1),
+                    "{what}: 합치기만 거절"
+                );
+                assert_eq!(
+                    decide(&[(2, false), (1, false)]),
+                    (shown(&["Justify", own, "Right"]), 0),
+                    "{what}: 모두 거절"
+                );
+                // 서식만 거절하면 합치기 표시가 남는다. 이은 문단은 뒤 문단의 모양으로 보인다.
+                assert_eq!(
+                    decide(&[(format, false)]),
+                    (shown(&[own, "Right"]), 1),
+                    "{what}: 서식만 거절"
+                );
+                assert_eq!(
+                    decide(&[(1, true), (1, true)]),
+                    (shown(&["Justify", "Right"]), 0),
+                    "{what}: 모두 수락"
+                );
+            }
+        }
+    }
+}
