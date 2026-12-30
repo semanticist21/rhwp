@@ -663,10 +663,11 @@ fn typing_at_a_block_bookmark_edge_preserves_the_equation_slot() {
                     .unwrap();
                 assert_eq!(p.control_text_positions()[ci], at);
                 if multiple {
+                    let next = p.char_offsets.get(at).copied();
                     assert_eq!(
-                        p.orphan_field_ends[0].pos,
-                        p.control_utf16_positions()[ci] + 8,
-                        "책갈피 끝은 수식 바로 뒤다"
+                        p.orphan_field_ends[0].pos + 8,
+                        next.unwrap_or(p.char_count - 1),
+                        "책갈피 끝은 수식 뒤다"
                     );
                     assert_eq!(p.orphan_field_ends[0].char_idx, at);
                 }
