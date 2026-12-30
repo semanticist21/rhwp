@@ -857,10 +857,13 @@ impl RenderNormalizationOverlay {
         if self.table_text_reflowed(table) || self.nested_table_has_reflowed_host(table) {
             return None;
         }
-        Some(
-            self.cell_hosted_tables_by_pointer
-                .contains(&(table as *const Table as usize)),
-        )
+        Some(self.table_is_in_cell(table))
+    }
+
+    /// 다른 표의 칸 안에 놓인 표인가.
+    pub(crate) fn table_is_in_cell(&self, table: &Table) -> bool {
+        self.cell_hosted_tables_by_pointer
+            .contains(&(table as *const Table as usize))
     }
 }
 
