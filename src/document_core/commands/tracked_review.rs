@@ -225,10 +225,25 @@ fn span_is_reviewable(
 /// 두 문단에 걸칠 수 없는 필드(하이퍼링크·상호 참조 등)의 시작 표지 뒤부터 끝 표지까지 안쪽인가.
 /// 그 안에서 나누면 필드가 앞쪽에서 닫혀, 다시 이어도 되살아나지 않는다.
 fn inside_closed_field(p: &Paragraph, pos: u32) -> bool {
+    inside_field(p, pos, |index| p.spanning_field_id(index).is_none())
+}
+
+/// 저장 축에서 나눈다. [`Paragraph::merge_from`]으로 다시 이으면 나눈 자리에 걸친 필드도 되살아난다. 필드 번호가 없으면
+/// 짝을 찾지 못하므로 거절한다.
+fn split_to_rejoin(p: &mut Paragraph, pos: u32) -> Result<Paragraph, HwpError> {
+    let unnamed = |index: usize| matches!(&p.controls[index], Control::Field(f) if f.field_id == 0);
+    if inside_field(p, pos, unnamed) {
+        return Err(unsupported());
+    }
+    Ok(p.split_to_rejoin(pos))
+}
+
+/// `wanted`인 필드의 시작 표지 뒤부터 끝 표지까지 안쪽인가.
+fn inside_field(p: &Paragraph, pos: u32, wanted: impl Fn(usize) -> bool) -> bool {
     let slots = crate::serializer::body_text::control_stream_slots(p);
     let index = p.char_offsets.partition_point(|&at| at < pos);
     p.field_ranges.iter().any(|range| {
-        if p.spanning_field_id(range.control_idx).is_some() {
+        if !wanted(range.control_idx) {
             return false;
         }
         match slots.get(range.control_idx).copied().flatten() {
@@ -264,13 +279,11 @@ fn cut_span(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError
         || p.range_tags
             .iter()
             .any(|r| (r.start < from && from < r.end) || (r.start < to && to < r.end))
-        || inside_closed_field(p, from)
-        || inside_closed_field(p, to)
     {
         return Err(unsupported());
     }
-    let right = p.split_at_stream(to);
-    let middle = p.split_at_stream(from);
+    let right = split_to_rejoin(p, to)?;
+    let middle = split_to_rejoin(p, from)?;
     p.merge_from(&right);
     if p.stream_len() != total - (to - from)
         || middle.stream_len() != to - from

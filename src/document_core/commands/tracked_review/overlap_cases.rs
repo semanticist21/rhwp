@@ -627,10 +627,13 @@ fn a_change_over_the_whole_text_of_a_field_is_decided() {
     }
     // 삭제가 링크의 끝 표지에 걸쳐 있을 때 링크 글을 넣은 삽입을 거절한다.
     all_right("가<[나다](>라)마", FieldType::Hyperlink, &[&[(0, false)]]);
-    all_right(
-        "가<[나(다]>)라",
-        FieldType::Hyperlink,
-        &[&[(0, false), (1, true)], &[(0, false), (1, false)]],
+    // 넣은 글을 거절하면 링크의 끝 표지만 덮은 삭제가 남는다. 링크의 한쪽 끝에만 걸친 삭제는 아직 숨기지 못하므로 거절을
+    // 받지 않는다.
+    let case = Case::read("가<[나(다]>)라", FieldType::Hyperlink);
+    let found = run(&case, &[(0, false)]);
+    assert!(
+        !found.is_empty() && found.iter().all(|why| why.ends_with("Refused")),
+        "{found:?}"
     );
 }
 
@@ -1025,10 +1028,6 @@ impl SplitText {
                 wrong.push(format!("{name} {why}"));
                 continue;
             }
-            let own = text.letters.iter().any(|c| c.1 == Some(0));
-            if own != number(&text.core.document, 0).is_some() {
-                wrong.push(format!("{name} 남은 기록 {}", text.history()));
-            }
             let steps: &[&[(usize, bool)]] = &[&[(0, true), (2, true)], &[(0, false), (2, false)]];
             text.check(&name, steps, &mut wrong);
             // 표지가 지운 글자 사이에 든 링크는 사라지고, 가장자리에 닿기만 한 링크는 비어도 남는다.
@@ -1039,6 +1038,13 @@ impl SplitText {
                 marks = marks
                     .filter(|&(from, to)| !across(from) && !across(to))
                     .map(|(from, to)| (pull(from), pull(to)));
+            }
+            // 삽입 안에 든 표지가 남으면 글자가 없어도 그 삽입이 남는다(한컴 12.30: 삽입 안의 빈 링크).
+            let own = text.letters.iter().any(|c| c.1 == Some(0))
+                || (marks.is_some()
+                    && ((2..8).contains(&link.start) || (3..=8).contains(&link.end)));
+            if own != number(&text.core.document, 0).is_some() {
+                wrong.push(format!("{name} 남은 기록 {}", text.history()));
             }
             for (form, document) in [("그대로", text.core.document.clone())].into_iter().chain(
                 ["HWP", "HWPX"]

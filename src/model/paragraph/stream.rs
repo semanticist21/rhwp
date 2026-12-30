@@ -310,7 +310,7 @@ impl Paragraph {
     }
 
     /// 스트림 위치를 지닌 표지마다 `f`를 부른다.
-    pub(super) fn each_mark_pos(&mut self, mut f: impl FnMut(&mut u32)) {
+    pub(crate) fn each_mark_pos(&mut self, mut f: impl FnMut(&mut u32)) {
         self.field_ranges.iter_mut().for_each(|r| f(&mut r.end_pos));
         (self.orphan_field_ends.iter_mut()).for_each(|end| f(&mut end.pos));
         self.title_marks.iter_mut().for_each(|m| f(&mut m.pos));
@@ -443,31 +443,60 @@ mod tests {
         }
     }
 
-    /// 글자 사이에 놓인 자리의 순서. 글자는 번호로만 적는다.
+    /// 글자 사이에 놓인 자리의 순서. 글자는 번호로만 적고, 저장할 때 개체로 바뀌는 HWP3 자리표는 세지 않는다. HWP3
+    /// 하이퍼링크는 저장본처럼 시작과 끝 표지로 적는다.
     fn order(p: &Paragraph, faults: &mut Vec<StreamFault>) -> String {
         let mut out = String::new();
+        let field = |c: &Control| matches!(c, Control::Field(_) | Control::Hyperlink(_));
         for entry in p.stream_slots(faults) {
             let slot = match entry.slot {
                 StreamSlot::Control(i) => match &p.controls[i] {
                     Control::SectionDef(_) => "S".into(),
                     Control::ColumnDef(_) => "D".into(),
                     Control::PageNumberPos(_) => "N".into(),
+                    other if field(other) => "F".into(),
                     other => {
                         format!("{:?}", std::mem::discriminant(other)).replace("Discriminant", "C")
                     }
                 },
                 StreamSlot::FieldEnd(i) => {
                     let begin = (p.controls[..p.field_ranges[i].control_idx].iter())
-                        .filter(|c| matches!(c, Control::Field(_)))
+                        .filter(|c| field(c))
                         .count();
                     format!("E{begin}")
                 }
                 StreamSlot::OrphanEnd(_) => "O".into(),
                 StreamSlot::TitleMark(i) => format!("T{}", u8::from(p.title_marks[i].ignore)),
             };
-            out += &format!("{}:{slot} ", entry.char_idx);
+            let before = p.text.chars().take(entry.char_idx);
+            let at = before.filter(|&c| c != '\u{fffc}').count();
+            out += &format!("{at}:{slot} ");
+            if let StreamSlot::Control(i) = entry.slot {
+                if matches!(p.controls[i], Control::Hyperlink(_)) {
+                    let begin = p.controls[..i].iter().filter(|c| field(c)).count();
+                    out += &format!("{at}:E{begin} ");
+                }
+            }
         }
         out
+    }
+
+    /// 두 저장기가 한컴에 맞춰 구역 정의 바로 뒤로 옮기는 단 정의(`with_adjoined_column_def`)를 원본에서도 옮긴다.
+    fn adjoin(line: &mut String) {
+        let mut slots: Vec<&str> = line.split_whitespace().collect();
+        let find = |from: usize, kind: &str| {
+            let at = slots[from..].iter().position(|slot| slot.ends_with(kind));
+            at.map(|at| from + at)
+        };
+        let Some(section) = find(0, ":S") else { return };
+        let Some(column) = find(section, ":D").filter(|&at| slots[at] == "0:D") else {
+            return;
+        };
+        let between = &mut slots[section + 1..=column];
+        if !between.iter().any(|slot| slot.contains(":F")) {
+            between.rotate_right(1);
+            *line = slots.join(" ") + " ";
+        }
     }
 
     fn orders(doc: &Document, faults: &mut Vec<(usize, StreamFault)>) -> Vec<String> {
@@ -485,7 +514,9 @@ mod tests {
         }
         let mut out = Vec::new();
         for section in &doc.sections {
+            let first = out.len();
             add(&section.paragraphs, &mut out, faults);
+            out.get_mut(first).map(adjoin);
         }
         out
     }
@@ -523,8 +554,14 @@ mod tests {
                 let shown = &faults[..faults.len().min(4)];
                 out.push(format!("SOURCE {name}: {} {shown:?}", faults.len()));
             }
+            // 원본 스트림을 그대로 내보내지 않고 저장기가 다시 쓰게 한다.
+            let mut rebuilt = doc.clone();
+            rebuilt.doc_info.raw_stream_dirty = true;
+            for section in &mut rebuilt.sections {
+                section.raw_stream = None;
+            }
             for (kind, saved) in [
-                ("HWP", crate::serializer::serialize_document(&doc)),
+                ("HWP", crate::serializer::serialize_document(&rebuilt)),
                 ("HWPX", crate::serializer::hwpx::serialize_hwpx(&doc)),
             ] {
                 let again = saved

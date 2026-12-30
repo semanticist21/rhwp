@@ -55,7 +55,6 @@ fn length(p: &Paragraph) -> u32 {
 }
 
 /// 저장 축의 정확한 자리에서 나눈다. 영역 태그나 하이퍼링크를 가르거나 자리가 어긋나면 거절한다.
-/// 책갈피·메모·누름틀 안에서 나눈 두 쪽은 다시 이으면 필드가 되살아난다. 한쪽을 떼어 내는 쪽은 [`cut_span`]이 가린다.
 fn split_exact(p: &mut Paragraph, pos: u32) -> Result<Paragraph, HwpError> {
     let total = length(p);
     if pos > total
@@ -113,7 +112,10 @@ fn unfold(
         });
     }
     if width > 0 {
-        let right = split_exact(p, pos)?;
+        if (p.range_tags.iter()).any(|r| r.start < pos && pos < r.end) {
+            return Err(unsupported());
+        }
+        let right = split_to_rejoin(p, pos)?;
         p.merge_from(&fragment);
         p.merge_from(&right);
         if length(p) != pos + width + length(&right) {
@@ -1556,12 +1558,21 @@ mod tests {
         }
         let mut core = DocumentCore::new_empty();
         core.set_document(source);
-        // 둘째 칸의 링크를 반만 지우는 범위로 바꾼다.
+        // 둘째 칸의 지운 범위에 앞 문단 필드를 닫는 끝 표지를 둔다.
         let p = &mut cells(&mut core.document)[1].paragraphs[1];
         let begin = crate::serializer::body_text::control_stream_slots(p)[0]
             .unwrap()
             .0;
-        p.tracking = history(markers(tc::DELETE, 1, begin - 1, begin + 10).to_vec());
+        p.open_stream(begin, 8);
+        p.char_count += 8;
+        p.orphan_field_ends
+            .push(crate::model::paragraph::OrphanFieldEnd {
+                char_idx: p.char_offsets.partition_point(|&at| at < begin),
+                pos: begin,
+                begin_id_ref: 900,
+                ..Default::default()
+            });
+        p.tracking = history(markers(tc::DELETE, 1, begin - 1, begin + 8).to_vec());
         let before = crate::serializer::serialize_document(&core.document).unwrap();
         assert!(core.decide_text_change(1, true).is_err());
         let after = crate::serializer::serialize_document(&core.document).unwrap();

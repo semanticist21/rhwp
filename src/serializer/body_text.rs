@@ -188,15 +188,9 @@ fn try_serialize_section_inner<S: crate::storage::Storage>(
                         storage,
                     )?;
                 }
-                // 한컴 12.30은 구역 정의 바로 뒤에 단 정의가 없으면 첫 구역의 구역 정의(시작 쪽
-                // 번호·기본 탭 간격 등)를 무시한다. 글 앞에 낀 컨트롤(쪽 번호 위치 등) 뒤의 단 정의를
-                // 구역 정의 바로 뒤로 옮긴다. 글 앞 슬롯끼리라 글자 자리는 그대로다.
-                if let Some((secd, cold)) = misplaced_leading_column_def(&clone) {
-                    clone.align_ctrl_data_records();
-                    clone.controls[secd + 1..=cold].rotate_right(1);
-                    clone.ctrl_data_records[secd + 1..=cold].rotate_right(1);
-                }
-                Ok(Some(clone))
+                Ok(Some(
+                    with_adjoined_column_def(&clone, storage)?.unwrap_or(clone),
+                ))
             }
         })
         .transpose()?
@@ -1036,6 +1030,24 @@ fn push_guide_residue(
     });
 }
 
+/// 구역 첫 문단의 단 정의를 구역 정의 바로 뒤로 옮긴 사본. 이미 붙어 있거나 옮길 수 없으면 `None`이다.
+///
+/// 한컴 12.30은 구역 정의 바로 뒤에 단 정의가 없으면 첫 구역의 구역 정의(시작 쪽 번호·기본 탭 간격 등)를 무시한다.
+/// 글 앞 슬롯끼리 자리를 바꾸므로 글자 자리는 그대로다.
+pub(crate) fn with_adjoined_column_def<S: crate::storage::Storage>(
+    para: &Paragraph,
+    storage: &S,
+) -> Result<Option<Paragraph>, S::Error> {
+    let Some((secd, cold)) = misplaced_leading_column_def(para) else {
+        return Ok(None);
+    };
+    let mut para = storage.clone_paragraph(para)?;
+    para.align_ctrl_data_records();
+    para.controls[secd + 1..=cold].rotate_right(1);
+    para.ctrl_data_records[secd + 1..=cold].rotate_right(1);
+    Ok(Some(para))
+}
+
 /// 구역 정의와 그 뒤 첫 단 정의 사이에 다른 컨트롤이 끼었으면 두 차례를 돌려준다.
 /// 단 정의가 글보다 앞 슬롯에 있고 필드·고정폭 빈칸이 그 사이 차례를 가리키지 않을 때만 옮길 수 있다.
 fn misplaced_leading_column_def(para: &Paragraph) -> Option<(usize, usize)> {
@@ -1096,7 +1108,7 @@ pub(super) fn reset_generated_hyperlink_id(doc: &crate::model::document::Documen
 /// 연 필드에 범위가 없어 하이퍼링크 목록에서 빠진다. 끝 표지가 차지한 8유닛만큼 뒤 글자·서식·
 /// 줄 자리를 함께 민다(`insert_field_in_para`와 같은 규약).
 /// 슬롯이 없는 것은 종전대로 쓰지 않는다 — 없던 8유닛을 만들면 뒤 글자 자리가 밀린다.
-fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
+pub(crate) fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
     if !para
         .controls
         .iter()
@@ -1111,10 +1123,16 @@ fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
         let Control::Hyperlink(link) = ctrl else {
             continue;
         };
-        let Some((slot_pos, _)) = slot else {
+        let Some((slot_pos, char_idx)) = slot else {
             continue;
         };
-        ends.push((slot_pos, control_idx));
+        // 자리표 글자는 1유닛만 쓰기도 한다.
+        let end_pos = if para.char_offsets.get(char_idx) == Some(&slot_pos) {
+            para.gap_start(char_idx + 1)
+        } else {
+            slot_pos + 8
+        };
+        ends.push((end_pos, control_idx));
         let command = if link.url.is_empty() {
             std::mem::take(&mut link.text)
         } else {
@@ -1134,8 +1152,7 @@ fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
         });
     }
     // 뒤 슬롯부터 끝 표지를 넣어 앞 슬롯의 자리가 밀리지 않게 한다.
-    for (slot_pos, control_idx) in ends.into_iter().rev() {
-        let end_pos = slot_pos + 8;
+    for (end_pos, control_idx) in ends.into_iter().rev() {
         out.open_stream(end_pos, 8);
         out.field_ranges.push(crate::model::paragraph::FieldRange {
             control_idx,

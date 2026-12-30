@@ -14,10 +14,7 @@
 
 #![allow(dead_code)]
 
-use super::section::{
-    build_secpr_run_with_storage, render_hp_p_open_with_storage,
-    render_paragraph_parts_with_storage,
-};
+use super::section::{render_hp_p_open_with_storage, render_paragraph_parts_with_storage};
 use super::table::write_caption_with_storage;
 use super::utils::{
     empty_tag_with_storage, end_tag_with_storage, start_tag_attrs_with_storage,

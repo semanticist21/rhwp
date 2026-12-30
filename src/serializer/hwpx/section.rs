@@ -86,6 +86,9 @@ const TEMPLATE_TEXT_RUN: &str = r#"<hp:run charPrIDRef="0"><hp:t/></hp:run>"#;
 // 템플릿 첫 run(secPr/colPr 전용)의 여는 태그 + secPr 시작 — run id 정비용 anchor (#1378).
 const TEMPLATE_SECPR_RUN_OPEN: &str = r#"<hp:run charPrIDRef="0"><hp:secPr "#;
 
+/// 구역 머리에서 옮겨 올 secPr 의 자리.
+const SECPR_SLOT: &str = "<hp:secPr/>";
+
 // [#1407] 템플릿의 하드코딩 본문 colPr(단 정의) — 단일 단 기본값. 첫 문단 IR 에
 // ColumnDef 가 있으면 이 anchor 를 IR 값으로 치환한다 (#1388 secPr 동형).
 const TEMPLATE_BODY_COL_PR: &str = r#"<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>"#;
@@ -766,7 +769,15 @@ where
     ctx.body_uses_source_frames =
         crate::serializer::line_cache::body_uses_source_line_frames(&section.paragraphs);
 
-    let first_para = section.paragraphs.first();
+    let adjoined = (section.paragraphs.first())
+        .map(|p| super::super::body_text::with_adjoined_column_def(p, storage))
+        .transpose()
+        .map_err(xml_error)?
+        .flatten();
+    let first_para = adjoined.as_ref().or(section.paragraphs.first());
+    // 구역 머리는 구역 정의·단 정의 차례다. 원문이 다른 차례면 머리를 쓰지 않고 두 정의를 자기 자리에 낸다.
+    ctx.body_definitions_inline = first_para.is_some_and(definitions_apart_from_head);
+    ctx.body_secpr_template_pending = true;
     // [#1584] 첫 문단 렌더 직전 set — 본문 첫 ColumnDef(섹션 템플릿 흡수분)의 인라인
     // XML 방출만 1회 억제한다(슬롯 위치는 보존). 렌더 직후 reset 하여 추가 문단 누설 방지.
     ctx.body_coldef_template_pending = true;
@@ -775,7 +786,8 @@ where
         None => Ok((String::new(), String::new(), vert_cursor)),
     };
     ctx.body_coldef_template_pending = false;
-    let (first_runs, first_linesegs, first_advance) = first_parts?;
+    ctx.body_secpr_template_pending = false;
+    let (mut first_runs, first_linesegs, first_advance) = first_parts?;
     ctx.check_storage()?;
     vert_cursor = first_advance;
 
@@ -886,48 +898,20 @@ where
             out = xml_replacen(out, TEMPLATE_SECPR_RUN_OPEN, &new_secpr_run, 1, storage)?;
         }
 
+        if ctx.body_definitions_inline {
+            let head = out
+                .find(TEMPLATE_TEXT_RUN)
+                .and_then(|end| Some((out[..end].rfind("<hp:run ")?, end)));
+            let secpr = out.find("<hp:secPr ").zip(out.find("</hp:secPr>"));
+            let (Some((from, to)), Some((start, end))) = (head, secpr) else {
+                return Err(SerializeError::XmlError("구역 머리가 없습니다".into()));
+            };
+            let secpr = &out[start..end + "</hp:secPr>".len()];
+            first_runs = xml_replacen(first_runs, SECPR_SLOT, secpr, 1, storage)?;
+            out.replace_range(from..to, "");
+        }
         // 템플릿의 텍스트 run 전체를 문단의 run 시퀀스(다중 run 분할 포함)로 1회 치환.
         out = xml_replacen(out, TEMPLATE_TEXT_RUN, &first_runs, 1, storage)?;
-
-        // [#3367/#4433] 컨트롤 방출 순서를 IR 순서에 맞춘다 — HWP5 원본이
-        // `[cold, secd]` 인 문단(field-01 실측: 전 구역 cold→secd)을 템플릿 고정
-        // 순서(secPr → ctrl/colPr)로 내보내면 재파싱 IR 이 `[secd, cold]` 로
-        // 뒤집혀 왕복 무손실 계약(ir-diff)이 깨진다. OWPML 스키마(run 의
-        // choice, ParaList XML schema)는 순서를 규정하지 않고, 한컴 원산 실물도
-        // colPr-before-secPr 20건 / colPr-after-secPr 315건으로 양쪽을 다 쓴다 —
-        // 문서 순서가 곧 보존 대상이다. 파서(parse_ctrl/secPr arm)는 이미 문서
-        // 순서를 보존하므로 방출만 IR 순서를 따르면 왕복이 닫힌다.
-        let cold_before_secd = {
-            let i_secd = p
-                .controls
-                .iter()
-                .position(|c| matches!(c, Control::SectionDef(_)));
-            let i_cold = p
-                .controls
-                .iter()
-                .position(|c| matches!(c, Control::ColumnDef(_)));
-            matches!((i_cold, i_secd), (Some(c), Some(s)) if c < s)
-        };
-        if cold_before_secd {
-            if let Some(Control::ColumnDef(cd)) = p
-                .controls
-                .iter()
-                .find(|c| matches!(c, Control::ColumnDef(_)))
-            {
-                // 위 #1407 치환이 이미 심어 둔 IR colPr 블록을 정확히 되찾아
-                // (render_col_pr_ctrl 은 결정적) secPr 앞으로 옮긴다.
-                let rendered = render_col_pr_ctrl_with_storage(cd, storage)?;
-                if let Some(colpr_at) = out.find(&rendered) {
-                    out.replace_range(colpr_at..colpr_at + rendered.len(), "");
-                    if let Some(secpr_at) = out.find("<hp:secPr ") {
-                        xml_insert(&mut out, secpr_at, &rendered, storage)?;
-                    } else {
-                        // secPr 미발견(비정상 템플릿) — 원위치 복원으로 무손실 유지.
-                        xml_insert(&mut out, colpr_at, &rendered, storage)?;
-                    }
-                }
-            }
-        }
     }
 
     // 추가 문단: `</hp:p></hs:sec>` 직전에 `<hp:p>` 요소를 삽입.
@@ -952,26 +936,6 @@ where
                     )?,
                 )
                 .map_err(xml_error)?;
-            // [#4056] 후속 문단이 구역나누기(SectionDef)면 그 구역을 secPr 로 방출한다.
-            // `render_runs` 는 SectionDef 슬롯을 hidden 처리해 XML 을 내지 않으므로
-            // 여기서 내지 않으면 뒤 구역이 통째로 사라져 쪽나눔이 소실된다.
-            if let Some(Control::SectionDef(sd)) = p
-                .controls
-                .iter()
-                .find(|c| matches!(c, Control::SectionDef(_)))
-            {
-                storage
-                    .push_str(
-                        &mut extra,
-                        &build_secpr_run_with_storage(
-                            sd,
-                            ctx.effective_char_shape_id(first_run_char_shape_id(p)),
-                            ctx,
-                            storage,
-                        )?,
-                    )
-                    .map_err(xml_error)?;
-            }
             storage.push_str(&mut extra, &runs).map_err(xml_error)?;
             storage.push_str(&mut extra, &linesegs).map_err(xml_error)?;
             storage.push_str(&mut extra, "</hp:p>").map_err(xml_error)?;
@@ -1051,28 +1015,36 @@ where
 
 /// 문단 첫 run 의 charPrIDRef. IR의 `char_shapes[0].char_shape_id` 사용.
 /// 비어있으면 0 (기본 글자모양) 반환.
-pub(super) fn first_run_char_shape_id(p: &Paragraph) -> u32 {
+fn first_run_char_shape_id(p: &Paragraph) -> u32 {
     p.char_shapes.first().map(|r| r.char_shape_id).unwrap_or(0)
 }
 
-/// [#4056] 후속 구역(SectionDef)을 HWPX `<hp:secPr>` run 으로 방출한다.
+/// 구역 첫 문단의 두 정의가 구역 머리와 달리 맨 앞의 구역 정의·단 정의 차례가 아닌가. 한쪽이 없으면 머리가 채운다.
+fn definitions_apart_from_head(p: &Paragraph) -> bool {
+    let slots = p.stream_slots(&mut Vec::new());
+    let at = |wanted: fn(&Control) -> bool| {
+        (slots.iter())
+            .position(|e| matches!(e.slot, StreamSlot::Control(ci) if wanted(&p.controls[ci])))
+    };
+    let section = at(|c| matches!(c, Control::SectionDef(_)));
+    let column = at(|c| matches!(c, Control::ColumnDef(_)));
+    section
+        .zip(column)
+        .is_some_and(|(section, column)| section != 0 || column != 1 || slots[1].char_idx > 0)
+}
+
+/// [#4056] 구역 첫 문단이 아닌 곳의 SectionDef 를 자기 자리에 `<hp:secPr>` 로 방출한다.
 ///
 /// HWP5 는 한 BodyText 섹션에 구역(secd)을 여럿 담을 수 있다(issue-505: 수식 4개가
-/// 각 구역 = 4쪽). 종전 HWPX 직렬화기는 `render_runs` 에서 **모든 SectionDef 를 드롭**해
-/// (첫 구역만 write_section 의 secPr 템플릿으로 살아남음) 뒤 구역들의 쪽나눔이 사라졌다
-/// (issue-505: 4→1쪽). HWPX 는 한 section0.xml 안에 secPr 를 여럿 둘 수 있으므로(한글
+/// 각 구역 = 4쪽). HWPX 는 한 section0.xml 안에 secPr 를 여럿 둘 수 있으므로(한글
 /// 원본 실증: issue2019 10개·06544 63개), 뒤 구역마다 secPr 를 방출한다.
 ///
 /// secPr 템플릿(`EMPTY_SECTION_XML`)에서 secPr 블록만 잘라 IR 값으로 치환한다 —
 /// 커스터마이즈 앵커(pagePr·visibility·scalars·footNotePr·pageBorderFill)가 모두 secPr
 /// 내부라 첫 구역과 같은 함수를 재사용한다. 바탕쪽(masterPage)은 이 경로에서 미지원
 /// (`masterPageCnt="0"` 유지) — 후속 구역의 바탕쪽은 드물다.
-///
-/// [#5873] 표 셀(subList) 안 문단도 같은 보완이 필요하다 —
-/// `table.rs::write_sub_list_paragraphs` 가 이 함수를 재사용한다.
-pub(super) fn build_secpr_run_with_storage<S: crate::storage::Storage>(
+fn build_secpr_with_storage<S: crate::storage::Storage>(
     sd: &SectionDef,
-    first_cs: u32,
     ctx: &SerializeContext,
     storage: &S,
 ) -> Result<String, SerializeError>
@@ -1093,10 +1065,7 @@ where
     secpr = replace_secpr_scalars_with_storage(&secpr, sd, storage)?;
     secpr = replace_footnote_shape_with_storage(&secpr, sd, storage)?;
     insert_presentation(&mut secpr, sd, ctx, storage)?;
-    xml_value(
-        storage,
-        format_args!(r#"<hp:run charPrIDRef="{}">{}</hp:run>"#, first_cs, secpr),
-    )
+    Ok(secpr)
 }
 
 /// Paragraph 하나를 (완전한 `<hp:run>` 시퀀스 XML, `<hp:linesegarray>` 요소 XML,
@@ -2200,18 +2169,16 @@ where
     S::Error: std::fmt::Display,
 {
     let before = out.len();
-    // XML이 인라인에서 비어도 구역 머리 run이나 별도 secPr run으로 옮겨진
-    // 정의는 실제 출력에 남는다. 새 문단 축 계약에서 이를 삭제 슬롯으로 세지 않는다.
-    let relocated_definition = ctx.line_segs_on_paragraph_axis
-        && (matches!(control, Control::SectionDef(_))
-            || (matches!(control, Control::ColumnDef(_))
-                && ctx.sub_list_depth == 0
-                && ctx.body_coldef_template_pending));
+    // 구역 정의와 구역 첫 문단의 단 정의는 어디에 내든 HWPX 축에 자리가 없다. 새 문단 축 계약에서만 센다.
+    let definition = matches!(control, Control::SectionDef(_))
+        || (matches!(control, Control::ColumnDef(_))
+            && ctx.sub_list_depth == 0
+            && ctx.body_coldef_template_pending);
     // [#6871] 이 슬롯이 **우리가 접은 것**인지 미리 안다 — 두 번째 이후 쪽번호 위치.
     let collapses_here =
         matches!(control, Control::PageNumberPos(_)) && ctx.para_page_num_pos_emitted == Some(true);
     render_control_slot_with_storage(out, control, ctx, storage)?;
-    if out.len() == before && !relocated_definition {
+    if (out.len() == before || definition) && !(definition && ctx.line_segs_on_paragraph_axis) {
         if collapses_here {
             // [#6871] **출처와 무관하게** 축에서 빼야 한다 — 아래 호출부 주석.
             storage
@@ -3159,10 +3126,21 @@ where
         // - 본문(depth 0): 첫 문단의 첫 ColumnDef 1개는 섹션 템플릿 colPr 앵커가 이미
         //   방출했으므로(중복 방지) consume-once 플래그로 XML 만 건너뛴다. 슬롯 자체는
         //   상위(render_runs)에서 유지하므로 char-offset 위치 정합은 보존된다.
+        Control::SectionDef(sd) => {
+            let first =
+                ctx.sub_list_depth == 0 && std::mem::take(&mut ctx.body_secpr_template_pending);
+            if !first {
+                storage
+                    .push_str(out, &build_secpr_with_storage(sd, ctx, storage)?)
+                    .map_err(xml_error)?;
+            } else if ctx.body_definitions_inline {
+                storage.push_str(out, SECPR_SLOT).map_err(xml_error)?;
+            }
+        }
         Control::ColumnDef(cd) => {
-            if ctx.sub_list_depth == 0 && ctx.body_coldef_template_pending {
-                ctx.body_coldef_template_pending = false;
-            } else {
+            let first =
+                ctx.sub_list_depth == 0 && std::mem::take(&mut ctx.body_coldef_template_pending);
+            if !first || ctx.body_definitions_inline {
                 storage
                     .push_str(out, &render_col_pr_ctrl_with_storage(cd, storage)?)
                     .map_err(xml_error)?;
@@ -3174,12 +3152,8 @@ where
         // 위쪽 934행 부근과 동일 호출). 이 함수 아래 catch-all 이 처리한다.
         //
         // [#4388 census] catch-all `_`(warn 호출 포함)에 실제로 도달하는 나머지
-        // `Control` 변형은 세 가지 — 새 변형을 추가할 때 이 목록을 갱신할 것:
+        // `Control` 변형은 두 가지 — 새 변형을 추가할 때 이 목록을 갱신할 것:
         //   - `Unknown`: 위 참조. 조용히 버리지 않도록 경고.
-        //   - `SectionDef`: 의도적 무해 no-op. 위치 슬롯 축(hidden 슬롯 정합, 이 함수
-        //     966행 근처 주석)만 소비하고 XML 은 별도 경로(`<hp:secPr>` 섹션 템플릿)가
-        //     방출한다 — 여기서 다시 방출하면 중복이 된다. warn 헬퍼도 이 변형은
-        //     무시한다.
         //   - `HiddenComment`: 이제 위 `render_hidden_comment` arm 이 방출한다.
         //     종전 주석은 "폭이 0이라 이 함수에 거의 도달하지 않는다"고 봤지만 그건
         //     **HWPX 파서 기준**이었다. HWP5 에서 `tcmt` 는 8유닛 확장 컨트롤이라

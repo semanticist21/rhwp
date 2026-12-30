@@ -612,6 +612,12 @@ fn styled_text_query_rejects_annotations_and_real_tab_extensions() {
         core.insert_paragraph_native(0, 1).unwrap();
         let mut doc = core.document().clone();
         let p = &mut doc.sections[0].paragraphs[0];
+        let slot = p.char_offsets[1];
+        if annotation == 1 || annotation == 3 {
+            // 표지가 차지할 8유닛 자리
+            p.char_offsets[1..].iter_mut().for_each(|at| *at += 8);
+            p.char_count += 8;
+        }
         match annotation {
             0 => p.range_tags.push(RangeTag {
                 start: p.char_offsets[0],
@@ -621,7 +627,7 @@ fn styled_text_query_rejects_annotations_and_real_tab_extensions() {
             1 => p.title_marks.push(TitleMark {
                 char_idx: 1,
                 ignore: false,
-                pos: p.char_offsets[1],
+                pos: slot,
             }),
             2 => p.markpen_marks.push(MarkpenMark {
                 char_idx: 1,
@@ -634,7 +640,7 @@ fn styled_text_query_rejects_annotations_and_real_tab_extensions() {
                 field_id: 901,
                 begin_ctrl_id: 0,
                 memo_index: 0,
-                pos: p.char_offsets[1],
+                pos: slot,
             }),
             4 => p.tab_extended = vec![[37, 0, 0, 0, 0, 0, 9]],
             _ => unreachable!(),

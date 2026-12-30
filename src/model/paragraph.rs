@@ -686,6 +686,8 @@ enum ParagraphSplit {
     /// 가운데를 들어내려고 자르기: 뒤 조각은 버리므로 보통 책갈피 같은 자리 표지는 앞 조각에 남긴다.
     Cut,
     Stream(u32),
+    /// `Stream`과 같되 하이퍼링크처럼 두 문단에 걸칠 수 없는 필드도 닫지 않는다. 두 쪽을 곧 다시 이을 때만 쓴다.
+    Rejoin(u32),
     Fragment,
 }
 
@@ -1446,7 +1448,11 @@ impl Paragraph {
             .take_while(|e| e.char_idx == 0 && !e.owns_char)
             .filter(|e| matches!(e.slot, StreamSlot::Control(ci) if ci < leading_defs))
             .count();
-        let shift = (leading_defs - seated + 1) as u32 * CTRL_CHAR_CODE_UNITS;
+        // 첫 글자 앞에 임자 없는 자리만 있으면 그 자리를 쓴다.
+        let unowned = (slots.iter()).all(|e| e.char_idx > 0 || e.owns_char);
+        let room = (self.char_offsets.first()).filter(|_| unowned).copied();
+        let shift = ((leading_defs - seated + 1) as u32 * CTRL_CHAR_CODE_UNITS)
+            .saturating_sub(room.unwrap_or(0));
         self.shift_format_positions(slot, shift);
         if let Some(tracking) = &mut self.tracking {
             tracking.insert_leading(slot, shift);
@@ -2245,8 +2251,9 @@ impl Paragraph {
         let left_edge = (0..preferred)
             .rfind(|&i| inline(i))
             .map_or(lowest.min(preferred), |i| i + 1);
-        let right_edge = (preferred..gap.len())
-            .find(|&i| inline(i))
+        // 뒤에 올 개체를 짚었으면 떠 있어도 넘지 않는다.
+        let right_edge = next
+            .or_else(|| (preferred..gap.len()).find(|&i| inline(i)))
             .unwrap_or(gap.len());
         // 다른 문단에서 닫히는 책갈피·메모도 여는 표지 앞에 새 글을 둔다.
         if let Some(begin) = (left_edge..preferred).find(|&i| opens_span(i)) {
@@ -2791,6 +2798,11 @@ impl Paragraph {
         self.split_inner(0, ParagraphSplit::Stream(pos))
     }
 
+    /// [`Self::split_at_stream`]과 같되, 나눈 자리에 걸친 필드가 [`Self::merge_from`]으로 되살아난다.
+    pub(crate) fn split_to_rejoin(&mut self, pos: u32) -> Paragraph {
+        self.split_inner(0, ParagraphSplit::Rejoin(pos))
+    }
+
     /// 복사 조각을 자른다. 채운 누름틀은 걸치지 않고 자른 자리에서 닫아, 조각에 짝 없는 시작·끝 표지를
     /// 남기지 않는다.
     pub(crate) fn split_fragment(&mut self, char_offset: usize) -> Paragraph {
@@ -2802,8 +2814,15 @@ impl Paragraph {
         let fragment = matches!(mode, ParagraphSplit::Fragment);
         let keep_floats = matches!(mode, ParagraphSplit::Enter | ParagraphSplit::Paste);
         let stream = match mode {
-            ParagraphSplit::Stream(pos) => Some(pos),
+            ParagraphSplit::Stream(pos) | ParagraphSplit::Rejoin(pos) => Some(pos),
             _ => None,
+        };
+        let rejoins = matches!(mode, ParagraphSplit::Rejoin(_));
+        let spanning_id = |p: &Self, ci: usize| match p.controls.get(ci) {
+            Some(Control::Field(field)) if rejoins && field.field_id != 0 => {
+                (p.spanning_field_id(ci)).or(Some((field.field_id, field.ctrl_id)))
+            }
+            _ => p.spanning_field_id(ci),
         };
         self.layout_object_projection = false;
         self.source_terminal_inline_shape_line = None;
@@ -2960,7 +2979,7 @@ impl Paragraph {
         let ends_moved: Vec<bool> = (self.field_ranges.iter().enumerate())
             .map(|(index, range)| {
                 let slot = StreamSlot::FieldEnd(index);
-                let spans = self.spanning_field_id(range.control_idx).is_some();
+                let spans = spanning_id(self, range.control_idx).is_some();
                 let starts_moved = range.start_char_idx >= split_pos
                     && moves.get(range.control_idx).copied().unwrap_or(true);
                 let holds_moved = || {
@@ -2972,7 +2991,9 @@ impl Paragraph {
                 empty_blocks.contains(&range.control_idx)
                     || starts_moved
                     || (spans
-                        && if range.end_char_idx > split_pos {
+                        && if rejoins {
+                            follows(slot)
+                        } else if range.end_char_idx > split_pos {
                             self.spans_outside_caret(range.control_idx) || !fragment
                         } else {
                             range.end_char_idx == split_pos && (follows(slot) || holds_moved())
@@ -3233,7 +3254,7 @@ impl Paragraph {
             .and_then(|tracking| tracking.split(utf16_split));
 
         for fr in &self.field_ranges {
-            if fr.start_char_idx < split_pos && split_pos < fr.end_char_idx {
+            if !rejoins && fr.start_char_idx < split_pos && split_pos < fr.end_char_idx {
                 if let Some(Control::Field(f)) = self.controls.get_mut(fr.control_idx) {
                     if let Some(format) = &mut f.hyperlink_format {
                         format.replace(
@@ -3281,7 +3302,7 @@ impl Paragraph {
                     end_pos: fr.end_pos - utf16_split,
                     ..fr.clone()
                 });
-            } else if let Some((field_id, ctrl_id)) = self.spanning_field_id(fr.control_idx) {
+            } else if let Some((field_id, ctrl_id)) = spanning_id(self, fr.control_idx) {
                 // 블록 책갈피·계산식·메모와 채운 누름틀은 한컴처럼 두 문단에 걸친다. 시작은 이 문단에 남고 끝 표지는
                 // 새 문단의 고아 끝이 된다(끝 슬롯은 자리 그대로 새 문단에 있다).
                 new_orphan_ends.push(OrphanFieldEnd {
@@ -3699,6 +3720,11 @@ impl Paragraph {
                         .copied()
                         .unwrap_or(self_text_len)
                         .min(self_text_len);
+                    if let Control::Field(field) = &mut self.controls[ci] {
+                        if let Some(format) = &mut field.hyperlink_format {
+                            format.mend(char_idx.saturating_sub(start), end.char_idx);
+                        }
+                    }
                     storage.push(
                         &mut self.field_ranges,
                         FieldRange {
