@@ -11,6 +11,10 @@ thread_local! {
     static MISSING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+/// 이름을 적는 빠진 파일 수와 이름의 글자 수. 이름은 파일에서 온 믿을 수 없는 값이다.
+const MOST_NAMED: usize = 1000;
+const LONGEST_NAME: usize = 260;
+
 /// 읽지 못한 내용을 건너뛰었다고 남긴다.
 pub(crate) fn mark(what: std::fmt::Arguments<'_>) {
     eprintln!("경고: 읽을 수 있는 부분만 연다 — {what}");
@@ -20,7 +24,12 @@ pub(crate) fn mark(what: std::fmt::Arguments<'_>) {
 /// 패키지 파일 `part`의 내용을 하나도 읽지 못했다고 이름과 함께 남긴다.
 pub(crate) fn mark_missing(part: &str, reason: &dyn std::fmt::Display) {
     mark(format_args!("{part}: {reason}"));
-    MISSING.with_borrow_mut(|missing| missing.push(part.to_owned()));
+    MISSING.with_borrow_mut(|missing| {
+        let part: String = part.chars().take(LONGEST_NAME).collect();
+        if missing.len() < MOST_NAMED && !missing.contains(&part) {
+            missing.push(part);
+        }
+    });
 }
 
 /// 문서 하나를 여는 범위. 끼워 넣은 문서를 열어도 바깥 문서의 표시를 지키고, 오류로 끝나도 새지 않는다.
@@ -37,10 +46,7 @@ impl Scope {
 
     /// 읽지 못한 패키지 파일의 이름. 여러 구역이 함께 쓰는 파일도 한 번만 적는다.
     pub(crate) fn missing_parts(&self) -> Vec<String> {
-        let mut seen = std::collections::HashSet::new();
-        let mut parts = MISSING.with_borrow(Vec::clone);
-        parts.retain(|part| seen.insert(part.clone()));
-        parts
+        MISSING.with_borrow(Vec::clone)
     }
 }
 

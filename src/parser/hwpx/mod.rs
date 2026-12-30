@@ -568,7 +568,9 @@ fn canonicalize_bin_item_refs(
     if xml.contains("chartIDRef=") {
         // 차트는 번호가 아니라 경로로 찾으므로 다른 차트와 바뀌지 않는다. 없는 것만 알린다.
         xml = canonicalize_ref_attr(&xml, "chartIDRef=\"", |_| true, &mut |path| {
-            if !path.is_empty() && !entries.contains(path) {
+            // 차트는 파일 이름의 번호로 읽으므로 폴더를 빼고 적은 참조도 `Chart/`에서 찾는다.
+            let in_folder = || format!("Chart/{}", path.rsplit('/').next().unwrap_or_default());
+            if !path.is_empty() && !entries.contains(path) && !entries.contains(&in_folder()) {
                 super::partial_read::mark_missing(path, &"파일 안에 없다");
             }
             path.to_owned()

@@ -506,6 +506,98 @@ fn a_picture_without_a_path_is_not_a_missing_file() {
     }
 }
 
+/// 경로만 잃고 파일은 남은 그림은 이름으로 찾아 연다. 다른 항목이 쓰는 파일은 가져오지 않는다.
+#[test]
+fn a_picture_that_lost_only_its_path_is_found_by_its_name() {
+    let package = Package::new().href(PICTURE, "");
+    let mut link = package.clone();
+    link.edit(HPF, |xml| {
+        let at = xml.find(r#"<opf:item id="image1""#).unwrap();
+        let (head, tail) = xml.split_at(at);
+        head.to_owned() + &tail.replacen(r#"isEmbeded="1""#, r#"isEmbeded="0""#, 1)
+    });
+    assert_whole(&package, "내장");
+    assert_whole(&link, "연결");
+
+    let mut taken = package;
+    taken.edit(HPF, |xml| {
+        xml.replace(
+            r#"<opf:item id="image1""#,
+            &format!(
+                r#"<opf:item id="other" href="{PICTURE}" media-type="image/png" isEmbeded="1"/><opf:item id="image1""#
+            ),
+        )
+    });
+    let parsed = taken.open("다른 항목의 파일");
+    let pictures = &parsed.document.bin_data_content;
+    assert_eq!(pictures.len(), 2);
+    assert_eq!(pictures[0].data.load(), PIXELS);
+    assert!(pictures[1].data.load().is_empty());
+}
+
+#[test]
+fn missing_picture_names_are_bounded() {
+    let long = "가".repeat(5000);
+    let mut package = Package::new();
+    package.edit(HPF, |xml| {
+        let items: String = (0..3000)
+            .map(|n| {
+                format!(
+                    r#"<opf:item id="lost{n}" href="BinData/{n}{long}.png" media-type="image/png" isEmbeded="1"/>"#
+                )
+            })
+            .collect();
+        xml.replace("</opf:manifest>", &format!("{items}</opf:manifest>"))
+    });
+    let parsed = package.open("없는 그림 3,000개");
+    assert!(parsed.partially_read);
+    assert_eq!(parsed.missing_parts.len(), 1000);
+    assert!(parsed
+        .missing_parts
+        .iter()
+        .all(|name| name.chars().count() <= 260));
+}
+
+#[test]
+fn a_chart_is_missing_only_when_it_cannot_be_read() {
+    let chart = |reference: &str| {
+        let mut package = Package::new();
+        let run = format!(
+            r#"<hp:run charPrIDRef="0"><hp:chart id="1" zOrder="0" textWrap="SQUARE" chartIDRef="{reference}"/><hp:t>첫 구역"#
+        );
+        package.edit(S0, |xml| {
+            xml.replace(r#"<hp:run charPrIDRef="0"><hp:t>첫 구역"#, &run)
+        });
+        package
+    };
+    for (reference, files, missing) in [
+        ("Chart/chart1.xml", &["Chart/chart1.xml"][..], false),
+        ("chart1.xml", &["Chart/chart1.xml"], false),
+        (
+            "Chart/chart1.xml",
+            &["Chart/chart1.xml", "chart/chart1.xml"],
+            false,
+        ),
+        (
+            "Chart/chart1.xml",
+            &["CHART/chart1.xml", "chart/chart1.xml"],
+            true,
+        ),
+        ("Chart/chart1.xml", &[], true),
+    ] {
+        let mut package = chart(reference);
+        for file in files {
+            package.add(file, b"<c:chartSpace/>");
+        }
+        let parsed = package.open(reference);
+        assert_eq!(
+            !parsed.missing_parts.is_empty(),
+            missing,
+            "{reference} {files:?}"
+        );
+    }
+}
+
 /// 쪽마다 그린 그림의 바이트. 빈 그림은 뺀다.
 fn drawn(bytes: &[u8]) -> Vec<Vec<Vec<u8>>> {
     fn walk(node: &RenderNode, out: &mut Vec<Vec<u8>>) {

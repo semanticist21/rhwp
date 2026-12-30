@@ -155,8 +155,9 @@ impl Entries {
         }
     }
 
+    /// 경로가 가리키는 엔트리가 하나로 정해지는지. 표기만 다른 엔트리가 둘이면 읽는 쪽도 고르지 못한다.
     pub(super) fn contains(&self, path: &str) -> bool {
-        self.by_path.contains_key(&key(path))
+        self.exact.contains(path) || matches!(self.by_path.get(&key(path)), Some(Some(_)))
     }
 
     /// 목록에 없는 그림·개체 참조 `id`와 이름이 같은 `BinData/` 파일.
@@ -220,6 +221,17 @@ impl Entries {
             .chain(info.section_master_page_files.iter().flatten())
             .chain(info.template_parts.iter().map(|(_, href)| href));
         let found = self.resolve_all(listed);
+        // 경로만 빈 그림은 이름이 같은 파일이 남아 있고 다른 항목이 그 파일을 쓰지 않을 때만 잇는다.
+        let mut used: HashSet<String> = found.values().flatten().cloned().collect();
+        for item in &mut info.bin_data_items {
+            if item.href.is_empty() {
+                if let Some(name) = self.bin_data(&item.id).filter(|name| !used.contains(name)) {
+                    used.insert(name.clone());
+                    item.href = name;
+                    item.is_embedded = true;
+                }
+            }
+        }
         let absent = (info.bin_data_items.iter())
             .filter(|item| embedded(item) && matches!(found.get(&item.href), Some(None)))
             .map(|item| item.href.clone())
