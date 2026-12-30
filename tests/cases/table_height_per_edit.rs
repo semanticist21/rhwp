@@ -356,3 +356,31 @@ fn undone_typing_keeps_the_height_a_text_direction_change_gave() {
         .unwrap();
     assert_eq!(table(&core).0, turned);
 }
+
+/// Enter로 자란 표는 저장했다 다시 열어도 화면과 같은 높이로 그린다. 앞의 둘은 행 높이의 합이 표 높이보다 큰
+/// 저장본이고, 뒤의 것은 병합 칸의 그림 문단에 저장 줄이 없는 HWPX다.
+#[test]
+fn a_table_grown_by_enter_reopens_at_the_same_height() {
+    for (sample, at, cell, times) in [
+        ("hwpx/20260909-para-table.hwpx", (1, 0), 3, 1),
+        ("issue2813/dangjik_dutylog.hwpx", (0, 3), 49, 1),
+        ("issue6575/tac_picture_line_top.hwpx", (0, 4), 0, 3),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join(sample);
+        let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        for time in 1..=times {
+            enter(&mut core, at.0, &[(at.1, cell, 0)]);
+            let screen = drawn(&core, at).0;
+            for (format, saved) in reopened(&core) {
+                let (height, over) = drawn(&saved, at);
+                assert!(
+                    (height - screen).abs() < 0.5 && over < 0.5,
+                    "{sample} Enter {time}번 {format}: 화면 {screen}, 다시 연 문서 {height}, 넘침 {over}"
+                );
+                assert_eq!(saved.page_count(), core.page_count(), "{sample} {format}");
+            }
+        }
+    }
+}

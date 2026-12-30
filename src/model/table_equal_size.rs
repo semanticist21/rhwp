@@ -22,6 +22,37 @@ const UNCHANGED_HU: i64 = 50;
 const CROSSING_LINES: &str =
     "여러 줄에 걸친 병합 셀의 경계가 줄마다 달라 크기를 같게 맞출 수 없습니다";
 
+/// 줄마다 셀 수로 똑같이 나눈 크기가 그 줄에서 가장 큰 `needs`를 담는 블록 길이.
+///
+/// 한컴 2024는 셀 높이를 같게 할 때 행 평균과 글이 가장 많은 셀의 높이 가운데 큰 값을 쓴다. 줄마다 셀 수가 다르면
+/// 모든 줄이 나누어떨어지는 길이로 올린다(9282가 필요한 셀이 든 세 칸 줄과 네 칸 줄: 9284씩과 6963씩, 27852).
+fn extent_for_needs(per_line: &[Vec<(usize, usize)>], extent: i64, needs: &[i64]) -> i64 {
+    // ponytail: 셀 수가 크게 엇갈려 공배수가 이보다 크면 올리지 않고 끝 셀이 몇 HU를 더 갖는다.
+    const MAX_STEP: i64 = 1_000;
+    let gcd = |mut a: i64, mut b: i64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let (mut needed, mut step) = (0, 1);
+    for line in per_line.iter().filter(|line| !line.is_empty()) {
+        let n = line.len() as i64;
+        let most = line.iter().filter_map(|&(_, i)| needs.get(i)).max();
+        needed = needed.max(n * most.copied().unwrap_or(0));
+        if step <= MAX_STEP {
+            step = step / gcd(step, n) * n;
+        }
+    }
+    if needed <= extent {
+        extent
+    } else if step <= MAX_STEP {
+        (needed + step - 1) / step * step
+    } else {
+        needed
+    }
+}
+
 impl Table {
     /// 칸 경계 위치(HWPUNIT, 길이 = 열 수 + 1)를 셀 너비에서 구한다.
     ///
@@ -200,6 +231,7 @@ impl Table {
             .unwrap_or_else(|| ((0..self.cells.len()).collect(), Vec::new())))
     }
 
+    /// `needs`는 셀마다 글이 필요로 하는 높이다(높이를 맞출 때만 쓴다). 재지 않은 셀은 0이다.
     /// 편집 경로는 행마다 실제 너비가 다를 때도 물리 셀 경계를 사용한다.
     /// 공개 Rust API가 받는 명시적인 `bounds`의 검증은 그대로 유지한다.
     pub(crate) fn equalize_cell_block_for_edit(
@@ -207,14 +239,56 @@ impl Table {
         axis: CellSizeAxis,
         block: (u16, u16, u16, u16),
         bounds: Option<&[i64]>,
+        needs: &[i64],
     ) -> Result<Option<(Vec<usize>, Vec<usize>)>, String> {
-        if let Some(bounds) = bounds {
-            return self.equalize_cell_block_with_change(axis, block, bounds);
+        match (axis, bounds) {
+            (CellSizeAxis::Height, Some(drawn)) => {
+                let bounds = self.row_bounds_without_growth(drawn, needs);
+                // 표 높이는 그린 행을 담고 있다. 저장한 높이로 되돌린 행만큼 빼고 시작한다.
+                let height = self.common.height;
+                let growth = drawn.last().unwrap_or(&0) - bounds.last().unwrap_or(&0);
+                self.common.height = (i64::from(height) - growth).max(0) as u32;
+                let result = self.equalize_block(axis, block, &bounds, needs);
+                if !matches!(result, Ok(Some(_))) {
+                    self.common.height = height;
+                }
+                result
+            }
+            (_, Some(bounds)) => self.equalize_block(axis, block, bounds, &[]),
+            (CellSizeAxis::Height, None) => Err("표의 행 경계를 재지 못했습니다".to_string()),
+            (CellSizeAxis::Width, None) => self.equalize_irregular_width_block(block),
         }
-        if axis == CellSizeAxis::Height {
-            return Err("표의 행 경계를 재지 못했습니다".to_string());
+    }
+
+    /// 글 때문에 저장한 높이보다 크게 그린 행을 저장한 높이로 되돌린 행 경계. 한컴 2024는 저장한 행 높이의
+    /// 평균과 글이 필요로 하는 높이를 견준다. 표 높이에 맞춰 늘어난 행은 그린 높이를 그대로 쓴다.
+    fn row_bounds_without_growth(&self, drawn: &[i64], needs: &[i64]) -> Vec<i64> {
+        const ROUNDING_HU: i64 = 10;
+        let raw = self.get_raw_row_heights();
+        let stored = self.stored_row_heights(&[], false);
+        let mut rows: Vec<i64> = drawn.windows(2).map(|w| w[1] - w[0]).collect();
+        if rows.len() != raw.len() {
+            return drawn.to_vec();
         }
-        self.equalize_irregular_width_block(block)
+        for (cell, &need) in self.cells.iter().zip(needs) {
+            let (s, e) = (
+                usize::from(cell.row),
+                usize::from(cell.row) + usize::from(cell.row_span),
+            );
+            if need <= 0 || e > raw.len() || need + ROUNDING_HU < drawn[e] - drawn[s] {
+                continue;
+            }
+            for row in s..e {
+                if raw[row] > 0 {
+                    rows[row] = rows[row].min(stored[row] as i64);
+                }
+            }
+        }
+        let mut bounds = vec![drawn[0]];
+        for row in rows {
+            bounds.push(bounds[bounds.len() - 1] + row);
+        }
+        bounds
     }
 
     /// #9767: 같은 논리 열이라도 저장한 너비를 각 행에서 합산하면 물리 경계가
@@ -375,8 +449,18 @@ impl Table {
     pub(crate) fn equalize_cell_block_with_change(
         &mut self,
         axis: CellSizeAxis,
+        block: (u16, u16, u16, u16),
+        bounds: &[i64],
+    ) -> Result<Option<(Vec<usize>, Vec<usize>)>, String> {
+        self.equalize_block(axis, block, bounds, &[])
+    }
+
+    fn equalize_block(
+        &mut self,
+        axis: CellSizeAxis,
         (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
         bounds: &[i64],
+        needs: &[i64],
     ) -> Result<Option<(Vec<usize>, Vec<usize>)>, String> {
         let height = axis == CellSizeAxis::Height;
         let along = |c: &super::Cell| {
@@ -478,7 +562,7 @@ impl Table {
             return Err("표 격자 경계가 올바르지 않습니다".to_string());
         }
         let start = bounds[a0];
-        let extent = bounds[a1] - start;
+        let extent = extent_for_needs(&per_line, bounds[a1] - start, needs);
         // 줄마다 그 줄의 칸 수로 블록 길이를 나눈다(한컴 12.30 실측: 두 칸 줄 6750HU, 세 칸 줄 4500HU).
         let mut sizes = Vec::with_capacity(per_line.len());
         for line in &mut per_line {
@@ -501,7 +585,7 @@ impl Table {
             .map(|(line, size)| start + size * line.len() as i64)
             .max()
             .unwrap_or(start + extent);
-        let shift = end - (start + extent);
+        let shift = end - bounds[a1];
         let mut block_edges: Vec<Option<(i64, i64)>> = vec![None; self.cells.len()];
         for (line, &size) in per_line.iter().zip(&sizes) {
             let mut next = a0;

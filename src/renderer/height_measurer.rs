@@ -1041,6 +1041,30 @@ pub(crate) fn no_ls_tac_object_host_trailing_spacing_px(
     tac_host_font_trailing_spacing_px(p, styles, dpi)
 }
 
+/// 저장 줄 없는 빈 문단이 글자처럼 취급한 그림·도형 하나만 품을 때 그 줄이 차지하는 높이(px).
+/// 줄 높이가 곧 개체 높이이고, 칸의 마지막 문단이 아니면 글자 크기로 잰 줄간격이 뒤에 붙는다.
+/// 편집한 칸을 HWPX로 저장하면 이런 문단의 줄은 실리지 않으므로, 다시 열 때 이 값이 없으면 행이 낮아진다.
+fn no_ls_inline_object_line_height_px(
+    p: &Paragraph,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_last_para: bool,
+) -> Option<f64> {
+    let [control] = p.controls.as_slice() else {
+        return None;
+    };
+    if !crate::renderer::para_has_no_stored_line_segs(p) || !p.text.trim().is_empty() {
+        return None;
+    }
+    let height = crate::renderer::tac_object_flow_height_px(control, dpi)?;
+    let spacing = if is_last_para {
+        0.0
+    } else {
+        tac_host_font_trailing_spacing_px(p, styles, dpi).unwrap_or(0.0)
+    };
+    Some(height.max(hwpunit_to_px(400, dpi)) + spacing)
+}
+
 /// [#7872] 저장 줄이 있는 TAC 표 host 가 **낡은** 줄인가 — 칸 내용이 자라난 표의 점유
 /// 높이(`occupied_px`: 자란 행 합 + 바깥 위·아래 여백)가 저장 줄 높이를 넘는다.
 ///
@@ -5247,7 +5271,8 @@ let body_height=match nested_body_heights
                                         }
                                     }
                                 } else {
-                                    hwpunit_to_px(400, self.dpi)
+                                    no_ls_inline_object_line_height_px(p, styles, self.dpi, is_last_para)
+                                        .unwrap_or(hwpunit_to_px(400, self.dpi))
                                 };
                                 spacing_before + if reflow_nested_height > 0.0 {
                                     crate::renderer::float_placement::reflow_block_table_host_occupied_height(
@@ -6443,7 +6468,8 @@ let body_height=match nested_body_heights
                                         }
                                     }
                                 } else {
-                                    hwpunit_to_px(400, self.dpi)
+                                    no_ls_inline_object_line_height_px(p, styles, self.dpi, is_last_para)
+                                        .unwrap_or(hwpunit_to_px(400, self.dpi))
                                 };
                                 spacing_before + if reflow_nested_height > 0.0 {
                                     crate::renderer::float_placement::reflow_block_table_host_occupied_height(
