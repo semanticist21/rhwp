@@ -180,7 +180,10 @@ fn regulatory_39_wrapper_offset_and_physical_tail_advance_the_following_flow() {
         + f64::from(wrapper.outer_margin_top) / 75.0
         + f64::from(wrapper.common.vertical_offset) / 75.0
         + child_top;
-    let placed = body_node(&page, "Table", 370);
+    // 문단 370의 표는 래퍼고, 그린 표는 래퍼의 칸 안에 자기 주소로 있다.
+    let outer = body_node(&page, "Table", 370);
+    assert!((coord(outer, "y") + child_top - expected_top).abs() < 0.2);
+    let placed = nested(cell(outer, 0, 0));
     assert!(
         (coord(placed, "y") - expected_top).abs() < 0.2,
         "the wrapper's offset and top margins must be consumed once"
@@ -250,7 +253,9 @@ fn regulatory_39_exact_fit_opinion_cell_keeps_padding_and_all_four_lines() {
         .find(|cell| cell.row == 1 && cell.col == 2)
         .unwrap();
     let padding = source_cell.effective_padding(&table.padding);
-    let placed = cell(body_node(&page, "Table", 375), 1, 2);
+    // 문단 375의 표는 래퍼고, 그린 표는 래퍼의 칸 안에 자기 주소로 있다.
+    let drawn = nested(cell(body_node(&page, "Table", 375), 0, 0));
+    let placed = cell(drawn, 1, 2);
     let lines: Vec<_> = nodes(placed)
         .into_iter()
         .filter(|node| node["type"] == "TextLine")

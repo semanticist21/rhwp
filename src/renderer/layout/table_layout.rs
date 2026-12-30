@@ -4770,9 +4770,9 @@ impl LayoutEngine {
                         // 펼침은 셀의 물리 경계를 지우지 않는다. 흐름에 참여하는 자식은
                         // 부모 셀의 영역을 소비하고, 제한 없는 자식은 기존 원점을 유지한다.
                         // 쪽 조각은 별도의 컷이 클리핑 영역을 소유한다.
-                        if nested_split.is_none()
-                            && (nested.common.treat_as_char || nested.common.flow_with_text)
-                        {
+                        let has_viewport = nested_split.is_none()
+                            && (nested.common.treat_as_char || nested.common.flow_with_text);
+                        if has_viewport {
                             wrapper_cell_viewport::retain(
                                 tree,
                                 col_node,
@@ -4797,6 +4797,7 @@ impl LayoutEngine {
                                 outer_w_for_box,
                                 wrapper_frame.border_height(child_height),
                             ),
+                            has_viewport,
                         );
                         if let Some(bs_borders) = outer_border_meta {
                             let outer_h_actual = wrapper_frame.border_height(child_height);
