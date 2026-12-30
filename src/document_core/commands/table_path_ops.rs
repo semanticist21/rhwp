@@ -903,6 +903,9 @@ impl DocumentCore {
             |table| edit.apply(table, |_, _| {}),
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
+        if row && delete {
+            self.recalculate_formulas_after_row_delete(section_idx, parent_para_idx, path)?;
+        }
         Ok(json_ok_with(&format!(
             "\"rowCount\":{},\"colCount\":{}",
             rows, cols

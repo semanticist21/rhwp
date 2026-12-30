@@ -18,7 +18,7 @@ mod tokenizer;
 pub use evaluator::{evaluate_formula, TableContext};
 pub(crate) use evaluator::{
     evaluate_formula_in_table, evaluate_formula_with_cells, formula_references,
-    is_invalid_result_error, is_list_function, only_cell_is_missing, MISSING_CELL,
+    is_invalid_result_error, stored_formula_references, References,
 };
 pub use parser::FormulaNode;
 pub use result_format::{

@@ -16,9 +16,9 @@ use crate::document_core::queries::field_query::{
 };
 use crate::document_core::table_calc::{
     evaluate_formula_in_table, format_formula_result, formula_after_row_removal, formula_command,
-    formula_references, is_invalid_result_error, normalize_formula, only_cell_is_missing,
-    split_formula_command, tokenize, DirectionKind, TableContext, Token, FORMULA_FIELD_PROP,
-    INVALID_RESULT_TEXT, MISSING_CELL,
+    formula_references, is_invalid_result_error, normalize_formula, split_formula_command,
+    stored_formula_references, tokenize, DirectionKind, References, TableContext, Token,
+    FORMULA_FIELD_PROP, INVALID_RESULT_TEXT,
 };
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType, Parameter, ParameterList};
@@ -42,7 +42,7 @@ struct TableFormula {
     /// 지금 셀에 보이는 결과 글
     text: String,
     /// 식이 참조하는 0-based (열, 행). 읽을 수 없는 식이면 `None`.
-    refs: Option<Vec<(usize, usize)>>,
+    refs: Option<References>,
 }
 
 /// 표의 셀 값과 계산식 셀. 계산식 평가가 셀을 읽는 창구다.
@@ -102,11 +102,8 @@ impl<'a> TableCells<'a> {
         }
     }
 
-    /// 식이 없는 셀 하나만 받아 오류인가.
-    fn only_cell_is_missing(&self, formula: &str, row: usize, col: usize) -> bool {
-        only_cell_is_missing(formula, &self.context(row, col), &|col, row| {
-            self.by_position.contains_key(&(row, col))
-        })
+    fn exists(&self, col: usize, row: usize) -> bool {
+        self.by_position.contains_key(&(row, col))
     }
 
     fn same_direction(&self, col: usize, row: usize, dir: DirectionKind) -> bool {
@@ -128,6 +125,10 @@ impl<'a> TableCells<'a> {
 /// 표의 계산식 필드를 한/글이 다시 계산하는 차례(행, 열)로 모은다.
 fn table_formulas(table: &Table) -> Vec<TableFormula> {
     let mut formulas = Vec::new();
+    let starts: HashSet<(usize, usize)> = (table.cells.iter())
+        .map(|cell| (cell.col as usize, cell.row as usize))
+        .collect();
+    let exists = |col: usize, row: usize| starts.contains(&(col, row));
     for (cell_idx, cell) in table.cells.iter().enumerate() {
         let mut add = |para_idx: usize,
                        control: usize,
@@ -149,7 +150,7 @@ fn table_formulas(table: &Table) -> Vec<TableFormula> {
                 current_col: cell.col as usize,
             };
             formulas.push(TableFormula {
-                refs: formula_references(formula, &ctx).ok(),
+                refs: stored_formula_references(formula, &ctx, &exists).ok(),
                 cell: cell_idx,
                 para: para_idx,
                 start,
@@ -207,13 +208,17 @@ fn covers(table: &Table, cell: usize, (col, row): (usize, usize)) -> bool {
 }
 
 /// 서로 참조하는 계산식(순환)에 든 계산식 번호. 자기 셀만 참조하는 식은 따로 본다. 한/글 12.30은
-/// 서로 참조하는 식(A1 `=B1+1`, B1 `=A1+1`)의 결과를 그대로 두었다.
+/// 서로 참조하는 식(A1 `=B1+1`, B1 `=A1+1`)의 결과를 그대로 두었다. 없는 셀을 가리켜 오류인 식은 순환을 잇지 않는다
+/// (한글 2024: D1 `=D2+1`의 D2가 덮이면 D1은 오류, 덮은 셀의 `=D1+1`은 1).
 // ponytail: 계산식마다 너비 우선 탐색이라 O(n·(n+e))다. 표 하나의 계산식 수에서는 충분하고, 커지면 SCC로 바꾼다.
 fn cyclic_formulas(table: &Table, formulas: &[TableFormula]) -> Vec<bool> {
     let edges: Vec<Vec<usize>> = formulas
         .iter()
         .map(|f| {
-            let refs = f.refs.as_deref().unwrap_or_default();
+            let refs = match &f.refs {
+                Some(refs) if !refs.missing => refs.cells.as_slice(),
+                _ => &[],
+            };
             (0..formulas.len())
                 .filter(|&j| {
                     formulas[j].cell != f.cell
@@ -241,8 +246,9 @@ fn cyclic_formulas(table: &Table, formulas: &[TableFormula]) -> Vec<bool> {
 
 /// 자기 셀을 참조하는 식인가. 한/글 12.30은 이런 식(A2 `=A2+1`)에 "잘못된 계산식"을 썼다.
 fn refers_to_itself(table: &Table, formula: &TableFormula) -> bool {
-    let refs = formula.refs.as_deref().unwrap_or_default();
-    refs.iter().any(|&r| covers(table, formula.cell, r))
+    (formula.refs.iter())
+        .flat_map(|refs| &refs.cells)
+        .any(|&r| covers(table, formula.cell, r))
 }
 
 /// 자기 셀이나 서로 참조하여 값을 내지 않는 계산식의 (셀, 문단, 컨트롤) 번호.
@@ -509,14 +515,12 @@ impl DocumentCore {
         let formulas = table_formulas(table);
         let cells = TableCells::new(table, &formulas);
         let results: Vec<String> = formulas.iter().map(|f| f.text.clone()).collect();
-        if cells.only_cell_is_missing(formula, row, col) {
-            return Err(MISSING_CELL.into());
-        }
         evaluate_formula_in_table(
             formula,
             &cells.context(row, col),
             &|c, r| cells.value(c, r, &formulas, &results),
             &|c, r, dir| cells.same_direction(c, r, dir),
+            &|c, r| cells.exists(c, r),
         )
     }
 
@@ -733,7 +737,10 @@ impl DocumentCore {
             result_format: String::new(),
             last_result: String::new(),
             text: String::new(),
-            refs: Some(refs.clone()),
+            refs: Some(References {
+                cells: refs.clone(),
+                missing: false,
+            }),
         });
         if cyclic_formulas(table, &graph).last() == Some(&true) {
             return Err(HwpError::RenderError(
@@ -1094,6 +1101,25 @@ impl DocumentCore {
         Ok(serde_json::json!({"ok": true, "removed": removed}).to_string())
     }
 
+    /// 행을 지운 표의 계산식을 바로 다시 계산한다(한글 2024). 셀 합치기는 다음에 셀을 고칠 때까지 옛 값을 두므로 부르지
+    /// 않는다. 고친 셀이 남아 있지 않으므로 없는 번호를 넘겨 손으로 고친 결과는 지킨다.
+    pub(super) fn recalculate_formulas_after_row_delete(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Result<(), HwpError> {
+        const DELETED_CELL: Option<usize> = Some(usize::MAX);
+        self.recalculate_table_formulas_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            DELETED_CELL,
+            true,
+        )
+        .map(|_| ())
+    }
+
     /// 표의 계산식 필드를 다시 계산한다. 한/글처럼 표의 셀을 고칠 때마다 부른다.
     ///
     /// `edited_cell`은 고친 셀이다. 손으로 고친 결과(셀 글이 마지막 결과와 다름)는 그 식이 이
@@ -1137,11 +1163,7 @@ impl DocumentCore {
         // 값을 낼 수 없어 "잘못된 계산식"을 쓸 식.
         let invalid: Vec<bool> = formulas
             .iter()
-            .zip(&cyclic)
-            .map(|(f, &cycle)| {
-                refers_to_itself(table, f)
-                    || !cycle && cells.only_cell_is_missing(&f.formula, f.row, f.col)
-            })
+            .map(|f| f.refs.as_ref().is_some_and(|refs| refs.missing) || refers_to_itself(table, f))
             .collect();
         let active: Vec<bool> = formulas
             .iter()
@@ -1151,13 +1173,14 @@ impl DocumentCore {
                 if invalid {
                     return true;
                 }
-                let Some(refs) = f.refs.as_deref() else {
+                let Some(refs) = &f.refs else {
                     return false;
                 };
                 !cycle
                     && (f.text == f.last_result
-                        || edited_cell
-                            .is_none_or(|edited| refs.iter().any(|&r| covers(table, edited, r))))
+                        || edited_cell.is_none_or(|edited| {
+                            refs.cells.iter().any(|&r| covers(table, edited, r))
+                        }))
             })
             .collect();
         // 오류로 정해진 식은 먼저 적어, 그 셀을 읽는 앞쪽 식도 새 글로 계산한다.
@@ -1183,6 +1206,7 @@ impl DocumentCore {
                     &cells.context(formula.row, formula.col),
                     &|c, r| cells.value(c, r, &formulas, &results),
                     &|c, r, dir| cells.same_direction(c, r, dir),
+                    &|c, r| cells.exists(c, r),
                 );
                 let Ok((_, text)) = result_text(evaluated, &formula.result_format) else {
                     continue;

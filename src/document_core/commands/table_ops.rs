@@ -543,6 +543,11 @@ impl DocumentCore {
             para: parent_para_idx,
             ctrl: control_idx,
         });
+        self.recalculate_formulas_after_row_delete(
+            section_idx,
+            parent_para_idx,
+            &[(control_idx, 0, 0)],
+        )?;
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"rowCount\":{},\"colCount\":{}",
             row_count, col_count

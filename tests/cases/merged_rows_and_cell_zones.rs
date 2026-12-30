@@ -777,7 +777,7 @@ fn formulas_read_the_same_cells_after_empty_rows_are_dropped() {
         (16, "=A4+B4", "=A3+B3"),
         (17, "=SUM(A4:C4)", "=SUM(A3:C3)"),
         (18, "=SUM(A1:C5)", "=SUM(A1:C4)"),
-        (19, "=A3+B4", "=0+B3"),
+        (19, "=A3+B4", "=A7+B3"),
     ];
     for (index, formula, _) in &formulas {
         core.set_table_cell_formula(0, para, control, *index, formula, "%g,")
@@ -799,7 +799,7 @@ fn formulas_read_the_same_cells_after_empty_rows_are_dropped() {
     core.recalculate_table_formulas(0, para, control, None, true)
         .unwrap();
     let before = values(&core);
-    assert_eq!(before, ["30", "60", "66", "20", ""]);
+    assert_eq!(before, ["30", "60", "66", "잘못된 계산식", ""]);
     for bytes in [
         core.export_hwp_native().unwrap(),
         core.export_hwpx_native().unwrap(),
@@ -962,7 +962,7 @@ fn old_file(name: &str) -> (DocumentCore, usize, usize) {
 }
 
 /// 이전 판의 HWP에는 앞 두 줄을 합친 셀 하나 때문에 셀이 없는 줄이 있다. 그 줄과 상관없는 편집을 해도 계산식은
-/// 같은 셀을 읽고, 빈 셀을 세지 않는 함수의 값과 오류도 그대로다.
+/// 같은 셀을 읽고, 가려진 A2를 하나로 가리킨 식은 그 줄을 지워도 한글 2024처럼 오류다.
 #[test]
 fn formulas_of_an_old_hwp_survive_unrelated_edits() {
     let formulas = |core: &DocumentCore| {
@@ -981,10 +981,10 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
             .collect::<Vec<_>>()
     };
     let want = [
-        ("=MIN(A4)+COUNT(B4)", "11"),
+        ("=MIN(A7,A4)+COUNT(A7:C7,B4)", "잘못된 계산식"),
         ("=MAX(A7)", "잘못된 계산식"),
         ("=A4+B4", "30"),
-        ("=PRODUCT(B4)", "20"),
+        ("=PRODUCT(A7,B4)", "잘못된 계산식"),
     ]
     .map(|(formula, text)| (formula.to_string(), text.to_string()));
     type Edit = fn(&mut DocumentCore, usize, usize);
@@ -1015,8 +1015,8 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
     }
 }
 
-/// 이전 판에서 첫 두 줄을 칸마다 합쳐 둘째 줄에 셀이 없다. 자기 셀을 참조하게 된 식은 그 줄을 지워도 오류로 남고,
-/// 서로 참조하는 식은 결과를 바꾸지 않는다. 합친 셀에 가려진 다른 자리를 읽던 식은 그대로 계산한다.
+/// 이전 판에서 첫 두 줄을 칸마다 합쳐 둘째 줄에 셀이 없다. 자기 셀을 참조하게 된 식과 합친 셀에 가려진 자리를 하나로
+/// 가리킨 식은 그 줄을 지워도 오류로 남는다. E1 `=SUM(F2,E3)`가 오류라 F1 `=E1+1`은 순환이 아니고 1이다.
 #[test]
 fn formulas_of_an_old_hwp_that_refer_back_get_no_number() {
     let (mut core, para, control) = old_file("old-formulas-referring-back.hwp");
@@ -1036,7 +1036,7 @@ fn formulas_of_an_old_hwp_that_refer_back_get_no_number() {
         .map(|cell| cell.paragraphs[0].text.as_str())
         .collect();
     let wrong = "잘못된 계산식";
-    assert_eq!(texts, [wrong, wrong, wrong, wrong, "50", "51", "712"]);
+    assert_eq!(texts, [wrong, wrong, wrong, wrong, wrong, "1", wrong]);
 }
 
 /// 한글 2024는 A4만 받은 여섯 함수가 가리키던 셀이 없으면(행을 지움, 윗셀에 합침, 표 밖 주소) 식의 글은 두고 다시
@@ -1350,4 +1350,35 @@ fn zones_outside_the_table_are_clipped_on_save() {
         let saved = DocumentCore::from_bytes(&bytes).unwrap();
         assert_eq!(grid(&saved).2, [(1, 0, 2, 1)]);
     }
+}
+
+/// 셀 안의 표도 행을 지우면 바로 다시 계산한다. 손으로 고친 결과는 그대로 둔다.
+#[test]
+fn deleting_a_row_of_a_nested_table_recalculates_its_formulas() {
+    let (mut core, para, outer) = new_table(1, 1);
+    let inner = table_in_cell(&mut core, para, &outer, 3, 2);
+    let at = |cell: usize| {
+        let mut path = inner.clone();
+        path.last_mut().unwrap().1 = cell;
+        path
+    };
+    for (cell, text) in [(0, "1"), (2, "2"), (4, "4")] {
+        core.insert_text_in_cell_by_path(0, para, &at(cell), 0, text)
+            .unwrap();
+    }
+    for (cell, formula) in [(1, "=SUM(A1:A3)"), (3, "=SUM(A1:A2)")] {
+        core.set_table_cell_formula_by_path(0, para, &at(cell), None, formula, "%g")
+            .unwrap();
+    }
+    core.insert_text_in_cell_by_path(0, para, &at(3), 1, "9")
+        .unwrap();
+    core.delete_table_row_by_path_native(0, para, &inner, 2)
+        .unwrap();
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    let table = found.into_iter().find(|t| t.col_count == 2).unwrap();
+    let texts: Vec<_> = (table.cells.iter())
+        .map(|cell| cell.paragraphs[0].text.as_str())
+        .collect();
+    assert_eq!(texts, ["1", "3", "2", "39"]);
 }
