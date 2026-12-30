@@ -423,8 +423,8 @@ mod tests {
                 Some("=MIN(A65536, A65536)+MAX(A65536)"),
             ),
             ("=SUM(A2)", Some("=SUM(A65536)")),
-            ("=+count((a5))", Some("=+count((a5))")),
-            ("=PRODUCT(+B2)", Some("=PRODUCT(+B5)")),
+            ("=+count((a5))", Some("=+count((a65536))")),
+            ("=PRODUCT(+B2)", Some("=PRODUCT(+B65536)")),
             ("=MAX(A3)", Some("=MAX(A2)")),
             (
                 "=COUNT(A2)+AVG(A2:C2)+PRODUCT(A5,A2)",
