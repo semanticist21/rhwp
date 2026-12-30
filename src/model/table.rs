@@ -2023,14 +2023,6 @@ impl Table {
     /// 행 점유와 간격의 합. `occupied`면 편집 전의 실제 점유로, 저장 높이보다 내용으로 자란 행(새 표의
     /// 최소 셀 높이 등)도 그린 높이로 센다.
     fn row_height_sum(&self, drawn_rows: &[HwpUnit], occupied: bool) -> HwpUnit {
-        let rows = self.stored_row_heights(drawn_rows, occupied);
-        let total: u64 =
-            rows.iter().sum::<u64>() + u64::from(self.grid_cell_spacing_hu(self.row_count));
-        total.min(u64::from(HwpUnit::MAX)) as HwpUnit
-    }
-
-    /// 행마다 저장한 높이. 걸친 행보다 큰 병합 셀은 마지막 행을 키운다(`row_height_sum`의 행별 값).
-    fn stored_row_heights(&self, drawn_rows: &[HwpUnit], occupied: bool) -> Vec<u64> {
         let drawn_rows = if drawn_rows.len() == usize::from(self.row_count) {
             drawn_rows
         } else {
@@ -2057,7 +2049,9 @@ impl Table {
             .filter(|cell| cell.row_span > 1 && cell.height < 0x8000_0000)
             .map(|cell| (cell.row, cell.row_span, cell.height));
         self.stretch_for_spans(&mut rows, spans);
-        rows
+        let total: u64 =
+            rows.iter().sum::<u64>() + u64::from(self.grid_cell_spacing_hu(self.row_count));
+        total.min(u64::from(HwpUnit::MAX)) as HwpUnit
     }
 
     /// 병합 셀(시작, 걸친 수, 저장 크기)이 걸친 줄·칸의 합보다 크면 마지막 줄·칸을 모자란 만큼 키운다.

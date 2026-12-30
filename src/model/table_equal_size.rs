@@ -24,7 +24,7 @@ const CROSSING_LINES: &str =
 
 /// 줄마다 셀 수로 똑같이 나눈 크기가 그 줄에서 가장 큰 `needs`를 담는 블록 길이.
 ///
-/// 한컴 2024는 셀 높이를 같게 할 때 행 평균과 글이 가장 많은 셀의 높이 가운데 큰 값을 쓴다. 줄마다 셀 수가 다르면
+/// 한컴 2024는 셀 높이를 같게 할 때 그린 행 높이의 평균과 글이 가장 많은 셀의 높이 가운데 큰 값을 쓴다. 줄마다 셀 수가 다르면
 /// 모든 줄이 나누어떨어지는 길이로 올린다(9282가 필요한 셀이 든 세 칸 줄과 네 칸 줄: 9284씩과 6963씩, 27852).
 fn extent_for_needs(per_line: &[Vec<(usize, usize)>], extent: i64, needs: &[i64]) -> i64 {
     // ponytail: 셀 수가 크게 엇갈려 공배수가 이보다 크면 올리지 않고 끝 셀이 몇 HU를 더 갖는다.
@@ -241,54 +241,13 @@ impl Table {
         bounds: Option<&[i64]>,
         needs: &[i64],
     ) -> Result<Option<(Vec<usize>, Vec<usize>)>, String> {
-        match (axis, bounds) {
-            (CellSizeAxis::Height, Some(drawn)) => {
-                let bounds = self.row_bounds_without_growth(drawn, needs);
-                // 표 높이는 그린 행을 담고 있다. 저장한 높이로 되돌린 행만큼 빼고 시작한다.
-                let height = self.common.height;
-                let growth = drawn.last().unwrap_or(&0) - bounds.last().unwrap_or(&0);
-                self.common.height = (i64::from(height) - growth).max(0) as u32;
-                let result = self.equalize_block(axis, block, &bounds, needs);
-                if !matches!(result, Ok(Some(_))) {
-                    self.common.height = height;
-                }
-                result
-            }
-            (_, Some(bounds)) => self.equalize_block(axis, block, bounds, &[]),
-            (CellSizeAxis::Height, None) => Err("표의 행 경계를 재지 못했습니다".to_string()),
-            (CellSizeAxis::Width, None) => self.equalize_irregular_width_block(block),
+        if let Some(bounds) = bounds {
+            return self.equalize_block(axis, block, bounds, needs);
         }
-    }
-
-    /// 글 때문에 저장한 높이보다 크게 그린 행을 저장한 높이로 되돌린 행 경계. 한컴 2024는 저장한 행 높이의
-    /// 평균과 글이 필요로 하는 높이를 견준다. 표 높이에 맞춰 늘어난 행은 그린 높이를 그대로 쓴다.
-    fn row_bounds_without_growth(&self, drawn: &[i64], needs: &[i64]) -> Vec<i64> {
-        const ROUNDING_HU: i64 = 10;
-        let raw = self.get_raw_row_heights();
-        let stored = self.stored_row_heights(&[], false);
-        let mut rows: Vec<i64> = drawn.windows(2).map(|w| w[1] - w[0]).collect();
-        if rows.len() != raw.len() {
-            return drawn.to_vec();
+        if axis == CellSizeAxis::Height {
+            return Err("표의 행 경계를 재지 못했습니다".to_string());
         }
-        for (cell, &need) in self.cells.iter().zip(needs) {
-            let (s, e) = (
-                usize::from(cell.row),
-                usize::from(cell.row) + usize::from(cell.row_span),
-            );
-            if need <= 0 || e > raw.len() || need + ROUNDING_HU < drawn[e] - drawn[s] {
-                continue;
-            }
-            for row in s..e {
-                if raw[row] > 0 {
-                    rows[row] = rows[row].min(stored[row] as i64);
-                }
-            }
-        }
-        let mut bounds = vec![drawn[0]];
-        for row in rows {
-            bounds.push(bounds[bounds.len() - 1] + row);
-        }
-        bounds
+        self.equalize_irregular_width_block(block)
     }
 
     /// #9767: 같은 논리 열이라도 저장한 너비를 각 행에서 합산하면 물리 경계가

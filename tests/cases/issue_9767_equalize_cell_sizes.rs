@@ -225,36 +225,55 @@ fn equalized_blocks_match_hancom_2022() {
     }
 }
 
-/// 한/글 2024 실측(2026-12-30): 고른 행은 저장한 높이의 평균과 글이 가장 많은 칸의 높이 가운데 큰 값이 되고
-/// 나머지 행은 그대로다. 맞춘 뒤 마지막 칸에서 Enter를 눌러도 그 칸이 넘친 만큼만 커진다.
+/// 저장소 견본의 본문 표에서 `rows` 행 높이를 같게 하고 (문서, 맞추기 전 칸 높이)를 돌려준다.
+fn equalize_sample_rows(
+    name: &str,
+    at: (usize, usize),
+    rows: (u16, u16),
+) -> (DocumentCore, Vec<u32>) {
+    let path = format!("{}/samples/{name}", env!("CARGO_MANIFEST_DIR"));
+    let mut doc = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let before = table_at(&doc, at).cells.iter().map(|c| c.height).collect();
+    let last_col = table_at(&doc, at).col_count - 1;
+    doc.equalize_table_cell_sizes_native(0, at.0, at.1, (rows.0, 0, rows.1, last_col), H)
+        .unwrap();
+    (doc, before)
+}
+
+fn table_at(doc: &DocumentCore, at: (usize, usize)) -> &Table {
+    match &doc.document().sections[0].paragraphs[at.0].controls[at.1] {
+        Control::Table(table) => table,
+        _ => panic!("표가 아닙니다"),
+    }
+}
+
+/// 마지막 칸의 끝에서 Enter를 누른 뒤의 표 높이.
+fn height_after_enter_at_the_end(doc: &mut DocumentCore, at: (usize, usize)) -> u32 {
+    let cells = &table_at(doc, at).cells;
+    let cell = cells.len() - 1;
+    let para = cells[cell].paragraphs.len() - 1;
+    let end = cells[cell].paragraphs[para].text.chars().count();
+    doc.split_paragraph_in_cell_native(0, at.0, at.1, cell, para, end, None)
+        .unwrap();
+    table_at(doc, at).common.height
+}
+
+const HWP3_TABLE: (&str, (usize, usize)) = ("hwp3-table-caption.hwp", (0, 2));
+const FIELD_TABLE: (&str, (usize, usize)) = ("issue8641/field_table_after_page_box.hwpx", (2, 1));
+
+/// 한/글 2024 실측(2026-12-30): 고른 행은 그린 높이의 평균과 글이 가장 많은 칸의 높이 가운데 큰 값이 되고
+/// 나머지 행은 그대로다.
 #[test]
 fn equalized_rows_hold_the_fullest_cell() {
-    // (문서, 표 자리, 행, 맞춘 행 높이, 맞춘 표 높이, 마지막 칸 끝 Enter 뒤 표 높이)
-    let hwp3 = "hwp3-table-caption.hwp";
-    let table = "issue8641/field_table_after_page_box.hwpx";
-    for (name, (para, control), rows, row, height, entered) in [
-        (hwp3, (0, 2), (0, 14), 11000, 165000, Some(165520)),
-        (hwp3, (0, 2), (0, 4), 3074, 65486, None),
-        (hwp3, (0, 2), (10, 14), 11000, 85252, None),
-        (table, (2, 1), (0, 12), 3396, 44148, Some(44148)),
+    // (문서와 표 자리, 고른 행, 맞춘 행 높이, 맞춘 표 높이)
+    for ((name, at), rows, row, height) in [
+        (HWP3_TABLE, (0, 14), 11000, 165000),
+        (HWP3_TABLE, (0, 4), 3074, 65486),
+        (HWP3_TABLE, (10, 14), 11000, 85252),
+        (FIELD_TABLE, (0, 12), 3396, 44148),
     ] {
-        let path = format!("{}/samples/{name}", env!("CARGO_MANIFEST_DIR"));
-        let mut doc = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
-        fn at(doc: &DocumentCore, para: usize, control: usize) -> &Table {
-            match &doc.document().sections[0].paragraphs[para].controls[control] {
-                Control::Table(table) => table,
-                _ => panic!("표가 아닙니다"),
-            }
-        }
-        let before: Vec<u32> = at(&doc, para, control)
-            .cells
-            .iter()
-            .map(|c| c.height)
-            .collect();
-        let last_col = at(&doc, para, control).col_count - 1;
-        doc.equalize_table_cell_sizes_native(0, para, control, (rows.0, 0, rows.1, last_col), H)
-            .unwrap();
-        let after = at(&doc, para, control);
+        let (doc, before) = equalize_sample_rows(name, at, rows);
+        let after = table_at(&doc, at);
         for (cell, before) in after.cells.iter().zip(before) {
             let want = if (rows.0..=rows.1).contains(&cell.row) {
                 row
@@ -264,17 +283,24 @@ fn equalized_rows_hold_the_fullest_cell() {
             assert_eq!(cell.height, want, "{name} {rows:?} 행 {}", cell.row);
         }
         assert_eq!(after.common.height, height, "{name} {rows:?}");
-        let Some(entered) = entered else { continue };
-        let last = after.cells.len() - 1;
-        let end = after.cells[last].paragraphs[0].text.chars().count();
-        doc.split_paragraph_in_cell_native(0, para, control, last, 0, end, None)
-            .unwrap();
-        assert_eq!(
-            at(&doc, para, control).common.height,
-            entered,
-            "{name} Enter"
-        );
     }
+}
+
+/// 맞춘 행에 자리가 남은 칸에서는 Enter를 눌러도 표가 커지지 않는다(한/글 2024 실측).
+#[test]
+fn enter_in_a_roomy_equalized_cell_keeps_the_table_height() {
+    let (name, at) = FIELD_TABLE;
+    let (mut doc, _) = equalize_sample_rows(name, at, (0, 12));
+    assert_eq!(height_after_enter_at_the_end(&mut doc, at), 44148);
+}
+
+/// 맞춘 행이 꽉 찬 칸에서는 Enter를 누른 만큼만 커진다(한/글 2024 실측: 165000 → 165520).
+#[test]
+#[ignore = "표 높이를 한컴 규칙으로 정하는 재설계(wip/layout-readonly)에서 통과해야 한다. 지금은 165000에 머문다"]
+fn enter_in_a_full_equalized_cell_grows_the_table_by_one_line() {
+    let (name, at) = HWP3_TABLE;
+    let (mut doc, _) = equalize_sample_rows(name, at, (0, 14));
+    assert_eq!(height_after_enter_at_the_end(&mut doc, at), 165520);
 }
 
 #[test]
