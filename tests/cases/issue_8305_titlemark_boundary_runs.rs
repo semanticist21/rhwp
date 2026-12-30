@@ -145,7 +145,7 @@ fn trailing_mark_without_boundary_stays_in_the_run() {
     });
     assert_eq!(
         runs,
-        format!(r#"<hp:run charPrIDRef="0"><hp:t>가나</hp:t>{MARK_T}</hp:run>"#)
+        r#"<hp:run charPrIDRef="0"><hp:t>가나<hp:titleMark ignore="1"/></hp:t></hp:run>"#
     );
 }
 

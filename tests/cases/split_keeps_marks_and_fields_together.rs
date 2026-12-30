@@ -331,6 +331,9 @@ fn a_stray_slot_does_not_empty_a_field_in_hwpx() {
         for offset in &mut broken.char_offsets[3..] {
             *offset += 8;
         }
+        for range in &mut broken.field_ranges {
+            range.end_pos += 8;
+        }
         broken.char_count += 8;
         let bytes = rhwp::serializer::hwpx::serialize_hwpx(&document).unwrap();
         let reopened = DocumentCore::from_bytes(&bytes).unwrap();

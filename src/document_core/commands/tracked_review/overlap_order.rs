@@ -334,7 +334,7 @@ fn erased(before: &[Token], span: (usize, usize), who: &str) -> Vec<Option<Token
     out
 }
 
-fn random_edits(seed: u64) -> Result<usize, String> {
+fn random_edits(seed: u64) -> Result<Vec<String>, String> {
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     for _ in 0..8 {
         dice.roll(2);
@@ -343,7 +343,7 @@ fn random_edits(seed: u64) -> Result<usize, String> {
     let base: String = syllables.by_ref().take(3 + dice.roll(4)).collect();
     let mut doc = Doc::new(&base);
     let mut log = vec![base];
-    let (mut links, mut marked, mut refused) = (0, false, 0);
+    let (mut links, mut marked, mut refused) = (0, false, Vec::new());
     for _ in 0..4 + dice.roll(8) {
         let before = read(&doc.0);
         let count = letters(&before).len();
@@ -419,7 +419,10 @@ fn random_edits(seed: u64) -> Result<usize, String> {
         match done {
             Ok(true) => {}
             Ok(false) => return fail("차례가 바뀌었다", &doc.0),
-            Err(_) if read(&doc.0) == before => refused += 1,
+            Err(_) if read(&doc.0) == before => {
+                let edit = log.last().unwrap();
+                refused.push(format!("{seed} {edit} | {}", line(&before)));
+            }
             Err(_) => return fail("거절한 편집이 문단을 바꿨다", &doc.0),
         }
         let now = read(&doc.0);
@@ -477,7 +480,7 @@ fn random_edits_keep_the_order_of_every_other_slot() {
     let until = from + number("TRACKED_SEEDS").unwrap_or(120);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
     let next = std::sync::atomic::AtomicU64::new(from);
-    let found = std::sync::Mutex::new((Vec::new(), 0));
+    let found = std::sync::Mutex::new((Vec::new(), Vec::new()));
     std::thread::scope(|scope| {
         for _ in 0..threads {
             let work = || loop {
@@ -489,7 +492,7 @@ fn random_edits_keep_the_order_of_every_other_slot() {
                 let ran = ran.unwrap_or_else(|_| Err("panic".into()));
                 let mut found = found.lock().unwrap();
                 match ran {
-                    Ok(refused) => found.1 += refused,
+                    Ok(refused) => found.1.extend(refused),
                     Err(why) => found.0.push((seed, why)),
                 }
             };
@@ -499,7 +502,14 @@ fn random_edits_keep_the_order_of_every_other_slot() {
     });
     let (mut wrong, refused) = found.into_inner().unwrap();
     wrong.sort();
-    println!("답 거절한 편집 {refused}, 틀린 씨앗 {}", wrong.len());
+    println!(
+        "답 거절한 편집 {}, 틀린 씨앗 {}",
+        refused.len(),
+        wrong.len()
+    );
+    for edit in refused.iter().take(60) {
+        println!("답 거절 {edit}");
+    }
     for (seed, why) in wrong.iter().take(80) {
         println!("답 {seed} {why}");
     }

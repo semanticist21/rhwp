@@ -2175,9 +2175,10 @@ impl Paragraph {
             matches!(self.controls.get(self.field_ranges[ri].control_idx),
                 Some(Control::Field(f)) if f.field_type == kind)
         };
-        // 빈 링크와 빈 메모(캐럿 자리 메모)는 친 글을 품지 않는다.
+        // 빈 링크와 빈 메모(캐럿 자리 메모), 끝 바깥 캐럿에서 치는 빈 누름틀은 친 글을 품지 않는다.
         let holds_nothing = |ri: usize| {
-            is(ri, FieldType::Hyperlink)
+            !caret.fills_empty
+                || is(ri, FieldType::Hyperlink)
                 || is_memo_control(self.controls.get(self.field_ranges[ri].control_idx))
         };
         let first_empty = (edges.iter().enumerate())
