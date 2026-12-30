@@ -555,7 +555,7 @@ fn missing_picture_names_are_bounded() {
     assert!(parsed
         .missing_parts
         .iter()
-        .all(|name| name.chars().count() <= 260));
+        .all(|name| name.chars().count() <= 1000));
 }
 
 #[test]

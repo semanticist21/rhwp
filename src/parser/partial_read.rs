@@ -13,7 +13,7 @@ thread_local! {
 
 /// 이름을 적는 빠진 파일 수와 이름의 글자 수. 이름은 파일에서 온 믿을 수 없는 값이다.
 const MOST_NAMED: usize = 1000;
-const LONGEST_NAME: usize = 260;
+const LONGEST_NAME: usize = 1000;
 
 /// 읽지 못한 내용을 건너뛰었다고 남긴다.
 pub(crate) fn mark(what: std::fmt::Arguments<'_>) {
