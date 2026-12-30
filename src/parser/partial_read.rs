@@ -3,11 +3,12 @@
 //! 파서 여러 층이 읽지 못한 곳을 건너뛰고 나머지를 살린다. 그 사실을 잃으면 사용자가 빠진 내용을 모른 채
 //! 원본에 덮어쓰므로, 문서를 여는 쪽이 [`Scope`]로 모아 `ParsedDocument::partially_read`에 남긴다.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 
 thread_local! {
     static SKIPPED: Cell<bool> = const { Cell::new(false) };
+    static MISSING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// 읽지 못한 내용을 건너뛰었다고 남긴다.
@@ -16,22 +17,37 @@ pub(crate) fn mark(what: std::fmt::Arguments<'_>) {
     SKIPPED.with(|skipped| skipped.set(true));
 }
 
+/// 패키지 파일 `part`의 내용을 하나도 읽지 못했다고 이름과 함께 남긴다.
+pub(crate) fn mark_missing(part: &str, reason: &dyn std::fmt::Display) {
+    mark(format_args!("{part}: {reason}"));
+    MISSING.with_borrow_mut(|missing| missing.push(part.to_owned()));
+}
+
 /// 문서 하나를 여는 범위. 끼워 넣은 문서를 열어도 바깥 문서의 표시를 지키고, 오류로 끝나도 새지 않는다.
-pub(crate) struct Scope(bool);
+pub(crate) struct Scope(bool, Vec<String>);
 
 impl Scope {
     pub(crate) fn enter() -> Self {
-        Self(SKIPPED.with(|skipped| skipped.replace(false)))
+        Self(SKIPPED.replace(false), MISSING.take())
     }
 
     pub(crate) fn partially_read(&self) -> bool {
         SKIPPED.with(Cell::get)
     }
+
+    /// 읽지 못한 패키지 파일의 이름. 여러 구역이 함께 쓰는 파일도 한 번만 적는다.
+    pub(crate) fn missing_parts(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut parts = MISSING.with_borrow(Vec::clone);
+        parts.retain(|part| seen.insert(part.clone()));
+        parts
+    }
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        SKIPPED.with(|skipped| skipped.set(self.0));
+        SKIPPED.set(self.0);
+        MISSING.set(std::mem::take(&mut self.1));
     }
 }
 

@@ -14,6 +14,7 @@
 use std::io::{self, Cursor, Read};
 use zip::ZipArchive;
 
+use super::package_paths::{same_entry_path, section_number, strip_package_folder};
 use super::HwpxError;
 
 pub(super) const CONTENT_MANIFEST_PATH: &str = "Contents/content.hpf";
@@ -38,6 +39,23 @@ pub(crate) fn has_required_package_entries(data: &[u8]) -> bool {
                     .flatten()
                     .any(|name| same_entry_path(&name, path))
         })
+}
+
+/// ZIP이 HWPX 패키지인가. 필수 엔트리가 하나 없거나 폴더 하나에 통째로 들어 있어도 본문 구역이 있으면 연다.
+pub(crate) fn is_package(data: &[u8]) -> bool {
+    let Ok(archive) = ZipArchive::new(Cursor::new(data)) else {
+        return false;
+    };
+    let mut names: Vec<String> = archive
+        .file_names()
+        .flatten()
+        .map(|name| name.into_owned())
+        .collect();
+    strip_package_folder(&mut names);
+    names.iter().any(|name| section_number(name).is_some())
+        || [CONTENT_MANIFEST_PATH, DOCUMENT_HEADER_PATH]
+            .iter()
+            .all(|path| names.iter().any(|name| same_entry_path(name, path)))
 }
 
 /// XML 엔트리(section, header, content.hpf 등) 엔트리당 압축 해제 상한.
@@ -187,21 +205,12 @@ fn escape_bare_ampersands(xml: String) -> String {
     out
 }
 
-/// 두 엔트리 경로가 구분자·대소문자·앞 `/`·`./` 표기만 다른가.
-pub(super) fn same_entry_path(name: &str, path: &str) -> bool {
-    let normal = |path: &str| {
-        let path = path.replace('\\', "/").to_ascii_lowercase();
-        path.trim_start_matches("./")
-            .trim_start_matches('/')
-            .to_owned()
-    };
-    normal(name) == normal(path)
-}
-
 /// HWPX ZIP 컨테이너 리더
 pub struct HwpxReader {
     archive: ZipArchive<Cursor<Vec<u8>>>,
+    /// 폴더 하나에 든 패키지면 그 폴더를 뗀 이름이다. 차례는 아카이브 인덱스와 같다.
     file_names: Vec<String>,
+    pub(super) in_folder: bool,
     xml_read_remaining: usize,
     reservation: Option<std::sync::Arc<dyn crate::storage::Reservation>>,
 }
@@ -248,9 +257,11 @@ impl HwpxReader {
             }
             file_names.push(name.into_owned());
         }
+        let in_folder = strip_package_folder(&mut file_names);
         Ok(HwpxReader {
             archive,
             file_names,
+            in_folder,
             xml_read_remaining: MAX_TOTAL_XML_BYTES,
             reservation,
         })
@@ -394,13 +405,21 @@ impl HwpxReader {
     fn file_index(&self, path: &str) -> Result<usize, HwpxError> {
         // zip 9의 이름 조회는 raw bytes를 비교한다. UTF-8 경로는 기존 빠른
         // 조회를 쓰고, CP437 등 디코딩된 경로는 같은 디렉터리 순서의 인덱스로 읽는다.
-        self.archive
-            .index_for_name(path)
+        // 폴더를 뗀 패키지는 원래 이름으로 찾으면 폴더 밖 엔트리를 집는다.
+        (!self.in_folder)
+            .then(|| self.archive.index_for_name(path))
+            .flatten()
             .or_else(|| self.file_names.iter().position(|name| name == path))
             .or_else(|| {
-                self.file_names
+                // 표기만 다른 이름이 둘이면 고르지 않는다.
+                let mut same = self
+                    .file_names
                     .iter()
-                    .position(|name| same_entry_path(name, path))
+                    .enumerate()
+                    .filter(|(_, name)| same_entry_path(name, path));
+                same.next()
+                    .filter(|_| same.next().is_none())
+                    .map(|(index, _)| index)
             })
             .ok_or_else(|| HwpxError::MissingFile(path.into()))
     }

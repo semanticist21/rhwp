@@ -10,9 +10,10 @@ use std::io::Cursor;
 use flate2::{Decompress, FlushDecompress, Status};
 use zip::ZipArchive;
 
+use super::package_paths::{same_entry_path, section_number};
 use super::reader::{
-    has_required_package_entries, same_entry_path, CONTENT_MANIFEST_PATH, DOCUMENT_HEADER_PATH,
-    MAX_TOTAL_XML_BYTES, MAX_XML_SIZE,
+    has_required_package_entries, CONTENT_MANIFEST_PATH, DOCUMENT_HEADER_PATH, MAX_TOTAL_XML_BYTES,
+    MAX_XML_SIZE,
 };
 use crate::parser::partial_read;
 
@@ -190,16 +191,6 @@ fn from_local_headers(data: &[u8]) -> Option<Repaired> {
     })
 }
 
-/// `Contents/section<번호>.xml`의 번호.
-fn section_number(name: &str) -> Option<u32> {
-    name.to_ascii_lowercase()
-        .replace('\\', "/")
-        .strip_prefix("contents/section")?
-        .strip_suffix(".xml")?
-        .parse()
-        .ok()
-}
-
 /// raw deflate를 끝까지 풀어 (CRC-32, 압축 크기, 푼 크기)를 잰다. 끝나지 않거나 `budget`을 넘으면 `None`이다.
 fn inflate(data: &[u8], budget: &mut usize) -> Option<(u32, u32, u32)> {
     let mut decoder = Decompress::new(false);
@@ -228,7 +219,7 @@ fn inflate(data: &[u8], budget: &mut usize) -> Option<(u32, u32, u32)> {
 }
 
 /// 잃어버린 `content.hpf` 대신 남은 엔트리로 만든 선언. 본문은 그림을 확장자를 뺀 파일 이름으로 가리킨다.
-fn content_manifest(names: impl Iterator<Item = String>) -> String {
+pub(super) fn content_manifest(names: impl Iterator<Item = String>) -> String {
     let mut sections = Vec::new();
     let mut items = String::new();
     for name in names {
@@ -238,10 +229,11 @@ fn content_manifest(names: impl Iterator<Item = String>) -> String {
         if stem.is_empty() {
             continue; // 폴더 엔트리
         }
-        let media = match (folder, extension.to_ascii_lowercase().as_str()) {
-            ("Contents", "xml") => "application/xml".to_owned(),
-            ("BinData", "ole") => "application/ole".to_owned(),
-            ("BinData", extension) => format!("image/{extension}"),
+        let folder = folder.trim_start_matches(['.', '/']).to_ascii_lowercase();
+        let media = match (folder.as_str(), extension.to_ascii_lowercase().as_str()) {
+            ("contents", "xml") => "application/xml".to_owned(),
+            ("bindata", "ole") => "application/ole".to_owned(),
+            ("bindata", extension) => format!("image/{extension}"),
             _ => continue,
         };
         let escape = |text: &str| quick_xml::escape::escape(text).into_owned();

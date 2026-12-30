@@ -534,6 +534,8 @@ pub struct DocumentCore {
     pub(crate) source_format: crate::parser::FileFormat,
     /// 손상된 곳을 빼고 읽을 수 있는 부분만 연 문서인지.
     pub(crate) partially_read: bool,
+    /// 내용을 하나도 읽지 못한 패키지 파일의 이름.
+    pub(crate) missing_parts: Vec<String>,
     /// HML 입력에서만 유지되는 버전·인코딩·손실 진단.
     pub(crate) hml_metadata: Option<crate::parser::HmlImportMetadata>,
     /// PDF 가져오기 당시의 원본 쪽 대응·미지원 진단. 편집 후 현재 페이지 번호와 구분한다.
@@ -1154,6 +1156,7 @@ impl DocumentCore {
             para_offset: Vec::new(),
             source_format: crate::parser::FileFormat::Hwp,
             partially_read: false,
+            missing_parts: Vec::new(),
             hml_metadata: None,
             #[cfg(feature = "pdf-import")]
             pdf_metadata: None,
