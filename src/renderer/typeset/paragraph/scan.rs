@@ -559,7 +559,7 @@ pub(in crate::renderer::typeset) fn stored_body_reset_fragment_matches_current_f
     if (page.profile.session_edited()
         && (!page.profile.hwp5_stored_pagination_layout()
             || !para.controls.is_empty()
-            || para.stored_flow_shifted
+            || para.flow_moved()
             || para.rebuilt_source_line_frame))
         // 앞선 재조판 이력만으로 현재 저장 조각의 소유를 버리지 않는다.
         // 아래에서 현재 실제 원점과 저장 첫 줄의 일치, 편집되지 않은

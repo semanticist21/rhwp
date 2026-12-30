@@ -686,7 +686,7 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
                 if flows_in_line
                     && paragraphs
                         .get(*para_index)
-                        .is_some_and(|para| para.stored_flow_shifted) =>
+                        .is_some_and(|para| para.flow_moved()) =>
             {
                 *para_index
             }
@@ -698,7 +698,7 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
             return false;
         };
         // 표 높이 편집으로 옮긴 저장 줄도 옛 쪽 구성을 보장하지 않는다.
-        if para.stored_flow_shifted || crate::renderer::para_has_no_stored_line_segs(para) {
+        if para.flow_moved() || crate::renderer::para_has_no_stored_line_segs(para) {
             let boundary_matches_actual_flow = paragraphs.get(para_idx).is_some_and(|current| {
                 !current.stored_text_partition_is_dirty()
                     && crate::renderer::typeset::stored_vpos_restarts_near_body_top(current)

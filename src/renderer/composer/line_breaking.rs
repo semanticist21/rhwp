@@ -10222,7 +10222,8 @@ pub(crate) fn recalculate_section_vpos(
         SectionReflowStart {
             previous: start_stored_end.into(),
             retained_origin: None,
-            reflow_overflowed_pages: true,
+            reflow_moved_pages: true,
+            moved_above: None,
         },
         styles,
         dpi,
@@ -10246,7 +10247,8 @@ pub(crate) fn recalculate_loaded_section_vpos(
         SectionReflowStart {
             previous: start_stored_end.into(),
             retained_origin: None,
-            reflow_overflowed_pages: false,
+            reflow_moved_pages: false,
+            moved_above: None,
         },
         styles,
         dpi,
@@ -10257,32 +10259,22 @@ pub(crate) fn recalculate_loaded_section_vpos(
 pub(crate) struct SectionReflowStart {
     pub(crate) previous: ParagraphFlowState,
     pub(crate) retained_origin: Option<i32>,
-    /// 편집이 흐름을 본문 바닥 너머로 민 쪽의 저장 원점을 흐름에 잇는다.
-    pub(crate) reflow_overflowed_pages: bool,
+    /// 편집으로 흐름이 옮겨진 자리 아래의 저장 쪽 원점을 흐름에 잇는다.
+    pub(crate) reflow_moved_pages: bool,
+    /// 시작 문단은 고치지 않았고 그 위 흐름의 끝(`previous`)만 이만큼 옮겨졌다.
+    pub(crate) moved_above: Option<i32>,
 }
 
-/// 한 단 가로쓰기 본문 구역의 본문 높이(HWPUNIT). 구역 정의가 없는 문단 목록(셀·글상자)이나
-/// 다단·세로쓰기 구역은 저장 원점이 단 경계일 수 있어 None이다.
-pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32> {
-    if paragraphs
-        .iter()
-        .flat_map(|paragraph| &paragraph.controls)
-        .any(|control| matches!(control, Control::ColumnDef(def) if def.column_count > 1))
-    {
-        return None;
-    }
+/// 한 단 가로쓰기 본문 구역인가. 구역 정의가 없는 문단 목록(셀·글상자)이나 다단·세로쓰기 구역의 저장 원점은
+/// 단 경계일 수 있어 아니다.
+fn is_single_column_body(paragraphs: &[Paragraph]) -> bool {
+    let several =
+        |control: &Control| matches!(control, Control::ColumnDef(def) if def.column_count > 1);
+    let horizontal = |control: &Control| matches!(control, Control::SectionDef(def) if def.page_def.body_text_direction == 0);
     paragraphs
-        .first()?
-        .controls
-        .iter()
-        .find_map(|control| match control {
-            Control::SectionDef(def) if def.page_def.body_text_direction == 0 => Some(
-                crate::model::page::PageAreas::from_page_def(&def.page_def)
-                    .body_area
-                    .height(),
-            ),
-            _ => None,
-        })
+        .first()
+        .is_some_and(|first| first.controls.iter().any(horizontal))
+        && !(paragraphs.iter().flat_map(|paragraph| &paragraph.controls)).any(several)
 }
 
 pub(crate) fn recalculate_section_vpos_with_start(
@@ -10299,13 +10291,9 @@ pub(crate) fn recalculate_section_vpos_with_start(
     if paragraphs.is_empty() || start_para >= paragraphs.len() {
         return;
     }
-    // 한컴은 위에서 넣은 내용만큼 뒤 쪽을 다시 흘린다. 편집으로 옮긴 줄이 본문 바닥을 넘으면
-    // 그 뒤 저장 쪽 원점(되감김)은 옛 쪽 경계일 뿐이므로 보존하지 않고 흐름에 잇는다.
-    // 바닥 안에 머문 이동은 옛 경계가 그대로 맞으므로 종전처럼 보존한다.
-    let overflow_bottom = start
-        .reflow_overflowed_pages
-        .then(|| single_column_body_height(paragraphs))
-        .flatten();
+    // 저장된 자동 쪽 시작은 위 내용이 그대로일 때만 쪽을 연다. 한컴 2024는 위 흐름이 옮겨지면 사용자가 나눈
+    // 자리까지 모두 다시 흘린다(2026-12-30 측정). 저장 쪽 원점(되감김)도 보존하지 않고 흐름에 잇는다.
+    let flows_freely = start.reflow_moved_pages && is_single_column_body(paragraphs);
 
     // 문단 경계 gap (HWPUNIT) = 앞 문단 spacing_after + 뒤 문단 spacing_before.
     // recalculate_cell_paragraph_vpos 의 boundary_gaps 와 동일 산식.
@@ -10373,12 +10361,16 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut orig_prev_end: Option<i32> = prev_idx.and_then(|pp| seg_end(&paragraphs[pp]));
     // 직전 문단이 이번 편집의 변조 대상이었는가 + 직전 문단에 적용된 delta.
     let mut prev_modified = false;
-    let mut prev_delta: i32 = 0;
+    let mut prev_delta: i32 = start.moved_above.unwrap_or(0);
+    if start.moved_above.is_some() {
+        orig_prev_end = start_stored_end.or(orig_prev_end);
+        next_vpos = orig_prev_end.unwrap_or(0).saturating_add(prev_delta);
+    }
     // 직전 줄 보유 문단과 현재 문단 사이에 저장 줄이 없는 문단이 있었는가.
     let mut skipped_unlined = false;
     // start_para 에서 이어지는 변조 구간 안인가 — 구간 뒤 첫 원본 문단에서 false 가 된다.
-    let mut in_start_run = true;
-    // 이번 재계산에서 바닥을 넘겨 흐름에 이은 첫 저장 쪽 원점의 편집 이동량.
+    let mut in_start_run = start.moved_above.is_none();
+    // 이번 재계산에서 흐름에 이은 첫 저장 쪽 원점의 편집 이동량.
     // 그 뒤로 옮긴 문단은 저장 좌표를 기록해 두고, 같은 이동을 되돌리면 복원한다.
     let mut event_shift: Option<i32> = None;
     // 저장 좌표로 복원하는 중인 이동량. 기록이 이어지는 동안 같은 이동으로 복원한다.
@@ -10407,7 +10399,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
             continue;
         }
 
-        let para_modified = pi == start_para || is_ignored(pi);
+        let para_modified = (pi == start_para && start.moved_above.is_none()) || is_ignored(pi);
         let current_start = paragraphs[pi].line_segs[0].vertical_pos;
         let is_original_lineseg =
             paragraphs[pi].line_segs[0].tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
@@ -10482,34 +10474,26 @@ pub(crate) fn recalculate_section_vpos_with_start(
             });
         let retained_start =
             pi == start_para && !is_ignored(pi) && start.retained_origin == Some(current_start);
-        // 편집이 앞 문단을 아래로 밀어 바닥을 넘겼으면 이 저장 쪽 원점은 옛 경계다.
+        // 편집이 앞 문단을 옮겼으면 이 저장 쪽 원점은 옛 경계다.
         // 명시적 쪽·단·구역 나눔은 내용 이동과 무관하므로 그대로 둔다. 파서가 HWP3 자연 쪽
-        // 경계에서 승격한 합성 쪽 나눔은 저장 당시 쪽 끝일 뿐이라 같은 옛 경계로 본다. 두면
-        // 넘친 앞 문단만 든 쪽이 생기고, 합성 나눔을 쓰지 않는 HWP 저장본과 쪽 수가 갈린다.
-        let stale_shift = if is_reset
+        // 경계에서 승격한 합성 쪽 나눔은 저장 당시 쪽 끝일 뿐이라 같은 옛 경계로 본다.
+        let stale_shift = if flows_freely
+            && is_reset
             && (paragraphs[pi].column_type == ColumnBreakType::None
                 || (paragraphs[pi].column_type == ColumnBreakType::Page
                     && paragraphs[pi].page_break_synthesized))
         {
-            overflow_bottom.and_then(|bottom| {
-                let stored_prev_end = if prev_idx == Some(start_para) && !is_ignored(start_para) {
-                    start_stored_end.or(orig_prev_end)
-                } else {
-                    orig_prev_end
-                };
-                stored_prev_end
-                    .filter(|&end| {
-                        // 앞에서 이미 옛 쪽 원점을 흐름에 이었다면 다음 쪽의 끝은 원본
-                        // 좌표로 본다. 애초에 넘쳐 있던 빈 줄 간격으로 다시 잇지 않는다.
-                        let trailing_blank = event_shift.is_some()
-                            && end > bottom
-                            && prev_idx.is_some_and(|p| {
-                                paragraphs[p].text.is_empty() && paragraphs[p].controls.is_empty()
-                            });
-                        !trailing_blank && next_vpos > bottom && next_vpos > end
-                    })
-                    .map(|end| next_vpos - end)
-            })
+            // 문단을 나눈 꼬리의 임시 줄은 자리가 없다. 나누기 전의 끝과 견준다.
+            let stored_prev_end = if (prev_idx == Some(start_para) && !is_ignored(start_para))
+                || prev_is_split_tail
+            {
+                start_stored_end.or(orig_prev_end)
+            } else {
+                orig_prev_end
+            };
+            stored_prev_end
+                .map(|end| next_vpos - end)
+                .filter(|&moved| moved != 0)
         } else {
             None
         };
@@ -10637,7 +10621,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
         // 흐름에 잇기 전 저장 좌표. 이번 재계산이 저장 쪽 원점을 흐름에 이으면 기록한다.
         let stored_lines: Option<Vec<(u32, i32)>> = (delta != 0
             && !para_modified
-            && overflow_bottom.is_some()
+            && flows_freely
             && paragraphs[pi].flowed_stored_origin.is_none())
         .then(|| {
             paragraphs[pi]
@@ -10649,19 +10633,17 @@ pub(crate) fn recalculate_section_vpos_with_start(
 
         let mut tail_delta = delta;
         if delta != 0 {
-            // 글 편집으로 움직인 원본 줄은 저장 사본의 새 쪽 원점을 찾을 때만 쓴다.
-            // 표 높이가 달라진 것으로 표시하면 조판 자체가 바뀌고 되돌려도 남는다.
-            if start.reflow_overflowed_pages
-                && event_shift.is_none()
-                && start_stored_end.is_some()
-                && !para_modified
-                && is_original_lineseg
-            {
+            // 편집으로 움직인 원본 줄은 저장 당시의 쪽을 가리키지 않는다(`Paragraph::flow_moved`).
+            if start.reflow_moved_pages && !para_modified && is_original_lineseg {
                 paragraphs[pi].before_edit_top.get_or_insert(current_start);
             }
             let mut saved_line_end = None;
             let text_only = paragraphs[pi].controls.is_empty();
-            for seg in &mut paragraphs[pi].line_segs {
+            let paragraph = &mut paragraphs[pi];
+            let mut source = (paragraph.source_line_seg_vertical_pos.iter_mut()).flatten();
+            for seg in &mut paragraph.line_segs {
+                // HWPX 저장이 되돌려 쓰는 원본 자리도 같은 줄만큼 옮긴다.
+                let position = source.next();
                 // [#9593] 바뀌지 않은 문단이 여러 쪽에 걸치면 첫 쪽의 이동량만
                 // 전달한다. 다음 저장 쪽의 줄과 그 뒤 문단은 별도 원점을 쓴다.
                 if !para_modified
@@ -10670,8 +10652,8 @@ pub(crate) fn recalculate_section_vpos_with_start(
                     && saved_line_end.is_some_and(|end| seg.vertical_pos < end)
                 {
                     let moved_end = saved_line_end.map_or(0, |end| end.saturating_add(tail_delta));
-                    if overflow_bottom.is_some_and(|bottom| tail_delta > 0 && moved_end > bottom) {
-                        // 앞 줄이 바닥을 넘었으면 문단 안 쪽 원점도 흐름에 잇는다.
+                    if flows_freely && tail_delta != 0 {
+                        // 앞 줄이 옮겨졌으면 문단 안 쪽 원점도 흐름에 잇는다.
                         event_shift.get_or_insert(tail_delta);
                         tail_delta = moved_end - seg.vertical_pos;
                     } else {
@@ -10681,6 +10663,9 @@ pub(crate) fn recalculate_section_vpos_with_start(
                 }
                 saved_line_end = Some(line_flow_end(seg, text_only));
                 seg.vertical_pos = seg.vertical_pos.saturating_add(tail_delta);
+                if let Some(position) = position {
+                    *position = position.saturating_add(tail_delta);
+                }
             }
         }
 

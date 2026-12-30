@@ -10,7 +10,10 @@ use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CommonObjAttr, TextWrap, VertRelTo};
-use crate::renderer::composer::{line_flow_end, paragraph_flow_end, reflow_line_segs};
+use crate::renderer::composer::{
+    line_flow_end, paragraph_flow_end, recalculate_section_vpos_with_start, reflow_line_segs,
+    SectionReflowStart,
+};
 use crate::renderer::layout::{control_line_seg_index, stored_page_square_origin};
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
@@ -21,32 +24,23 @@ use crate::renderer::{para_has_no_stored_line_segs, px_to_hwpunit};
 pub(crate) type ShiftedPageEdge = (usize, (usize, usize), Option<i32>);
 
 impl DocumentCore {
-    /// 표 줄을 맞추며 흐름을 옮긴 뒤 저장 줄의 쪽 경계가 지금 쪽 나누기와 어긋난 자리. 한 단짜리
-    /// 쪽에서 맨 앞에 놓였는데 앞 쪽에 이어 있거나, 앞 문단과 같은 쪽인데 쪽 맨 앞으로 적혀 있다.
+    /// 편집으로 흐름을 옮긴 뒤 저장 줄의 쪽 경계가 지금 쪽 나누기와 어긋난 자리. 한 단짜리 쪽에서 맨 앞에
+    /// 놓였는데 앞 쪽에 이어 있거나, 앞 문단과 같은 쪽인데 쪽 맨 앞으로 적혀 있다.
     pub(crate) fn shifted_page_starts(&self) -> Vec<ShiftedPageEdge> {
-        self.moved_page_edges(true)
-    }
-
-    fn moved_page_edges(&self, saving: bool) -> Vec<ShiftedPageEdge> {
         let mut starts = Vec::new();
         for (section_idx, result) in self.pagination.iter().enumerate() {
             let Some(section) = self.document.sections.get(section_idx) else {
                 continue;
             };
             let paragraphs = &section.paragraphs;
-            let shifted = |index: usize| {
-                paragraphs
-                    .get(index)
-                    .is_some_and(|para| para.stored_flow_shifted)
-            };
+            let shifted = |index: usize| paragraphs.get(index).is_some_and(Paragraph::flow_moved);
             for (page_idx, page) in result.pages.iter().enumerate() {
                 let [column] = page.column_contents.as_slice() else {
                     continue;
                 };
                 // 구역 첫 줄이 쪽 맨 앞보다 아래로 적혀 있으면 그만큼 뒤 줄도 아래에 있다. 고친 문서를 다시 열 때
                 // 그 자리를 따르면 화면에서 한 쪽에 놓인 내용이 넘친다. 한컴 12.30도 고친 뒤 첫 줄을 0에 적는다.
-                if saving
-                    && page_idx == 0
+                if page_idx == 0
                     && self.effective_layout_profile().session_edited()
                     && starts_below_page_top(paragraphs, &column.items)
                 {
@@ -77,23 +71,12 @@ impl DocumentCore {
                     }
                     item => item_start(item),
                 });
-                if let Some(at) = at {
-                    let edited = saving
-                        && at.1 == 0
-                        && paragraphs.get(at.0).is_some_and(|p| {
-                            p.flowed_stored_origin.is_none()
-                                && p.before_edit_top
-                                    .zip(p.line_segs.first())
-                                    .is_some_and(|(old, line)| old != line.vertical_pos)
-                        });
-                    if page_idx > 0
-                        && (shifted(at.0) || edited)
-                        && continues_previous(paragraphs, at).is_some()
-                    {
+                if let Some(at) = at.filter(|at| page_idx > 0 && shifted(at.0)) {
+                    if continues_previous(paragraphs, at).is_some() {
                         starts.push((section_idx, at, Some(0)));
                     }
                 }
-                if let Some((next, above)) = (saving && page_idx > 0)
+                if let Some((next, above)) = (page_idx > 0)
                     .then(|| self.saved_below_unlined_top(section_idx, paragraphs, &column.items))
                     .flatten()
                 {
@@ -196,7 +179,7 @@ impl DocumentCore {
             (paragraphs.get(index)).is_some_and(|para| !para_has_no_stored_line_segs(para))
         })?;
         if next <= top
-            || !paragraphs[next].stored_flow_shifted
+            || !paragraphs[next].flow_moved()
             || continues_previous(paragraphs, (next, 0)).is_none()
         {
             return None;
@@ -247,20 +230,45 @@ impl DocumentCore {
             return;
         }
         // 위 문단들의 높이는 다시 잰 값이라 저장 자리와 조금 어긋날 수 있다. 쪽 맨 앞에서 되감긴 자리만 가린다.
-        let limit = (self.flow_end_above(section_idx, paragraphs, next) - delta) / 2;
+        let above = self.flow_end_above(section_idx, paragraphs, next) - delta;
+        let Some(first) = paragraphs[next]
+            .line_segs
+            .first()
+            .map(|line| line.vertical_pos)
+        else {
+            return;
+        };
+        let above = if first < above / 2 { above } else { first };
+        // 사이에 있는 엔진이 만든 줄도 같은 좌표를 쓴다. 0은 아직 놓지 않은 줄이다.
         let paragraphs = &mut self.document.sections[section_idx].paragraphs;
-        let moved = shift_following(paragraphs, (next, 0), Some(limit), delta, Flow::Body);
-        if !moved.is_empty() {
-            // 사이에 있는 엔진이 만든 줄도 같은 좌표를 쓴다. 0은 아직 놓지 않은 줄이다.
-            for line in (paragraphs[para_idx + 1..next].iter_mut()).flat_map(|p| &mut p.line_segs) {
-                if line.vertical_pos > 0 {
-                    line.vertical_pos = line.vertical_pos.saturating_add(delta);
-                }
+        for line in (paragraphs[para_idx + 1..next].iter_mut()).flat_map(|p| &mut p.line_segs) {
+            if line.vertical_pos > 0 {
+                line.vertical_pos = line.vertical_pos.saturating_add(delta);
             }
         }
-        for &index in &moved {
-            self.mark_paragraph_dirty(section_idx, index);
+        self.flow_below(section_idx, next, above, delta);
+    }
+
+    /// `next` 문단 위에서 흐름의 끝이 `above`에서 `delta`만큼 옮겨졌다. 아래 본문을 새로 흘린다.
+    pub(super) fn flow_below(&mut self, section_idx: usize, next: usize, above: i32, delta: i32) {
+        if delta == 0 {
+            return;
         }
+        let hwp3 = self.document.layout_profile().hwp3_layout();
+        recalculate_section_vpos_with_start(
+            &mut self.document.sections[section_idx].paragraphs,
+            next,
+            None,
+            SectionReflowStart {
+                previous: Some(above).into(),
+                retained_origin: None,
+                reflow_moved_pages: true,
+                moved_above: Some(delta),
+            },
+            &self.styles,
+            self.dpi,
+            hwp3,
+        );
     }
 
     /// 저장 사본에서 그 문단부터 지금 쪽 나누기에 맞는 좌표로 적는다. 옛 쪽 경계가 남으면 다시 열 때
@@ -281,35 +289,6 @@ impl DocumentCore {
         }
     }
 
-    /// 앞 쪽에 이어 놓이게 된 옛 쪽 첫 문단의 저장 줄을 앞 문단에 잇는다. 쪽 맨 앞 좌표가 남으면 바로
-    /// 앞 문단을 쪽의 마지막 문단으로 보고 쪽 아래에 겹쳐 놓는다. 이은 첫 구역을 돌려준다.
-    pub(crate) fn join_moved_page_starts(&mut self) -> Option<usize> {
-        let mut joined = None;
-        for edge in self.moved_page_edges(false) {
-            let (section_idx, at, page_start) = edge;
-            if page_start.is_some() {
-                continue;
-            }
-            let paragraphs = &self.document.sections[section_idx].paragraphs;
-            let above = self.flow_end_above(section_idx, paragraphs, at.0);
-            let moved = write_page_edge(
-                &mut self.document.sections[section_idx].paragraphs,
-                edge,
-                above,
-                &self.styles,
-                self.dpi,
-            );
-            if !moved.is_empty() {
-                joined = joined.or(Some(section_idx));
-            }
-            for index in moved {
-                self.mark_paragraph_dirty(section_idx, index);
-            }
-            self.mark_section_dirty(section_idx);
-        }
-        joined
-    }
-
     /// 한컴은 쪽 위 어울림 표가 자라면 그 표 바깥 상자 아래에서 시작한 쪽의 줄을 모두 같은 차이만큼 내린다. 저장 줄이 옛 바닥에 남으면 표 아래에서 시작한 쪽으로 읽지 못해 본문이
     /// 쪽 위로 올라간다.
     pub(super) fn shift_below_page_square(
@@ -319,14 +298,14 @@ impl DocumentCore {
         control_idx: usize,
         old: u32,
         new: u32,
-    ) -> Vec<usize> {
-        let section = &mut self.document.sections[section_idx];
+    ) {
+        let section = &self.document.sections[section_idx];
         let layout = PageLayoutInfo::from_page_def(
             &section.section_def.page_def,
             &Self::find_column_def_for_paragraph(&section.paragraphs, para_idx),
             self.dpi,
         );
-        let paragraphs = &mut section.paragraphs;
+        let paragraphs = &section.paragraphs;
         let first_vpos =
             |para: &Paragraph| para.line_segs.first().map_or(0, |seg| seg.vertical_pos);
         let opener = (1..=para_idx)
@@ -339,11 +318,10 @@ impl DocumentCore {
         // 저장 줄은 옛 높이의 바닥을 가리킨다.
         let below = stored_page_square_origin(paragraphs, opener, &layout, self.dpi)
             .filter(|&(owner, control, _)| (owner, control) == (para_idx, control_idx));
-        let Some((_, _, below)) = below.filter(|_| old != new) else {
-            return Vec::new();
-        };
-        let delta = new as i32 - old as i32;
-        shift_following(paragraphs, (below, 0), None, delta, Flow::Body)
+        if let Some((_, _, below)) = below {
+            let top = first_vpos(&paragraphs[below]);
+            self.flow_below(section_idx, below, top, new as i32 - old as i32);
+        }
     }
 }
 
@@ -355,7 +333,7 @@ pub(super) fn is_page_square(common: &CommonObjAttr) -> bool {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Flow {
+enum Flow {
     Body,
     Nested,
 }
@@ -363,11 +341,6 @@ pub(super) enum Flow {
 /// `from`(문단, 줄)부터 같은 저장 흐름의 vpos를 `delta`만큼 옮기고 옮긴 문단을 돌려준다.
 /// 쪽·단 시작으로 vpos가 앞줄보다 작아지는 줄부터는 저장 좌표를 그대로 둔다. 한컴이 쪽 아래에
 /// 맞춰 앞 문단에 겹쳐 적은 마지막 문단은 쪽 아래를 떠나므로 앞 문단 끝에 이어 붙인다.
-/// 파서가 HWP3 자연 쪽 경계에서 승격한 합성 쪽 나눔(`page_break_synthesized`)은 사용자 나눔이
-/// 아니다. 본문이 자라 바로 앞 문단 끝이 본문 바닥을 넘으면 그 경계는 옛 자리이므로 나눔을 풀고
-/// 흐름에 잇는다. 두면 넘친 앞 문단 하나만 든 쪽이 생긴다. 한컴은 합성 나눔 없이 다시 흘리고
-/// 저장도 합성 나눔을 내보내지 않으므로, 풀지 않으면 화면만 저장본보다 한 쪽 많다.
-/// 잇는 경계는 하나다. 그 뒤 경계는 옮긴 내용이 새 쪽에 들어가는지 알 수 없어 그대로 둔다.
 fn shift_following(
     paragraphs: &mut [Paragraph],
     from: (usize, usize),
@@ -375,25 +348,11 @@ fn shift_following(
     mut delta: i32,
     flow: Flow,
 ) -> Vec<usize> {
-    let mut body_bottom = (matches!(flow, Flow::Body) && delta > 0)
-        .then(|| crate::renderer::composer::single_column_body_height(paragraphs))
-        .flatten();
     let mut shifted = Vec::new();
     let mut previous_first = None;
     for (index, next) in paragraphs.iter_mut().enumerate().skip(from.0) {
-        let mut stale_break = false;
         if index > from.0 && next.column_type != ColumnBreakType::None {
-            stale_break = next.column_type == ColumnBreakType::Page
-                && next.page_break_synthesized
-                && body_bottom
-                    .zip(previous_end)
-                    .is_some_and(|(bottom, end)| end.saturating_add(delta) > bottom);
-            if !stale_break {
-                break;
-            }
-            next.column_type = ColumnBreakType::None;
-            next.page_break_synthesized = false;
-            body_bottom = None;
+            break;
         }
         let start = if index == from.0 { from.1 } else { 0 };
         let end = paragraph_flow_end(next);
@@ -403,9 +362,8 @@ fn shift_following(
         };
         if let Some(end) = previous_end.filter(|&end| first < end) {
             // 쪽 아래에서 겹친 본문만 이어 붙인다. 칸 안에서는 앞 문단 끝보다 작은 자리가 새 흐름이다.
-            if !stale_break
-                && (matches!(flow, Flow::Nested)
-                    || previous_first.is_none_or(|previous| first < previous))
+            if matches!(flow, Flow::Nested)
+                || previous_first.is_none_or(|previous| first < previous)
             {
                 break;
             }
@@ -416,7 +374,6 @@ fn shift_following(
         let stop = (start + 1..next.line_segs.len())
             .find(|&line| next.line_segs[line].vertical_pos < next.line_segs[line - 1].vertical_pos)
             .unwrap_or(next.line_segs.len());
-        next.stored_flow_shifted = true;
         for seg in &mut next.line_segs[start..stop] {
             seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
         }
@@ -499,7 +456,20 @@ fn write_page_edge(
         let after = spacing(at.0.saturating_sub(1), |style| style.spacing_after);
         (previous_end.saturating_add(after + before), None)
     };
-    shift_following(paragraphs, at, limit, top.saturating_sub(first), Flow::Body)
+    let moved = shift_following(paragraphs, at, limit, top.saturating_sub(first), Flow::Body);
+    if page_start.is_some() {
+        // 새 쪽에서 시작한 줄은 이제 쪽 안의 자리다. 원본 자리도 같은 값으로 적는다.
+        for &index in &moved {
+            let para = &mut paragraphs[index];
+            let from = if index == at.0 { at.1 } else { 0 };
+            if let Some(positions) = para.source_line_seg_vertical_pos.as_mut() {
+                for (position, line) in positions.iter_mut().zip(&para.line_segs).skip(from) {
+                    *position = line.vertical_pos;
+                }
+            }
+        }
+    }
+    moved
 }
 
 /// 구역 첫 쪽이 첫 문단으로 시작하고 첫 줄을 아래로 미는 개체가 없는데 그 줄이 쪽 맨 앞에 있지 않은가.
@@ -596,7 +566,6 @@ pub(super) fn resize_host_line(
     para_idx: usize,
     row: usize,
     height: i32,
-    flow: Flow,
 ) -> Vec<usize> {
     let line = &paragraphs[para_idx].line_segs[row];
     let old = line.text_height;
@@ -606,7 +575,7 @@ pub(super) fn resize_host_line(
     // 줄 높이를 고치기 전에 옛 문단 끝을 기준으로 다음 문단의 쪽 경계를 판정한다.
     let limit = line.vertical_pos;
     let from = (para_idx, row + 1);
-    let mut moved = shift_following(paragraphs, from, Some(limit), height - old, flow);
+    let mut moved = shift_following(paragraphs, from, Some(limit), height - old, Flow::Nested);
     moved.retain(|&index| index != para_idx);
     for (index, line) in paragraphs[para_idx].line_segs.iter_mut().enumerate() {
         // 문단 최대 높이를 공유한 줄만 맞춘다. 같은 높이의 다른 표가 소유한 줄은 그대로 둔다.
@@ -743,26 +712,21 @@ mod tests {
     #[test]
     fn nested_host_stops_at_rewind_inside_host_and_keeps_other_table_height() {
         let mut paras = [host(&[200, 300, 0], true), lines(&[100])];
-        assert_eq!(resize_host_line(&mut paras, 0, 0, 150, Flow::Nested), [0]);
+        assert_eq!(resize_host_line(&mut paras, 0, 0, 150), [0]);
         assert_positions(&paras[0], &[200, 350, 0]);
         assert_positions(&paras[1], &[100]);
         assert_eq!(paras[0].line_segs[0].baseline_distance, 120);
         assert_eq!(paras[0].line_segs[1].line_height, 100);
-        assert!(paras[0].stored_flow_shifted);
     }
 
     #[test]
     fn nested_host_checks_old_end_and_moves_each_continuation_once() {
         let mut paras = [host(&[100], true), lines(&[200]), lines(&[250])];
-        assert_eq!(
-            resize_host_line(&mut paras, 0, 0, 150, Flow::Nested),
-            [0, 1]
-        );
+        assert_eq!(resize_host_line(&mut paras, 0, 0, 150), [0, 1]);
         assert_positions(&paras[1], &[250]);
         assert_positions(&paras[2], &[250]);
-        assert!(!paras[2].stored_flow_shifted);
         let mut reset = [host(&[100, 0], true), lines(&[100])];
-        assert_eq!(resize_host_line(&mut reset, 0, 0, 150, Flow::Nested), [0]);
+        assert_eq!(resize_host_line(&mut reset, 0, 0, 150), [0]);
         assert_positions(&reset[0], &[100, 0]);
         assert_positions(&reset[1], &[100]);
     }
