@@ -299,8 +299,12 @@ impl LayoutEngine {
                 crate::renderer::float_placement::SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU,
             );
         let body_hu = (body_height * 7200.0 / self.dpi).round() as i64;
-        (anchored_frame || (flow_table_host && (declared_frame - body_hu).abs() <= 2))
-            .then_some(frame_bottom)
+        if anchored_frame {
+            // 저장 상자가 이 선을 1~2 넘겨 닫혔으면 뒤 조각도 거기까지 쓴다. 같은 높이의 행이 뒤 쪽에서 하나 덜 들지 않는다.
+            let stored = crate::renderer::hwpunit_to_px(stored_bottom as i32, self.dpi);
+            return Some(frame_bottom.max(stored));
+        }
+        (flow_table_host && (declared_frame - body_hu).abs() <= 2).then_some(frame_bottom)
     }
 
     /// 한 칸이 소유한 자식 표의 첫 선언 상자가 이 컷의 마지막 행에서 닫힌다.
