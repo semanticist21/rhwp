@@ -109,7 +109,8 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
                                 _ => {}
                             }
                         }
-                        if !id.is_empty() && !href.is_empty() {
+                        // 자료가 없는 그림은 경로가 비어 있다. 빼면 그 그림이 다른 그림의 번호를 갖는다.
+                        if !id.is_empty() {
                             all_items.push((id, href, media_type, is_embedded));
                         }
                     }
