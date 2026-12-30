@@ -501,14 +501,15 @@ fn fill_referenced_shapes(doc_info: &mut crate::model::document::DocInfo, xml: &
             shapes.resize(len, first);
         }
     }
-    // 문서 모델이 담는 번호(16비트)만 센다. 그보다 큰 값은 '없음' 표시이거나 깨진 값이다.
+    // 더 큰 번호는 '없음' 표시이거나 깨진 값이다. 그만큼 채우면 저장한 header.xml이 다시 열 수 있는 크기를 넘는다.
+    const MOST_SHAPES: u16 = 8192;
     let last = |attribute: &str| {
         xml.split(attribute)
             .skip(1)
             .filter_map(|rest| {
                 let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
                 let value = rest[1..].split(quote).next()?;
-                value.parse::<u16>().ok().filter(|&id| id != u16::MAX)
+                value.parse::<u16>().ok().filter(|&id| id < MOST_SHAPES)
             })
             .max()
             .map_or(0, usize::from)
@@ -700,6 +701,12 @@ fn parse_hwpx_package(
                     drop(reader);
                     return parse_distribution_package(data, reservation, recover_legacy_alpha);
                 }
+                if reader.in_folder {
+                    // 암호는 엔트리의 제 이름으로 푼다. 풀 수 없는 문서에 암호를 묻지 않는다.
+                    return Err(HwpxError::UnsupportedEncryption(
+                        "폴더째 묶은 암호 문서".into(),
+                    ));
+                }
                 return Err(HwpxError::Encrypted(detail));
             }
         }
@@ -787,7 +794,9 @@ fn parse_hwpx_package(
         package_info.section_files.clear();
         package_info.section_master_page_files.clear();
     }
-    entries.match_parts(&mut package_info);
+    for part in entries.match_parts(&mut package_info) {
+        super::partial_read::mark_missing(&part, &"파일 안에 없다");
+    }
 
     // 2-1. rhwp 원본 마커만 있고 정수 alpha 표지가 없으면 예전 rhwp 저장본이다 — 그 시절
     // 저장기는 채우기 alpha 를 0.0~1.0 비율로 썼다(완전 투명 = `1`). header 의 borderFill 과
@@ -1032,15 +1041,24 @@ fn parse_hwpx_package(
                 }
                 let (master_page_hrefs, missing_master_page_refs) =
                     resolve_master_page_hrefs(&master_page_refs, &package_info.master_page_items);
+                let section_master_pages = package_info.section_master_page_files.get(section_idx);
+                let mut unlisted_master_pages = Vec::new();
                 for missing_ref in missing_master_page_refs {
-                    eprintln!(
-                        "경고: {} masterPage idRef '{}' manifest 항목 없음",
-                        section_href, missing_ref
-                    );
+                    let part = format!("Contents/{missing_ref}.xml");
+                    match entries.resolve(&part) {
+                        Some(name) => unlisted_master_pages.push(name),
+                        // 아래에서 구역과 함께 적힌 바탕쪽을 대신 붙인다.
+                        None if section_master_pages.is_some_and(|files| !files.is_empty()) => {}
+                        None => {
+                            super::partial_read::mark_missing(&part, &"목록에도 파일 안에도 없다")
+                        }
+                    }
                 }
 
                 let mut attached_master_page_count = 0usize;
-                for master_page_href in master_page_hrefs {
+                for master_page_href in (master_page_hrefs.into_iter())
+                    .chain(unlisted_master_pages.iter().map(String::as_str))
+                {
                     if attach_hwpx_master_page(
                         &mut reader,
                         &mut section,
@@ -1053,9 +1071,7 @@ fn parse_hwpx_package(
                 }
 
                 if attached_master_page_count == 0 {
-                    if let Some(master_page_files) =
-                        package_info.section_master_page_files.get(section_idx)
-                    {
+                    if let Some(master_page_files) = section_master_pages {
                         let mut fallback_seen = HashSet::new();
                         for master_page_href in master_page_files {
                             if fallback_seen.insert(master_page_href.as_str()) {

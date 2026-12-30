@@ -210,7 +210,7 @@ pub struct HwpxReader {
     archive: ZipArchive<Cursor<Vec<u8>>>,
     /// 폴더 하나에 든 패키지면 그 폴더를 뗀 이름이다. 차례는 아카이브 인덱스와 같다.
     file_names: Vec<String>,
-    in_folder: bool,
+    pub(super) in_folder: bool,
     xml_read_remaining: usize,
     reservation: Option<std::sync::Arc<dyn crate::storage::Reservation>>,
 }

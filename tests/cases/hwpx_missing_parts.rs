@@ -248,16 +248,10 @@ fn content_in_the_package_opens_whole_however_the_list_writes_its_path() {
 #[test]
 fn section_files_the_list_does_not_name_are_opened_in_number_order() {
     let base = Package::new();
-    let item = |xml: String, id: &str| {
-        let xml = xml.replace(&format!(r#"<opf:itemref idref="{id}"/>"#), "");
-        let start = xml.find(&format!(r#"<opf:item id="{id}""#)).unwrap();
-        let end = start + xml[start..].find("/>").unwrap() + 2;
-        format!("{}{}", &xml[..start], &xml[end..])
-    };
     let mut one_listed = base.clone();
-    one_listed.edit(HPF, |xml| item(xml, "section0"));
+    unlist(&mut one_listed, "section0");
     let mut none_listed = one_listed.clone();
-    none_listed.edit(HPF, |xml| item(xml, "section1"));
+    unlist(&mut none_listed, "section1");
     for (name, package) in [
         ("하나만 적힘", one_listed),
         ("아무것도 안 적힘", none_listed.clone()),
@@ -409,6 +403,162 @@ fn listed_paths_never_leave_the_package() {
     );
     folder.add("section0.xml", Package::new().text(S0).as_bytes());
     assert_eq!(folder.open("폴더 밖").missing_parts, [S0]);
+}
+
+/// content.hpf에서 항목 하나를 목록과 순서에서 모두 뺀다.
+fn unlist(package: &mut Package, id: &str) {
+    package.edit(HPF, |xml| {
+        let xml = xml.replace(&format!(r#"<opf:itemref idref="{id}"/>"#), "");
+        let start = xml.find(&format!(r#"<opf:item id="{id}""#)).unwrap();
+        let end = start + xml[start..].find("/>").unwrap() + 2;
+        format!("{}{}", &xml[..start], &xml[end..])
+    });
+}
+
+#[test]
+fn unlisted_sections_fill_only_what_the_header_counts() {
+    let mut package = Package::new();
+    package.edit(HEADER, |xml| xml.replace(r#"secCnt="2""#, r#"secCnt="1""#));
+    let without_list = package.clone().without(&[HPF]);
+    unlist(&mut package, "section0");
+    unlist(&mut package, "section1");
+    for (name, package) in [
+        ("목록이 안 적음", package),
+        ("content.hpf 없음", without_list),
+    ] {
+        let parsed = package.open(name);
+        assert_eq!(body(&parsed), ["첫 구역"], "{name}");
+        assert!(!parsed.partially_read, "{name}");
+        assert_saves(&package, name);
+    }
+}
+
+#[test]
+fn one_entry_never_stands_for_two_listed_parts() {
+    let backup = "Backup/section0.xml";
+    let package = Package::new().without(&[S1]).href(S1, backup);
+    let parsed = package.open("같은 이름의 구역");
+    assert_eq!(body(&parsed), ["첫 구역"]);
+    assert_eq!(parsed.missing_parts, [backup]);
+    assert_saves(&package, "같은 이름의 구역");
+    // 먼저 적힌 쪽이 아니라 적힌 그대로인 쪽이 갖는다.
+    let package = Package::new()
+        .without(&[S0])
+        .href(S0, "Backup/section1.xml");
+    let parsed = package.open("먼저 적힌 백업");
+    assert_eq!(body(&parsed), ["둘째 구역"]);
+    assert_eq!(parsed.missing_parts, ["Backup/section1.xml"]);
+}
+
+#[test]
+fn a_file_in_another_folder_is_not_taken_by_its_name_alone() {
+    let base = Package::new();
+    let mut package = base.clone().rename(PICTURE, "Preview/image1.png");
+    package = package.rename(S0, "Backup/section0.xml");
+    let parsed = package.open("백업·미리보기 폴더");
+    assert_eq!(body(&parsed), ["둘째 구역"]);
+    assert_eq!(parsed.missing_parts, [PICTURE, S0]);
+    assert!(parsed.partially_read);
+}
+
+#[test]
+fn absent_picture_is_named_and_an_external_link_is_not() {
+    let absent = Package::new().without(&[PICTURE]);
+    let parsed = absent.open("없는 그림");
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
+    assert_eq!(parsed.missing_parts, [PICTURE]);
+    assert!(parsed.partially_read);
+    let mut link = absent.href(PICTURE, "C:/사진/image1.png");
+    link.edit(HPF, |xml| {
+        let at = xml.find(r#"<opf:item id="image1""#).unwrap();
+        let (head, tail) = xml.split_at(at);
+        head.to_owned() + &tail.replacen(r#"isEmbeded="1""#, r#"isEmbeded="0""#, 1)
+    });
+    let parsed = link.open("바깥 그림");
+    assert_eq!(parsed.missing_parts, [""; 0]);
+    assert!(!parsed.partially_read);
+}
+
+#[test]
+fn picture_names_match_in_every_written_form() {
+    let base = Package::new();
+    for (listed, stored) in [
+        (
+            "BinData/그림각.png",
+            "BinData/\u{1100}\u{1173}\u{1105}\u{1175}\u{11b7}\u{1100}\u{1161}\u{11a8}.png",
+        ),
+        ("BinData/그림 1.png", "BinData/%EA%B7%B8%EB%A6%BC%201.png"),
+        ("BinData/a&amp;b.png", "BinData/a&b.png"),
+    ] {
+        let package = base.clone().rename(PICTURE, stored).href(PICTURE, listed);
+        assert_whole(&package, listed);
+    }
+}
+
+#[test]
+fn unlisted_master_page_is_opened_or_named() {
+    let mut package = Package::new();
+    unlist(&mut package, "masterpage0");
+    assert_whole(&package, "목록에 없는 바탕쪽");
+    let parsed = package.without(&[MASTER]).open("어디에도 없는 바탕쪽");
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
+    assert_eq!(parsed.missing_parts, [MASTER]);
+}
+
+#[test]
+fn far_shape_numbers_without_a_header_still_save_a_file_that_opens() {
+    let mut package = Package::new().without(&[HEADER]);
+    package.edit(S1, |xml| {
+        let text = p("끝 번호")
+            .replace(r#"charPrIDRef="0""#, r#"charPrIDRef="65534""#)
+            .replace(r#"paraPrIDRef="0""#, r#"paraPrIDRef="65534""#);
+        xml.replace("</hs:sec>", &format!("{text}</hs:sec>"))
+    });
+    assert_eq!(package.open("65534").missing_parts, [HEADER]);
+    assert_saves(&package, "65534");
+}
+
+#[test]
+fn listed_order_stays_when_an_unlisted_section_joins() {
+    let mut package = Package::new()
+        .href(S0, "swap")
+        .href(S1, S0)
+        .href("swap", S1);
+    let third = package.text(S0).replace("첫 구역", "셋째 구역");
+    package.add("Contents/section2.xml", third.as_bytes());
+    package.edit(HEADER, |xml| xml.replace(r#"secCnt="2""#, r#"secCnt="3""#));
+    let parsed = package.open("적힌 차례");
+    assert_eq!(body(&parsed), ["둘째 구역", "첫 구역", "셋째 구역"]);
+    assert!(!parsed.partially_read);
+}
+
+#[test]
+fn a_huge_section_number_does_not_invent_missing_parts() {
+    let mut package = Package::new()
+        .without(&[HPF])
+        .rename(S1, "Contents/section4294967295.xml");
+    package.edit(HEADER, |xml| xml.replace(r#" secCnt="2""#, ""));
+    let parsed = package.open("큰 번호");
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
+    assert_eq!(parsed.missing_parts, [""; 0]);
+}
+
+#[test]
+fn encrypted_package_inside_a_folder_does_not_ask_for_a_password() {
+    let locked =
+        rhwp::password_crypto::encrypt_hwpx_package(&Package::new().bytes(), b"1234").unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(locked)).unwrap();
+    let mut folder = Package(Vec::new());
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index).unwrap();
+        let name = format!("문서/{}", entry.name().unwrap());
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        folder.0.push((name, data));
+    }
+    let error = parse_document_with_metadata(&folder.bytes()).err().unwrap();
+    let error = error.to_string();
+    assert!(error.contains("지원하지 않는 HWPX 암호화"), "{error}");
 }
 
 #[test]
