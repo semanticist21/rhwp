@@ -105,7 +105,10 @@ impl DocumentCore {
                     table.row_count == 1
                 } else {
                     self.table_text_reflowed_path_exists(host.0, host.1, path[0].0)
-                        && cell.paragraphs.iter().all(|p| p.controls.is_empty())
+                        && cell
+                            .paragraphs
+                            .iter()
+                            .all(crate::renderer::cell_paragraph_keeps_stored_line_frame)
                 }
             {
                 // 다른 곳을 고쳐 쪽이 밀리면 한 행 표와 본문 표 글 칸의 옛 되감김은 쪽 가운데에 온다. 남겨 두면 다시 열

@@ -475,6 +475,8 @@ fn blank_tail_is_line_sliver(tail: f64, line: f64, dpi: f64) -> bool {
 /// 한/글 2020 Print(`samples/issue1937/gen_cell_notes_multipage.py` LINES=7, 각주가 행 첫
 /// 문단에 있는 행)는 그 행을 쪽 끝에서 자를 때도 각주 없는 행처럼 마지막 줄의 뒤 줄간격을
 /// 빼고 줄을 하나 더 받는다(2쪽 R12 다섯 줄).
+/// 글자 겹침은 줄 안의 글자 한 칸이다. 이 글자가 든 칸도 한/글 2024는 표 바깥 아래 여백을 남기고
+/// 쪽을 끊는다(issue10187 머리 행 나누기: 쪽마다 21줄이 아니라 20줄).
 /// 다단 설정이나 독립 개체의 흐름 계약까지 이 판정으로 확대하지 않는다.
 pub(super) fn paragraph_has_plain_flow(paragraph: &Paragraph) -> bool {
     paragraph.controls.iter().all(|control| {
@@ -483,6 +485,7 @@ pub(super) fn paragraph_has_plain_flow(paragraph: &Paragraph) -> bool {
                 control,
                 crate::model::control::Control::Footnote(_)
                     | crate::model::control::Control::Endnote(_)
+                    | crate::model::control::Control::CharOverlap(_)
             )
     })
 }
