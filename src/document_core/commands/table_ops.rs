@@ -5611,6 +5611,7 @@ impl DocumentCore {
         if resized && !(caption_created || caption_changed || numbering.is_some()) {
             self.recompose_table_host(section_idx, parent_para_idx);
         } else {
+            self.release_row_floor(section_idx, parent_para_idx);
             self.recompose_section(section_idx);
         }
         self.paginate_if_needed();
