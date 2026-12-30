@@ -1715,6 +1715,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 1,
             control_idx: 2,
+            end_pos: 33,
             ..Default::default()
         }];
         section.paragraphs.push(p);

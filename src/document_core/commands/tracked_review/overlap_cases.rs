@@ -3,7 +3,7 @@
 use super::*;
 use crate::document_core::hyperlink::HyperlinkTarget;
 use crate::document_core::queries::BookmarkPlace;
-use crate::serializer::body_text::{control_stream_slots, field_stream_ends};
+use crate::serializer::body_text::control_stream_slots;
 use std::collections::{BTreeMap, BTreeSet};
 
 const WHEN: &str = "2026-12-28T01:00:00Z";
@@ -195,10 +195,10 @@ impl Case {
                 p.apply_char_shape_range(index, index + 1, shape);
             }
             // 칸마다 저장 축의 자리
-            let (slots, ends) = (control_stream_slots(p), field_stream_ends(p));
+            let slots = control_stream_slots(p);
             let mut places: Vec<(u32, u32)> = p.char_offsets.iter().map(|&at| (at, 1)).collect();
             places.extend(slots.iter().map(|slot| (slot.unwrap().0, 8)));
-            places.extend(ends.iter().map(|end| (end.unwrap(), 8)));
+            places.extend(p.field_ranges.iter().map(|range| (range.end_pos, 8)));
             places.sort_unstable();
             places.push((p.stream_len(), 0));
             assert_eq!(places.len(), cells.len(), "{self:?}");

@@ -1859,11 +1859,18 @@ impl DocumentCore {
         // 나누는 자리를 품은 필드. 한 문단 조각은 다시 합친 뒤 붙인 내용까지 품게 한다.
         let host = &self.document.sections[section_idx].paragraphs[para_idx];
         let split_text = logical_to_text_offset(host, char_offset).0;
-        let spanning: Vec<(usize, usize)> = host
+        let spanning: Vec<(usize, usize, usize)> = host
             .field_ranges
             .iter()
             .filter(|fr| fr.start_char_idx < split_text && split_text < fr.end_char_idx)
-            .map(|fr| (fr.control_idx, fr.end_char_idx - split_text))
+            .map(|fr| {
+                let before = (fr.end_pos - host.gap_start(fr.end_char_idx)) / 8;
+                (
+                    fr.control_idx,
+                    fr.end_char_idx - split_text,
+                    before as usize,
+                )
+            })
             .collect();
         // 문단 나눔까지 가져오면 처음에 붙인 기존 본문은 끝 문단으로, 중간에 붙인 본문은 첫 문단으로 이어진다.
         let move_tail = clip_count > 1 && char_offset == 0;
@@ -1926,13 +1933,9 @@ impl DocumentCore {
         if clip_count == 1 && !spanning.is_empty() {
             // 나누기가 앞 문단 끝에서 닫은 필드를 원래 끝(오른쪽 조각 안)까지 다시 늘린다.
             let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
-            let positions = para.control_edit_positions();
-            for fr in &mut para.field_ranges {
-                if let Some(&(_, tail)) = spanning.iter().find(|(ci, _)| *ci == fr.control_idx) {
-                    fr.end_char_idx = merge_point + tail;
-                }
+            for (control, tail, before) in spanning {
+                para.move_field_end(control, merge_point + tail, before);
             }
-            para.rebuild_char_offsets(&positions);
         }
 
         // 5. 영향받는 모든 문단 리플로우

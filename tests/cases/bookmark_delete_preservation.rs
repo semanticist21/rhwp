@@ -663,7 +663,11 @@ fn typing_at_a_block_bookmark_edge_preserves_the_equation_slot() {
                     .unwrap();
                 assert_eq!(p.control_text_positions()[ci], at);
                 if multiple {
-                    assert_eq!(p.orphan_field_ends[0].control_count, ci + 1);
+                    assert_eq!(
+                        p.orphan_field_ends[0].pos,
+                        p.control_utf16_positions()[ci] + 8,
+                        "책갈피 끝은 수식 바로 뒤다"
+                    );
                     assert_eq!(p.orphan_field_ends[0].char_idx, at);
                 }
             };

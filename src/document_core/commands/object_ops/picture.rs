@@ -1805,11 +1805,7 @@ impl DocumentCore {
             section.raw_stream = None;
             let target = Self::resolve_cell_paragraph_mut(section, dst_para, &dst_path)?;
             let new_ctrl_idx = Self::control_insert_index(target, dst_char_offset);
-            target.align_ctrl_data_records();
-            target.controls.insert(new_ctrl_idx, picture);
-            target.ctrl_data_records.insert(new_ctrl_idx, None);
-            target.shift_for_inline_control_insert(new_ctrl_idx, dst_char_offset);
-            target.control_mask |= 0x00000800;
+            target.insert_control(new_ctrl_idx, dst_char_offset, picture);
             new_ctrl_idx
         };
         if let Some(&(table_idx, _, _)) = src_cell_path.first() {
@@ -2594,21 +2590,6 @@ impl DocumentCore {
         crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset)
     }
 
-    /// [#4347] 넣은 컨트롤이 **스트림에서 차지한 8칸**을 문단 좌표에 남긴다.
-    ///
-    /// 파서는 확장 컨트롤에 보이는 글자를 안 남기므로, 그 컨트롤의 자리는
-    /// `control_text_positions()` 가 `char_offsets` 의 **갭**으로 되짚는다. 삽입이 그 갭을
-    /// 안 만들면 컨트롤이 자리를 잃고 문단 끝 폴백으로 떨어진다 — 그림 앵커가 20 대신 406
-    /// 이던 것이 그 탓이다. 수식·각주 경로가 이미 이 꼴이다.
-    fn leave_coordinate_trace(
-        paragraph: &mut crate::model::paragraph::Paragraph,
-        control_idx: usize,
-        char_offset: usize,
-    ) {
-        paragraph.shift_for_inline_control_insert(control_idx, char_offset);
-        paragraph.char_count += 8;
-    }
-
     pub fn insert_picture_native(
         &mut self,
         section_idx: usize,
@@ -2857,15 +2838,11 @@ impl DocumentCore {
                     // 넣어도 스트림 대응이 그대로였고(4→4), 캐럿이 설 수 있는 첫 자리가 0 에서
                     // 7 로 튀었다. 본문 문단과 같은 자취를 남긴다.
                     let new_ctrl_idx = Self::control_insert_index(target_para, char_offset);
-                    target_para.align_ctrl_data_records();
-                    target_para
-                        .controls
-                        .insert(new_ctrl_idx, Control::Picture(Box::new(pic)));
-                    target_para.ctrl_data_records.insert(new_ctrl_idx, None);
-                    // 본문 그림처럼 스트림 8칸을 문단 길이에도 남긴다. 빠지면 마지막 줄이 그림
-                    // 뒤 글을 8칸 일찍 끊어, 주석·글상자 글이 다시 열기 전까지 그림 뒤에서 사라진다.
-                    Self::leave_coordinate_trace(target_para, new_ctrl_idx, char_offset);
-                    target_para.control_mask |= 0x00000800;
+                    target_para.insert_control(
+                        new_ctrl_idx,
+                        char_offset,
+                        Control::Picture(Box::new(pic)),
+                    );
                     let logical_positions =
                         crate::document_core::helpers::find_logical_control_positions(target_para);
                     let logical_after = logical_positions
@@ -3031,12 +3008,7 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
         let parent = &mut self.document.sections[section_idx].paragraphs[para_idx];
         let new_ctrl_idx = Self::control_insert_index(parent, char_offset);
-        parent.align_ctrl_data_records();
-        parent
-            .controls
-            .insert(new_ctrl_idx, Control::Picture(Box::new(pic)));
-        parent.ctrl_data_records.insert(new_ctrl_idx, None);
-        Self::leave_coordinate_trace(parent, new_ctrl_idx, char_offset);
+        parent.insert_control(new_ctrl_idx, char_offset, Control::Picture(Box::new(pic)));
         let logical_positions =
             crate::document_core::helpers::find_logical_control_positions(parent);
         let logical_after = logical_positions
@@ -5511,7 +5483,7 @@ mod issue_4347_insert_leaves_coordinate_trace {
     //! 파서는 확장 컨트롤을 만나면 8 코드 유닛을 건너뛰고 **보이는 글자를 안 남긴다**. 그래서
     //! 컨트롤의 자리는 `control_text_positions()` 가 `char_offsets` 의 **갭**으로 되짚는다.
     //! 삽입 경로가 그 갭을 만들지 않으면 그 컨트롤은 자리를 잃고 문단 끝 폴백으로 떨어진다.
-    //! 수식·각주·새 번호 경로는 이미 `shift_for_inline_control_insert` 로 갭을 만든다.
+    //! 수식·각주·새 번호 경로는 이미 `insert_control` 로 갭을 만든다.
 
     use super::*;
     use crate::model::document::{Document, Section};

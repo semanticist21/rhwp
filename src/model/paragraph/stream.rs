@@ -3,8 +3,8 @@
 //! 필드 끝·다단락 필드 끝·제목 차례 표시는 스트림 위치를 스스로 지니고, 컨트롤은 남은 8유닛 자리를
 //! `controls` 차례대로 채운다. 저장기와 편집이 이 순서 하나를 함께 쓴다.
 
-use super::{Paragraph, CTRL_CHAR_CODE_UNITS};
-use crate::model::control::Control;
+use super::{FieldRange, Paragraph, CTRL_CHAR_CODE_UNITS};
+use crate::model::control::{Control, Field};
 
 /// 글자가 아닌 8유닛 자리의 주인.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub(crate) struct StreamEntry {
     /// 이 자리가 앞에 놓인 글자 번호. 글자가 그 컨트롤의 자리표면 그 글자다.
     pub char_idx: usize,
     pub slot: StreamSlot,
+    /// `char_idx` 글자가 이 컨트롤의 자리표다. 글자는 따로 쓰지 않는다.
+    pub owns_char: bool,
 }
 
 /// 저장된 위치가 글자 위치와 맞지 않는 곳.
@@ -59,14 +61,27 @@ impl Paragraph {
 
     /// 글자가 아닌 자리를 스트림 순서로 모두 돌려준다. 맞지 않는 곳은 `faults`에 적는다.
     pub(crate) fn stream_slots(&self, faults: &mut Vec<StreamFault>) -> Vec<StreamEntry> {
+        self.stream_walk(faults).0
+    }
+
+    /// 스트림 순서의 자리들과 문단 끝 표지 앞까지의 폭.
+    fn stream_walk(&self, faults: &mut Vec<StreamFault>) -> (Vec<StreamEntry>, u32) {
         const WIDTH: u32 = CTRL_CHAR_CODE_UNITS;
         let chars: Vec<char> = self.text.chars().collect();
         let marks = self.stream_marks();
         let mut marks = marks.into_iter().peekable();
         let mut out = Vec::with_capacity(self.controls.len() + marks.len());
         let (mut cursor, mut next_control) = (0u32, 0usize);
+        // HWP3는 개체 자리를 열지 않고 표식 글자만 1유닛으로 적기도 한다.
+        let gapless = (self.char_offsets.iter().zip(&chars))
+            .try_fold(0, |at, (&offset, &ch)| {
+                (offset == at).then_some(at + Self::char_stream_len(ch))
+            })
+            .is_some();
         for char_idx in 0..=chars.len() {
-            let limit = self.char_offsets.get(char_idx).copied();
+            // 위치를 모르는 글자는 앞 글자에 이어 놓는다.
+            let limit = (char_idx < chars.len())
+                .then(|| self.char_offsets.get(char_idx).copied().unwrap_or(cursor));
             // 문단 끝에서는 남은 표지와 컨트롤이 모두 끝날 때까지 채운다.
             loop {
                 let mark = marks
@@ -82,6 +97,7 @@ impl Paragraph {
                         pos: cursor,
                         char_idx,
                         slot,
+                        owns_char: false,
                     });
                     cursor += WIDTH;
                     continue;
@@ -89,15 +105,9 @@ impl Paragraph {
                 let stop = mark.or(limit);
                 let room = stop.is_none_or(|stop| cursor + WIDTH <= stop);
                 match self.controls.get(next_control) {
-                    Some(control) if !control.occupies_ctrl_char_slot() => {
-                        out.push(StreamEntry {
-                            pos: cursor,
-                            char_idx,
-                            slot: StreamSlot::Control(next_control),
-                        });
-                        next_control += 1;
-                    }
-                    Some(_) if room => {
+                    Some(control) if room => {
+                        // 저장본에 자리가 없는 컨트롤은 놓인 곳만 가지고 폭은 쓰지 않는다.
+                        let width = u32::from(control.occupies_ctrl_char_slot()) * WIDTH;
                         if stop.is_none() && cursor + WIDTH >= self.char_count.max(1) {
                             faults.push(StreamFault::NoRoom(next_control));
                         }
@@ -105,9 +115,10 @@ impl Paragraph {
                             pos: cursor,
                             char_idx,
                             slot: StreamSlot::Control(next_control),
+                            owns_char: false,
                         });
                         next_control += 1;
-                        cursor += WIDTH;
+                        cursor += width;
                     }
                     _ => {
                         let Some(stop) = stop else { break };
@@ -124,32 +135,26 @@ impl Paragraph {
             let (Some(&ch), Some(offset)) = (chars.get(char_idx), limit) else {
                 continue;
             };
-            // 자리표 글자는 8유닛을 통째로 쓴다. 다음에 확실히 아는 위치까지의 거리로 가린다.
-            let next = self
-                .char_offsets
-                .get(char_idx + 1)
-                .copied()
-                .into_iter()
-                .chain(marks.peek().map(|&(pos, _)| pos))
-                .min()
-                .unwrap_or(self.char_count.saturating_sub(1));
-            let owns = next > offset
-                && (next - offset).is_multiple_of(WIDTH)
-                && match self.controls.get(next_control) {
-                    Some(Control::AutoNumber(_) | Control::NewNumber(_)) => {
-                        matches!(ch, ' ' | '\u{FFFC}')
-                    }
-                    Some(_) => ch == '\u{FFFC}',
-                    None => false,
-                };
+            // 자리표 글자는 8유닛을 통째로 쓴다. 다음 글자까지의 거리로 가린다. 마지막 글자는 거리를 잴 수 없지만
+            // 두 파서 모두 자동 번호마다 자리표를 남기므로, 아직 놓지 못한 번호가 있으면 그 자리표다.
+            let next = self.char_offsets.get(char_idx + 1).copied();
+            let whole =
+                next.is_none_or(|next| next > offset && (next - offset).is_multiple_of(WIDTH));
+            let owns = match self.controls.get(next_control) {
+                Some(_) if ch == '\u{FFFC}' => whole || gapless,
+                Some(Control::AutoNumber(_)) => ch == ' ' && whole,
+                Some(Control::NewNumber(_)) => ch == ' ' && whole && next.is_some(),
+                _ => false,
+            };
             if owns {
                 out.push(StreamEntry {
                     pos: offset,
                     char_idx,
                     slot: StreamSlot::Control(next_control),
+                    owns_char: true,
                 });
                 next_control += 1;
-                cursor = offset + WIDTH;
+                cursor = offset + if whole { WIDTH } else { 1 };
             } else {
                 cursor = offset + Self::char_stream_len(ch);
             }
@@ -157,7 +162,251 @@ impl Paragraph {
         if cursor + 1 < self.char_count {
             faults.push(StreamFault::Hole(cursor, self.char_count - 1 - cursor));
         }
-        out
+        (out, cursor)
+    }
+
+    /// 글과 컨트롤이 실제로 차지하는 저장 폭. 문단 끝 표지는 세지 않는다.
+    pub(crate) fn stream_len(&self) -> u32 {
+        self.stream_walk(&mut Vec::new()).1
+    }
+
+    /// `at` 글자 바로 앞 틈의 자리들. 글자 자신이 자리표인 컨트롤은 들지 않는다.
+    pub(super) fn stream_gap(&self, at: usize) -> Vec<StreamEntry> {
+        let mut slots = self.stream_slots(&mut Vec::new());
+        slots.retain(|entry| entry.char_idx == at && !entry.owns_char);
+        slots
+    }
+
+    /// `at` 글자 앞 틈이 끝나는 위치. 글 끝이면 문단 끝 표지 앞이다.
+    pub(crate) fn gap_end(&self, at: usize) -> u32 {
+        (self.char_offsets.get(at).copied()).unwrap_or_else(|| self.stream_len())
+    }
+
+    /// `at` 글자 앞 틈이 시작하는 위치. 앞 글자가 끝난 바로 뒤다.
+    pub(crate) fn gap_start(&self, at: usize) -> u32 {
+        (self.stream_gap(at).first()).map_or_else(|| self.gap_end(at), |entry| entry.pos)
+    }
+
+    /// `at` 글자 앞까지 놓인 컨트롤 수. 글자 자신이 자리표인 컨트롤은 세지 않는다.
+    pub(crate) fn controls_through(&self, at: usize) -> usize {
+        (self.stream_slots(&mut Vec::new()).iter())
+            .take_while(|entry| entry.char_idx < at || (entry.char_idx == at && !entry.owns_char))
+            .filter(|entry| matches!(entry.slot, StreamSlot::Control(_)))
+            .count()
+    }
+
+    /// 컨트롤 번호 `begin`으로 여는 필드를 `pos`에서 닫을 때의 위치. 거기서 이어 닫히는 안쪽 필드는 먼저 닫는다.
+    pub(crate) fn closing_pos(&self, begin: usize, pos: u32) -> u32 {
+        let mut pos = pos;
+        for entry in self.stream_slots(&mut Vec::new()) {
+            let inner = matches!(entry.slot, StreamSlot::FieldEnd(i) if self.field_ranges[i].control_idx >= begin);
+            if entry.pos == pos && inner {
+                pos += CTRL_CHAR_CODE_UNITS;
+            }
+        }
+        pos
+    }
+
+    /// 필드의 시작 표지를 `begin`에, 끝 표지를 `end`에 넣는다. 두 위치는 넣기 전 스트림의 것이고 시작 컨트롤은
+    /// `controls[control_idx]`가 된다.
+    pub(crate) fn insert_field(&mut self, control_idx: usize, begin: u32, end: u32, field: Field) {
+        self.shift_field_controls_for_insert(control_idx);
+        self.open_stream(begin, CTRL_CHAR_CODE_UNITS);
+        let end_pos = end + CTRL_CHAR_CODE_UNITS;
+        self.open_stream(end_pos, CTRL_CHAR_CODE_UNITS);
+        self.align_ctrl_data_records();
+        self.controls.insert(control_idx, Control::Field(field));
+        self.ctrl_data_records.insert(control_idx, None);
+        self.field_ranges.push(FieldRange {
+            control_idx,
+            end_pos,
+            ..Default::default()
+        });
+        self.field_ranges.sort_by_key(|range| range.end_pos);
+        self.settle_marks();
+        self.char_count = self.stream_len() + 1;
+        self.has_para_text = true;
+        self.invalidate_layout_inputs();
+    }
+
+    /// 스트림에서 필드 끝 표지보다 앞에 놓인 컨트롤 수.
+    pub(crate) fn controls_before(&self, end: StreamSlot) -> usize {
+        (self.stream_slots(&mut Vec::new()).iter())
+            .take_while(|entry| entry.slot != end)
+            .filter(|entry| matches!(entry.slot, StreamSlot::Control(_)))
+            .count()
+    }
+
+    /// 필드가 시작 표지와 끝 표지 사이에 품은 컨트롤 번호.
+    pub fn controls_within(&self, range: usize) -> std::ops::Range<usize> {
+        let start = self.field_ranges[range].control_idx + 1;
+        start..self.controls_before(StreamSlot::FieldEnd(range)).max(start)
+    }
+
+    /// 표지의 글자 번호를 위치에서 다시 계산한다. 위치가 원본이고 글자 번호는 그 계산 결과다.
+    pub(crate) fn settle_marks(&mut self) {
+        if self.field_ranges.is_empty()
+            && self.orphan_field_ends.is_empty()
+            && self.title_marks.is_empty()
+        {
+            return;
+        }
+        let (ranges, ends, marks) = self.settled_marks();
+        for (range, (start, end)) in self.field_ranges.iter_mut().zip(ranges) {
+            (range.start_char_idx, range.end_char_idx) = (start, end);
+        }
+        for (end, at) in self.orphan_field_ends.iter_mut().zip(ends) {
+            end.char_idx = at;
+        }
+        for (mark, at) in self.title_marks.iter_mut().zip(marks) {
+            mark.char_idx = at;
+        }
+    }
+
+    /// 위치에서 계산한 글자 번호: 필드의 (시작, 끝), 다단락 필드 끝, 제목 차례 표시.
+    fn settled_marks(&self) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
+        let mut starts = vec![0; self.controls.len()];
+        let mut ranges = vec![(0, 0); self.field_ranges.len()];
+        let mut ends = vec![0; self.orphan_field_ends.len()];
+        let mut marks = vec![0; self.title_marks.len()];
+        for entry in self.stream_slots(&mut Vec::new()) {
+            let at = entry.char_idx;
+            match entry.slot {
+                StreamSlot::Control(i) => starts[i] = at,
+                StreamSlot::FieldEnd(i) => ranges[i].1 = at,
+                StreamSlot::OrphanEnd(i) => ends[i] = at,
+                StreamSlot::TitleMark(i) => marks[i] = at,
+            }
+        }
+        for (found, range) in ranges.iter_mut().zip(&self.field_ranges) {
+            found.0 = (starts.get(range.control_idx).copied()).unwrap_or(range.start_char_idx);
+        }
+        (ranges, ends, marks)
+    }
+
+    /// `pos`에 `width`유닛을 연다. 그 위치에서 시작하던 글자와 자리, 같은 좌표를 쓰는 정보가 모두 뒤로 밀린다.
+    pub(crate) fn open_stream(&mut self, pos: u32, width: u32) {
+        self.shift_format_positions(pos, width);
+        if let Some(tracking) = &mut self.tracking {
+            tracking.insert(pos, width);
+        }
+    }
+
+    /// 글자와 표지의 스트림 위치마다 `f`를 부른다. 글자만 옮기면 표지가 다른 글자로 넘어간다.
+    pub(crate) fn each_stream_pos(&mut self, mut f: impl FnMut(&mut u32)) {
+        self.char_offsets.iter_mut().for_each(&mut f);
+        self.each_mark_pos(f);
+    }
+
+    /// 스트림 위치를 지닌 표지마다 `f`를 부른다.
+    pub(super) fn each_mark_pos(&mut self, mut f: impl FnMut(&mut u32)) {
+        self.field_ranges.iter_mut().for_each(|r| f(&mut r.end_pos));
+        (self.orphan_field_ends.iter_mut()).for_each(|end| f(&mut end.pos));
+        self.title_marks.iter_mut().for_each(|m| f(&mut m.pos));
+    }
+
+    /// 새 컨트롤이 `controls[control_idx]`로 들어갈 때 열어야 할 위치. 지금 그 번호인 컨트롤이 같은 틈에 있으면
+    /// 그 바로 앞이고, 없으면 틈의 끝이다.
+    pub(crate) fn control_insert_pos(&self, control_idx: usize, char_offset: usize) -> u32 {
+        let at = char_offset.min(self.char_offsets.len());
+        (self.stream_slots(&mut Vec::new()).iter())
+            .find(|e| e.slot == StreamSlot::Control(control_idx) && e.char_idx == at)
+            .map_or_else(|| self.gap_end(at), |e| e.pos)
+    }
+
+    /// 위치가 없는 문단(HWP3, 새로 만든 문단)의 표지에 위치를 한 번 정해 준다. 글자 번호와 컨트롤 차례만 아는
+    /// 상태에서, 틈마다 앞에서 연 필드의 끝, 다단락 필드 끝, 제목 차례 표시, 컨트롤(빈 필드는 곧바로 닫는다)
+    /// 순서로 놓는다. 틈의 폭은 부르기 전에 자리 수와 맞아 있어야 한다.
+    pub(crate) fn seat_marks(&mut self) {
+        if self.field_ranges.is_empty()
+            && self.orphan_field_ends.is_empty()
+            && self.title_marks.is_empty()
+        {
+            return;
+        }
+        let empty = |r: &FieldRange| r.start_char_idx == r.end_char_idx;
+        // (글자 번호, 차례, 자리). 차례는 컨트롤 앞의 표지가 0..3, 컨트롤 `ci`가 3 + 2ci, 그 빈 필드의 끝이 다음이다.
+        let mut seats: Vec<(usize, usize, StreamSlot)> = Vec::new();
+        let mut ranges: Vec<_> = (0..self.field_ranges.len()).collect();
+        ranges.sort_by_key(|&i| std::cmp::Reverse(self.field_ranges[i].control_idx));
+        for i in ranges {
+            let range = &self.field_ranges[i];
+            let rank = if empty(range) {
+                4 + 2 * range.control_idx
+            } else {
+                0
+            };
+            seats.push((range.end_char_idx, rank, StreamSlot::FieldEnd(i)));
+        }
+        for (i, end) in self.orphan_field_ends.iter().enumerate() {
+            seats.push((end.char_idx, 1, StreamSlot::OrphanEnd(i)));
+        }
+        for (i, mark) in self.title_marks.iter().enumerate() {
+            seats.push((mark.char_idx, 2, StreamSlot::TitleMark(i)));
+        }
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut positions = self.slot_positions();
+        for range in &self.field_ranges {
+            if let Some(at) = positions.get_mut(range.control_idx) {
+                *at = range.start_char_idx;
+            }
+        }
+        for (ci, &at) in positions.iter().enumerate() {
+            if !self.control_owns_char(ci, at, &chars, &self.char_offsets) {
+                seats.push((at, 3 + 2 * ci, StreamSlot::Control(ci)));
+            }
+        }
+        seats.sort_by_key(|&(at, rank, _)| (at, rank));
+        let (mut gap, mut pos) = (usize::MAX, 0);
+        for (at, _, slot) in seats {
+            let at = at.min(chars.len());
+            if at != gap {
+                gap = at;
+                pos = at.checked_sub(1).map_or(0, |prev| {
+                    let start = self.char_offsets.get(prev).copied().unwrap_or(0);
+                    let owned = (positions.iter().enumerate()).any(|(ci, &at)| {
+                        at == prev && self.control_owns_char(ci, prev, &chars, &self.char_offsets)
+                    });
+                    start
+                        + if owned {
+                            CTRL_CHAR_CODE_UNITS
+                        } else {
+                            Self::char_stream_len(chars[prev])
+                        }
+                });
+            }
+            match slot {
+                StreamSlot::Control(_) => {}
+                StreamSlot::FieldEnd(i) => self.field_ranges[i].end_pos = pos,
+                StreamSlot::OrphanEnd(i) => self.orphan_field_ends[i].pos = pos,
+                StreamSlot::TitleMark(i) => self.title_marks[i].pos = pos,
+            }
+            pos += CTRL_CHAR_CODE_UNITS;
+        }
+    }
+
+    /// 표지의 위치와 글자 번호가 서로 맞는가. 편집이 글자 위치를 손으로 옮기고 표지를 빠뜨리면 여기서 드러난다.
+    pub(crate) fn stream_disagreement(&self) -> Option<String> {
+        if self.field_ranges.is_empty()
+            && self.orphan_field_ends.is_empty()
+            && self.title_marks.is_empty()
+        {
+            return None;
+        }
+        let mut faults = Vec::new();
+        self.stream_slots(&mut faults);
+        if let Some(fault) = (faults.iter()).find(|f| matches!(f, StreamFault::Overlap(_))) {
+            return Some(format!("{fault:?}: {:?}", self.stream_marks()));
+        }
+        let ranges = self.field_ranges.iter();
+        let ends = self.orphan_field_ends.iter();
+        let kept = (
+            (ranges.map(|r| (r.start_char_idx, r.end_char_idx))).collect(),
+            ends.map(|e| e.char_idx).collect(),
+            (self.title_marks.iter().map(|m| m.char_idx)).collect(),
+        );
+        let expected = self.settled_marks();
+        (kept != expected).then(|| format!("글자 번호 {kept:?}, 위치로는 {expected:?}"))
     }
 }
 

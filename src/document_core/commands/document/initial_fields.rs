@@ -58,23 +58,12 @@ fn process_para(para: &mut Paragraph) {
     // [Task #1893] 삭제 수술의 IR 불변성 완성용 스냅샷 — 삭제 전 char_offsets 는
     // 원본 문자 인덱스→utf16 위치 매핑의 유일한 근거다. removal 좌표는 전부
     // 수집-시점(원본) 인덱스이므로, 원본 스냅샷으로 utf16 범위를 구해
-    // char_shapes 경계를 함께 시프트해야 직렬화→재파스가 고정점이 된다.
-    // (종전엔 text/field_ranges 만 고쳐 char_offsets/char_count/char_shapes 가
-    // stale — 그 불일치 IR 을 저장하면 재파스 정준형과 조판이 갈라져
-    // 라운드트립 렌더 752px 분기·빈 줄 추가가 발생했다.)
+    // 글자 모양과 필드 끝까지 함께 옮겨야 직렬화→재파스가 고정점이 된다.
     let orig_offsets: Vec<u32> = para.char_offsets.clone();
     let orig_chars: Vec<char> = para.text.chars().collect();
-    let offsets_valid = orig_offsets.len() == orig_chars.len();
-    fn utf16_width(c: char) -> u32 {
-        if c == '\t' {
-            8
-        } else if (c as u32) > 0xFFFF {
-            2
-        } else {
-            1
-        }
+    if orig_offsets.len() != orig_chars.len() {
+        return;
     }
-
     // 뒤에서부터 삭제 (인덱스 안정성 유지)
     for &(fri, start, end) in removals.iter().rev() {
         let chars: Vec<char> = para.text.chars().collect();
@@ -84,31 +73,15 @@ fn process_para(para: &mut Paragraph) {
         if start > end || end > chars.len() {
             continue;
         }
-        let removed_len = end - start;
         let new_text: String = chars[..start].iter().chain(chars[end..].iter()).collect();
         para.delete_nb_space_origin_range(start, end);
         para.text = new_text;
-        para.field_ranges[fri].end_char_idx = start;
-        // 이후 field_ranges의 char_idx 조정
-        for i in 0..para.field_ranges.len() {
-            if i == fri {
-                continue;
-            }
-            let other = &mut para.field_ranges[i];
-            if other.start_char_idx >= end {
-                other.start_char_idx -= removed_len;
-            }
-            if other.end_char_idx >= end {
-                other.end_char_idx -= removed_len;
-            }
-        }
-
         // [Task #1893] char_offsets/char_shapes/char_count 직접 수술 — 원본 utf16
         // 좌표 기준. 역순 처리라 오른쪽 removal 의 시프트가 왼쪽 utf16 좌표에 영향
         // 없고, 삭제 폭(u_end−u_start)은 원본 스냅샷 불변량이다. 컨트롤/필드 마커의
         // 8유닛 갭 구조는 기존 오프셋에 이미 올바르게 인코딩되어 있으므로 감산만으로
         // 보존된다.
-        if offsets_valid && start < end && end <= orig_offsets.len() {
+        if start < end && end <= orig_offsets.len() {
             let u_start = orig_offsets[start];
             // [#3545] 지워진 본문 run 을 HWPX 저장에서 되살리기 위한 잔재 기록.
             // 한컴 정준형은 미기입 누름틀의 안내문을 파일에 본문 run 으로 남기므로
@@ -130,27 +103,25 @@ fn process_para(para: &mut Paragraph) {
                     char_shape_id: residue_shape_id,
                 });
             }
-            // 삭제 폭 = 삭제 문자들의 utf16 폭만. orig_offsets[end] 는 필드 end
-            // 마커의 8유닛 갭을 건너뛴 다음 문자 위치라 갭까지 폭에 포함되어
-            // 후속 오프셋에서 마커 갭이 소실된다(슬롯 방출 위치 붕괴).
-            let u_end = orig_offsets[end - 1] + utf16_width(orig_chars[end - 1]);
-            let width = u_end.saturating_sub(u_start);
-            // 삭제 구간의 오프셋 엔트리 제거 + 후속 엔트리 감산.
+            // 뒤 글자부터 글자 폭만큼만 당긴다. 사이에 끼거나 뒤에 붙은 표지의 8유닛은 그대로 남는다.
             para.char_offsets.drain(start..end);
-            for off in para.char_offsets.iter_mut().skip(start) {
-                *off = off.saturating_sub(width);
-            }
-            para.char_count = para.char_count.saturating_sub(width);
-            for cs in &mut para.char_shapes {
-                if cs.start_pos >= u_end {
-                    cs.start_pos -= width;
-                } else if cs.start_pos > u_start {
-                    // 삭제 범위 내부 경계 → zero-width run 으로 시작점에 고정
-                    // (한컴도 필드값 삭제 시 zero-width char run 을 남긴다 —
-                    // 원본 서식의 자식 없는 <hp:run/> 33개와 동일 표현).
-                    cs.start_pos = u_start;
+            for i in (start..end).rev() {
+                let (from, width) = (orig_offsets[i], Paragraph::char_stream_len(orig_chars[i]));
+                let pull = |pos: &mut u32| {
+                    if *pos > from {
+                        *pos = pos.saturating_sub(width).max(from);
+                    }
+                };
+                para.each_stream_pos(pull);
+                // 삭제 범위 안의 경계는 zero-width run 으로 남는다(한컴도 필드값을 지우면
+                // 자식 없는 <hp:run/> 을 남긴다).
+                (para.char_shapes.iter_mut()).for_each(|shape| pull(&mut shape.start_pos));
+                if let Some(tracking) = &mut para.tracking {
+                    tracking.delete(from, from + width);
                 }
+                para.char_count = para.char_count.saturating_sub(width);
             }
         }
     }
+    para.settle_marks();
 }

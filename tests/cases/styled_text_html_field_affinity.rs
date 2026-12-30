@@ -195,7 +195,7 @@ fn assert_source(core: &DocumentCore, kind: Note, before: bool, empty: bool) {
     assert_eq!(info["texts"], json!(["  대상 주석🦦"]));
     assert_eq!(info["number"], 1);
     assert_eq!(para(core, 1).field_ranges.len(), 1);
-    assert_eq!(para(core, 1).field_ranges[0].inner_slot_count, 0);
+    assert!(para(core, 1).controls_within(0).is_empty());
 }
 fn binaries(core: &DocumentCore) -> Vec<(u16, String, Vec<u8>)> {
     // Lazy의 Debug 표현 대신 실제 전체 바이트와 BinDataContent의 모든 필드를 비교한다.
@@ -410,15 +410,11 @@ fn assert_edit(
         "필드 ID·command·모든 속성"
     );
     assert_eq!(
-        (
-            range.control_idx,
-            range.end_field_id,
-            range.inner_slot_count
-        ),
+        (range.control_idx, range.end_field_id, p.controls_within(0)),
         (
             old_range.control_idx,
             old_range.end_field_id,
-            old_range.inner_slot_count
+            old.controls_within(0)
         )
     );
     assert_eq!(note(core, 1).1, expected.note_at);

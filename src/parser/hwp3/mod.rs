@@ -3017,7 +3017,7 @@ fn parse_simple_control_char(
             title_marks.push(crate::model::paragraph::TitleMark {
                 char_idx: text_string.chars().count(),
                 ignore: true,
-                ..Default::default()
+                pos: utf16_len,
             });
             // 이 표식은 저장본 `PARA_TEXT` 에서 **8 코드유닛**을 차지한다
             // (직렬화기 `push_extended_ctrl` 이 코드+id+예약+코드를 쓰고 `prev_end += 8`).
@@ -5231,9 +5231,7 @@ fn account_hwp3_section_leading_control_units(
     if shift == 0 {
         return;
     }
-    for offset in &mut first.char_offsets {
-        *offset += shift;
-    }
+    first.each_stream_pos(|pos| *pos += shift);
     for char_shape in &mut first.char_shapes {
         // 선두 대표 글자모양(start_pos=0)은 컨트롤 슬롯까지 덮으므로 0 을 유지한다.
         if char_shape.start_pos > 0 {
@@ -5819,9 +5817,9 @@ fn apply_textbox_bullet_fixup(para: &mut crate::model::paragraph::Paragraph) {
     para.text = new_text;
     para.char_count = para.char_count.saturating_add(inserted_chars);
 
-    for off in para.char_offsets.iter_mut().skip(1) {
-        *off = off.saturating_add(inserted_utf16);
-    }
+    let first = para.char_offsets.first().copied().unwrap_or(0);
+    para.each_stream_pos(|pos| *pos += if *pos > first { inserted_utf16 } else { 0 });
+    para.settle_marks();
     for cs in para.char_shapes.iter_mut() {
         if cs.start_pos > 0 {
             cs.start_pos = cs.start_pos.saturating_add(inserted_chars);
@@ -5892,9 +5890,9 @@ fn apply_bullet_fixup_single(
     para.text = new_text;
     para.char_count = para.char_count.saturating_add(inserted_chars);
 
-    for off in para.char_offsets.iter_mut().skip(1) {
-        *off = off.saturating_add(inserted_utf16);
-    }
+    let first = para.char_offsets.first().copied().unwrap_or(0);
+    para.each_stream_pos(|pos| *pos += if *pos > first { inserted_utf16 } else { 0 });
+    para.settle_marks();
     for cs in para.char_shapes.iter_mut() {
         if cs.start_pos > 0 {
             cs.start_pos = cs.start_pos.saturating_add(inserted_chars);

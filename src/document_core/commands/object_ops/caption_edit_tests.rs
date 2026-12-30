@@ -468,9 +468,7 @@ fn header_picture_caption(treat_as_char: bool, new_caption: bool) {
         panic!("머리말이 아니다");
     };
     let first = &mut header.paragraphs[0];
-    first.controls.insert(0, picture);
-    first.shift_for_inline_control_insert(0, 0);
-    first.char_count += 8;
+    first.insert_control(0, 0, picture);
     core.document.sections[0].raw_stream = None;
     core.mark_section_dirty(0);
     core.paginate_if_needed();
@@ -557,9 +555,7 @@ fn captioned_picture_inside_a_caption_survives_hwp_round_trip() {
     let first = &mut outer.caption.as_mut().expect("캡션").paragraphs[0];
     let end = first.text.chars().count();
     let at = first.controls.len();
-    first.controls.push(inner);
-    first.shift_for_inline_control_insert(at, end);
-    first.char_count += 8;
+    first.insert_control(at, end, inner);
     core.document.sections[0].raw_stream = None;
 
     let reopened = DocumentCore::from_bytes(&core.export_hwp_native().expect("HWP")).expect("열기");
@@ -595,9 +591,7 @@ fn put_in_header(core: &mut DocumentCore, control: Control) -> (usize, usize) {
         panic!("머리말이 아니다");
     };
     let first = &mut header.paragraphs[0];
-    first.controls.insert(0, control);
-    first.shift_for_inline_control_insert(0, 0);
-    first.char_count += 8;
+    first.insert_control(0, 0, control);
     core.document.sections[0].raw_stream = None;
     core.mark_section_dirty(0);
     core.paginate_if_needed();
@@ -792,9 +786,7 @@ fn footnote_inline_picture_caption_is_drawn_addressed_hit_and_edited() {
         let first = &mut footnote.paragraphs[0];
         let end = first.text.chars().count();
         let at = first.controls.len();
-        first.controls.push(picture);
-        first.shift_for_inline_control_insert(at, end);
-        first.char_count += 8;
+        first.insert_control(at, end, picture);
         at
     };
     core.document.sections[0].raw_stream = None;
@@ -931,9 +923,7 @@ fn endnote_inline_picture_caption_is_addressed_and_hit() {
         let first = &mut endnote.paragraphs[0];
         let end = first.text.chars().count();
         let at = first.controls.len();
-        first.controls.push(picture);
-        first.shift_for_inline_control_insert(at, end);
-        first.char_count += 8;
+        first.insert_control(at, end, picture);
         at
     };
     core.document.sections[0].raw_stream = None;
@@ -1180,9 +1170,7 @@ fn header_and_footnote_inline_pictures_draw_side_captions() {
             let first = &mut footnote.paragraphs[0];
             let end = first.text.chars().count();
             let at = first.controls.len();
-            first.controls.push(picture);
-            first.shift_for_inline_control_insert(at, end);
-            first.char_count += 8;
+            first.insert_control(at, end, picture);
         }
         core.document.sections[0].raw_stream = None;
         core.reflow_footnote_paragraph(0, para, note, 0);

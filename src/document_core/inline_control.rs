@@ -8,7 +8,7 @@ use crate::{
         document::Section,
         paragraph::{CharShapeRef, MarkpenMark, Paragraph, RangeTag},
     },
-    serializer::body_text::{control_stream_slots, field_stream_ends},
+    serializer::body_text::control_stream_slots,
 };
 use serde::{Deserialize, Serialize};
 
@@ -285,10 +285,6 @@ pub(crate) fn caret_slot(para: &Paragraph, logical: usize) -> Result<(u32, usize
         range.start_char_idx > range.end_char_idx
             || range.end_char_idx > len
             || range.control_idx >= para.controls.len()
-            || range
-                .control_idx
-                .checked_add(range.inner_slot_count)
-                .is_none_or(|end| end >= para.controls.len())
     }) {
         return Err(invalid("필드 범위가 문단과 일치하지 않습니다"));
     }
@@ -544,9 +540,7 @@ pub(crate) fn remove_slot(para: &mut Paragraph, ci: usize) -> Result<(Slot, u32)
     if let Some(tracking) = &mut para.tracking {
         tracking.delete(raw, end);
     }
-    for offset in &mut para.char_offsets {
-        *offset = collapse(*offset);
-    }
+    para.each_stream_pos(|pos| *pos = collapse(*pos));
     for mark in &mut extras {
         if let Some(pos) = &mut mark.utf16_pos {
             *pos = collapse(*pos);
@@ -554,10 +548,6 @@ pub(crate) fn remove_slot(para: &mut Paragraph, ci: usize) -> Result<(Slot, u32)
     }
     sync_markpen_marks(para, extras);
     for range in &mut para.field_ranges {
-        if range.control_idx < ci && ci <= range.control_idx.saturating_add(range.inner_slot_count)
-        {
-            range.inner_slot_count -= 1;
-        }
         if range.control_idx > ci {
             range.control_idx -= 1;
         }
@@ -595,7 +585,6 @@ pub(crate) fn insert_slot(
     {
         return Err(invalid("문자 좌표가 너무 큽니다"));
     }
-    let field_ends = field_stream_ends(para);
     let mut extras = prepare_markpen_ranges(para);
     let restore = active_shape(para, raw);
     for run in &mut para.char_shapes {
@@ -616,11 +605,7 @@ pub(crate) fn insert_slot(
         char_shape_id: restore,
     });
     normalize_shapes(para);
-    for offset in &mut para.char_offsets {
-        if *offset >= raw {
-            *offset += 8;
-        }
-    }
+    para.each_stream_pos(|pos| *pos += 8 * u32::from(*pos >= raw));
     // 변경 기록도 같은 좌표를 쓴다. 남겨 두면 HWP로 저장할 때 숨은 원문이 이 슬롯 가운데에 끼어든다.
     if let Some(tracking) = &mut para.tracking {
         match slot.control {
@@ -659,19 +644,7 @@ pub(crate) fn insert_slot(
         }
     }
     sync_markpen_marks(para, extras);
-    for (index, range) in para.field_ranges.iter_mut().enumerate() {
-        if range.control_idx < ci && field_ends[index].is_some_and(|end| raw <= end) {
-            range.inner_slot_count += 1;
-        }
-        if range.control_idx >= ci {
-            range.control_idx += 1;
-        }
-    }
-    for (index, end) in para.orphan_field_ends.iter_mut().enumerate() {
-        if field_ends[para.field_ranges.len() + index].is_some_and(|at| raw <= at) {
-            end.control_count += 1;
-        }
-    }
+    para.shift_field_controls_for_insert(ci);
     para.align_ctrl_data_records();
     para.controls.insert(ci, slot.control);
     para.ctrl_data_records.insert(ci, slot.data);

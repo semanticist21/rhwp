@@ -271,15 +271,11 @@ fn assert_edit(core: &DocumentCore, before: &DocumentCore, expected: &Expected) 
         "필드 ID·command·모든 속성"
     );
     assert_eq!(
-        (
-            range.control_idx,
-            range.end_field_id,
-            range.inner_slot_count
-        ),
+        (range.control_idx, range.end_field_id, p.controls_within(0)),
         (
             old_range.control_idx,
             old_range.end_field_id,
-            old_range.inner_slot_count
+            old.controls_within(0)
         )
     );
     assert_eq!(note(core, 1).1, expected.note_at);
@@ -625,7 +621,7 @@ fn styled_text_query_rejects_annotations_and_real_tab_extensions() {
             1 => p.title_marks.push(TitleMark {
                 char_idx: 1,
                 ignore: false,
-                ..Default::default()
+                pos: p.char_offsets[1],
             }),
             2 => p.markpen_marks.push(MarkpenMark {
                 char_idx: 1,
@@ -634,12 +630,11 @@ fn styled_text_query_rejects_annotations_and_real_tab_extensions() {
             }),
             3 => p.orphan_field_ends.push(OrphanFieldEnd {
                 char_idx: 1,
-                control_count: 0,
                 begin_id_ref: 900,
                 field_id: 901,
                 begin_ctrl_id: 0,
                 memo_index: 0,
-                ..Default::default()
+                pos: p.char_offsets[1],
             }),
             4 => p.tab_extended = vec![[37, 0, 0, 0, 0, 0, 9]],
             _ => unreachable!(),

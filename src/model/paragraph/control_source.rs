@@ -1,6 +1,6 @@
 //! 원문 글자를 차지하는 제어와 글자 앞 갭에 있는 제어의 공통 주소.
 
-use super::{Paragraph, CTRL_CHAR_CODE_UNITS};
+use super::{Paragraph, StreamSlot, CTRL_CHAR_CODE_UNITS};
 
 pub(crate) struct ControlSourcePosition {
     pub char_index: usize,
@@ -13,34 +13,17 @@ impl Paragraph {
     /// 놓이는 `controls[]` 밖 8유닛 슬롯의 수.
     ///
     /// 누름틀 끝·다단락 누름틀 끝·제목 차례 표시는 CTRL_HEADER 없이 원시 스트림의 8유닛을
-    /// 차지한다. 놓이는 순서는 직렬화와 같다(`serializer/body_text.rs`): 다단락 누름틀 끝과
-    /// 제목 차례 표시가 제어들보다 먼저 오고, 같은 문단에서 연 누름틀의 끝은 그 누름틀이 감싼
-    /// 마지막 제어(`control_idx + inner_slot_count`) 바로 뒤에 온다. 한/글이 저장한 줄 시작
-    /// (`LineSeg::text_start`)도 이 슬롯을 센 값이다.
+    /// 차지한다. 한/글이 저장한 줄 시작(`LineSeg::text_start`)도 이 슬롯을 센 값이다.
     pub(crate) fn trailing_auxiliary_slots_before(&self, control_index: usize) -> u32 {
         self.trailing_auxiliary_slots(control_index, self.text.chars().count())
     }
 
     fn trailing_auxiliary_slots(&self, control_index: usize, text_len: usize) -> u32 {
-        let leading = self
-            .title_marks
-            .iter()
-            .filter(|mark| mark.char_idx >= text_len)
-            .count()
-            + self
-                .orphan_field_ends
-                .iter()
-                .filter(|end| end.char_idx >= text_len)
-                .count();
-        let closed = self
-            .field_ranges
-            .iter()
-            .filter(|range| {
-                range.end_char_idx >= text_len
-                    && range.control_idx.saturating_add(range.inner_slot_count) < control_index
-            })
-            .count();
-        (leading + closed) as u32
+        (self.stream_slots(&mut Vec::new()).iter())
+            .take_while(|entry| entry.slot != StreamSlot::Control(control_index))
+            .filter(|entry| entry.char_idx >= text_len)
+            .filter(|entry| !matches!(entry.slot, StreamSlot::Control(_)))
+            .count() as u32
     }
 
     pub(crate) fn control_source_positions(&self) -> Vec<ControlSourcePosition> {

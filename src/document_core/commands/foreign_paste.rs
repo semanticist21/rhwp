@@ -1031,13 +1031,11 @@ fn drop_leading_control_slots(para: &mut Paragraph, max_slots: usize) {
     let shift = (slots as u32) * 8;
     para.delete_nb_space_origin_range(0, slots);
     para.text = chars[slots..].iter().collect();
-    para.char_offsets = para.char_offsets[slots..]
-        .iter()
-        .map(|off| off.saturating_sub(shift))
-        .collect();
+    para.char_offsets.drain(..slots);
+    para.each_stream_pos(|pos| *pos = pos.saturating_sub(shift));
     para.char_count = para.char_count.saturating_sub(shift);
 
-    // 글자모양·범위태그는 코드유닛 축, 필드/제목표시는 글자 축이다.
+    // 글자모양·범위태그도 코드유닛 축이다.
     let mut kept: Vec<CharShapeRef> = Vec::with_capacity(para.char_shapes.len());
     let mut carried: Option<u32> = None;
     for cs in &para.char_shapes {
@@ -1071,13 +1069,7 @@ fn drop_leading_control_slots(para: &mut Paragraph, max_slots: usize) {
         tag.start = tag.start.saturating_sub(shift);
         tag.end = tag.end.saturating_sub(shift);
     }
-    for range in &mut para.field_ranges {
-        range.start_char_idx = range.start_char_idx.saturating_sub(slots);
-        range.end_char_idx = range.end_char_idx.saturating_sub(slots);
-    }
-    for mark in &mut para.title_marks {
-        mark.char_idx = mark.char_idx.saturating_sub(slots);
-    }
+    para.settle_marks();
 }
 
 impl crate::document_core::DocumentCore {

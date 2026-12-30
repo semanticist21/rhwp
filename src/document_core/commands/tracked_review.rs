@@ -224,16 +224,14 @@ fn span_is_reviewable(
 /// 그 안에서 나누면 필드가 앞쪽에서 닫혀, 다시 이어도 되살아나지 않는다.
 fn inside_closed_field(p: &Paragraph, pos: u32) -> bool {
     let slots = crate::serializer::body_text::control_stream_slots(p);
-    let ends = crate::serializer::body_text::field_stream_ends(p);
     let index = p.char_offsets.partition_point(|&at| at < pos);
-    p.field_ranges.iter().enumerate().any(|(i, range)| {
+    p.field_ranges.iter().any(|range| {
         if p.spanning_field_id(range.control_idx).is_some() {
             return false;
         }
-        let begin = slots.get(range.control_idx).copied().flatten();
-        match begin.zip(ends.get(i).copied().flatten()) {
-            Some(((begin, _), end)) => {
-                begin < pos && pos < end + crate::model::control::CTRL_CHAR_CODE_UNITS
+        match slots.get(range.control_idx).copied().flatten() {
+            Some((begin, _)) => {
+                begin < pos && pos < range.end_pos + crate::model::control::CTRL_CHAR_CODE_UNITS
             }
             // 저장 자리를 모르면 글자 자리로 가린다.
             None => range.start_char_idx < index && index < range.end_char_idx,
@@ -474,10 +472,9 @@ fn erase_link_text(
             .copied()
             .flatten()
             .ok_or_else(unsupported)?;
-        let ends = crate::serializer::body_text::field_stream_ends(p);
-        let end = (p.field_ranges.iter().zip(ends))
-            .find(|(range, _)| range.control_idx == control)
-            .and_then(|(_, end)| end);
+        let end = (p.field_ranges.iter())
+            .find(|range| range.control_idx == control)
+            .map(|range| range.end_pos);
         // 각주 같은 개체나 숨은 원문이 안에 남으면 링크도 남아야 한다.
         if end != Some(from + width / 2)
             || (tracking.items.iter())

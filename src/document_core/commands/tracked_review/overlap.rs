@@ -540,11 +540,10 @@ fn holding(spans: &[(u32, u32, u32)], at: u32) -> Option<&(u32, u32, u32)> {
 fn lift_shared_fields(p: &mut Paragraph, decision: &Decision, whole: &[(u32, u32, u32)]) {
     let pieces = (p.tracking.as_ref()).map_or_else(Vec::new, |t| spans(&t.items, decision));
     let slots = crate::serializer::body_text::control_stream_slots(p);
-    let ends = crate::serializer::body_text::field_stream_ends(p);
-    let mut shared: Vec<usize> = (p.field_ranges.iter().zip(ends))
-        .filter_map(|(range, end)| {
+    let mut shared: Vec<usize> = (p.field_ranges.iter())
+        .filter_map(|range| {
             let (begin, _) = (*slots.get(range.control_idx)?)?;
-            let end = end?;
+            let end = range.end_pos;
             let (first, last) = (holding(&pieces, begin), holding(&pieces, end));
             let inserted = first.is_some()
                 || (last.is_some()
@@ -784,16 +783,15 @@ fn loose_field_ends(paragraphs: &[Paragraph]) -> Vec<u32> {
 /// 범위가 함께 걷으므로, 끝 표지가 든 범위는 그 표지 앞뒤로 나눈다.
 fn spare_field_ends(p: &mut Paragraph, decision: &Decision) {
     let slots = crate::serializer::body_text::control_stream_slots(p);
-    let ends = crate::serializer::body_text::field_stream_ends(p);
     let Some(items) = p.tracking.as_ref().map(|t| &t.items) else {
         return;
     };
     let spans = spans(items, decision);
-    let mut cuts: Vec<(u32, u32)> = (p.field_ranges.iter().zip(&ends))
-        .filter(|(range, _)| p.spanning_field_id(range.control_idx).is_some())
-        .filter_map(|(range, end)| {
+    let mut cuts: Vec<(u32, u32)> = (p.field_ranges.iter())
+        .filter(|range| p.spanning_field_id(range.control_idx).is_some())
+        .filter_map(|range| {
             let (begin, _) = (*slots.get(range.control_idx)?)?;
-            let end = (*end)?;
+            let end = range.end_pos;
             let (first, last) = (holding(&spans, begin)?, holding(&spans, end)?);
             (first != last).then_some((end, last.0))
         })
@@ -838,9 +836,7 @@ fn erase_deleted(
 ) -> Result<Vec<u32>, HwpError> {
     let slots = crate::serializer::body_text::control_stream_slots(p);
     // 필드를 걷을 때마다 `field_ranges`가 줄므로 원래 축의 끝 자리를 시작 컨트롤로 찾는다.
-    let ends: Vec<(usize, Option<u32>)> = (p.field_ranges.iter().map(|r| r.control_idx))
-        .zip(crate::serializer::body_text::field_stream_ends(p))
-        .collect();
+    let ends: Vec<_> = (p.field_ranges.iter().map(|r| (r.control_idx, r.end_pos))).collect();
     let until = to;
     let mut lifted = Vec::new();
     for index in (0..p.controls.len()).rev() {
@@ -850,8 +846,7 @@ fn erase_deleted(
             continue;
         };
         let removed = match ends.iter().find(|(control, _)| *control == index) {
-            Some((_, end)) => {
-                let end = end.ok_or_else(unsupported)?;
+            Some(&(_, end)) => {
                 if end < until {
                     continue;
                 }
@@ -876,11 +871,10 @@ fn erase_deleted(
 /// 누를 수도 고칠 수도 없어 함께 없앤다. 한글은 추적을 끄고 만든 링크를 빈 채로 남긴다.
 fn whole_link(p: &Paragraph, from: u32, to: u32) -> Option<(u32, u32)> {
     let slots = crate::serializer::body_text::control_stream_slots(p);
-    let ends = crate::serializer::body_text::field_stream_ends(p);
     let begin = from.checked_sub(crate::model::control::CTRL_CHAR_CODE_UNITS)?;
-    let found = p.field_ranges.iter().zip(ends).any(|(range, end)| {
+    let found = p.field_ranges.iter().any(|range| {
         matches!(p.controls.get(range.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::Hyperlink)
-            && end == Some(to)
+            && range.end_pos == to
             && matches!(slots.get(range.control_idx), Some(Some((at, _))) if *at == begin)
     });
     found.then_some((begin, to + crate::model::control::CTRL_CHAR_CODE_UNITS))
@@ -1436,7 +1430,7 @@ mod tests {
         for (reach, want) in [(0, "일 앞글자 뒷글자"), (2, "일 앞글자글자")] {
             let mut core = open(RECORDED);
             let p = &mut core.document.sections[0].paragraphs[1];
-            let end = crate::serializer::body_text::field_stream_ends(p)[0].unwrap();
+            let end = p.field_ranges[0].end_pos;
             let items = &mut p.tracking.as_mut().unwrap().items;
             items.retain(|e| !matches!(e.item, TrackedItem::End { .. }) || e.pos < end);
             items.extend(markers(tc::DELETE, 1, end, end + 8 + reach));
@@ -1478,6 +1472,7 @@ mod tests {
         let mut core = open(RECORDED);
         let paragraphs = &mut core.document.sections[0].paragraphs;
         let id = paragraphs[3].spanning_field_id(0).unwrap().0;
+        paragraphs[13].open_stream(0, 8);
         paragraphs[13]
             .orphan_field_ends
             .push(crate::model::paragraph::OrphanFieldEnd {

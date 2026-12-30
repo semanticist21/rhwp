@@ -1313,17 +1313,12 @@ fn parse_paragraph_body(
                 if let Some((start_char_idx, begin_control_idx)) =
                     open.map(|i| field_stack.remove(i))
                 {
-                    // 필드 안쪽 컨트롤 슬롯 수 — 표·그림을 감싼 누름틀이 텍스트 축에서
-                    // 0길이가 되어도 직렬화기가 fieldEnd 위치를 잃지 않게 한다.
-                    // (begin 자신의 컨트롤 1개는 제외)
-                    let inner_slot_count = control_idx.saturating_sub(begin_control_idx + 1);
                     field_end_slots.push((false, field_ranges.len()));
                     field_ranges.push(FieldRange {
                         start_char_idx,
                         end_char_idx: visible_char_idx,
                         control_idx: begin_control_idx,
                         end_field_id: field_id,
-                        inner_slot_count,
                         ..Default::default()
                     });
                 } else {
@@ -1332,7 +1327,6 @@ fn parse_paragraph_body(
                     field_end_slots.push((true, orphan_field_ends.len()));
                     orphan_field_ends.push(OrphanFieldEnd {
                         char_idx: visible_char_idx,
-                        control_count: control_idx,
                         begin_id_ref,
                         field_id,
                         // HWPX `<hp:fieldEnd>` 는 필드 종류를 싣지 않는다 — 짝
