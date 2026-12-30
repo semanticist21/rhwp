@@ -83,12 +83,13 @@ fn unwrapped_wrapper_and_its_table_answer_with_their_own_cells() {
 
         let inner = boxes(&core, host, &[(0, 0, 0), (0, 0, 0)]);
         assert_eq!(indexes(&inner), [0, 1, 2, 3, 4, 5], "{columns}");
-        let [left, top, right, bottom] = edges(&outer[0]);
-        // 두 칸 표에서는 안쪽 표가 칸보다 넓어 오른쪽이 잘린다.
+        let [left, top, _, bottom] = edges(&outer[0]);
+        // 두 칸 표에서는 안쪽 표가 칸보다 넓어 오른쪽 칸이 옆 칸에 가린다.
         for cell in inner.iter().filter(|_| columns == 1) {
+            // 안쪽 표는 바깥 표와 너비가 같아 칸 안 여백만큼 오른쪽으로 나간다.
             let [x0, y0, x1, y1] = edges(cell);
             assert!(
-                left <= x0 + 1.0 && top <= y0 + 1.0 && x1 <= right + 1.0 && y1 <= bottom + 1.0,
+                left <= x0 && top <= y0 && y1 <= bottom,
                 "{columns}: {cell} {}",
                 outer[0]
             );
