@@ -6,7 +6,7 @@
 //! B10 `=A10*2`) 바뀐 값을 썼다. 한/글 도움말은 손으로 고친 결과를 그 식이 쓰는 셀이 바뀔 때까지
 //! 다시 계산하지 않는다고 한다(`table/calculation/calculation.htm` 계산식 다시 계산).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::super::DocumentCore;
 use super::table_ops::parse_cell_number;
@@ -231,6 +231,22 @@ fn cyclic_formulas(table: &Table, formulas: &[TableFormula]) -> Vec<bool> {
         .collect()
 }
 
+/// 자기 셀을 참조하는 식인가. 한/글 12.30은 이런 식(A2 `=A2+1`)에 "잘못된 계산식"을 썼다.
+fn refers_to_itself(table: &Table, formula: &TableFormula) -> bool {
+    let refs = formula.refs.as_deref().unwrap_or_default();
+    refs.iter().any(|&r| covers(table, formula.cell, r))
+}
+
+/// 자기 셀이나 서로 참조하여 값을 내지 않는 계산식의 (셀, 문단, 컨트롤) 번호.
+pub(crate) fn formulas_referring_back(table: &Table) -> HashSet<(usize, usize, usize)> {
+    let formulas = table_formulas(table);
+    let cyclic = cyclic_formulas(table, &formulas);
+    (formulas.iter().zip(cyclic))
+        .filter(|(formula, cyclic)| *cyclic || refers_to_itself(table, formula))
+        .map(|(formula, _)| (formula.cell, formula.para, formula.control))
+        .collect()
+}
+
 /// 계산 결과를 셀 글로. 값을 낼 수 없는 식은 한/글처럼 "잘못된 계산식"을 쓰고, 읽을 수 없는 식은
 /// `Err`로 돌려준다.
 fn result_text(
@@ -277,17 +293,27 @@ pub(super) fn set_formula_command(
 }
 
 /// 셀이 시작하지 않는 행을 지운 표의 계산식이 지우기 전과 같은 셀을 가리키게 한다. `above`는 경계 번호마다 그 위에
-/// 남은 행의 수, `rows`는 셀마다 지우기 전의 행이다. 결과 글은 그대로 둔다.
-pub(crate) fn follow_removed_rows(table: &mut Table, rows: &[u16], above: &[u16]) {
+/// 남은 행의 수, `rows`는 셀마다 지우기 전의 행, `referring_back`은 지우기 전에 구한 `formulas_referring_back`이다.
+/// 결과 글은 그대로 둔다.
+pub(crate) fn follow_removed_rows(
+    table: &mut Table,
+    rows: &[u16],
+    above: &[u16],
+    referring_back: &HashSet<(usize, usize, usize)>,
+) {
     let col_count = usize::from(table.col_count);
-    for (cell, &row) in table.cells.iter_mut().zip(rows) {
+    for (index, (cell, &row)) in table.cells.iter_mut().zip(rows).enumerate() {
         let ctx = TableContext {
             row_count: above.len() - 1,
             col_count,
             current_row: usize::from(row),
             current_col: usize::from(cell.col),
         };
-        for control in cell.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        let controls = (cell.paragraphs.iter_mut().enumerate()).flat_map(|(para, paragraph)| {
+            let controls = paragraph.controls.iter_mut().enumerate();
+            controls.map(move |(control, field)| ((index, para, control), field))
+        });
+        for (at, control) in controls {
             let Control::Field(field) = control else {
                 continue;
             };
@@ -297,7 +323,8 @@ pub(crate) fn follow_removed_rows(table: &mut Table, rows: &[u16], above: &[u16]
             let Some((formula, format, last)) = split_formula_command(&field.command) else {
                 continue;
             };
-            if let Some(moved) = formula_after_row_removal(formula, &ctx, above) {
+            let refers_back = referring_back.contains(&at);
+            if let Some(moved) = formula_after_row_removal(formula, &ctx, above, refers_back) {
                 let (format, last) = (format.to_string(), last.to_string());
                 set_formula_command(field, &moved, &format, &last);
             }
@@ -1095,16 +1122,9 @@ impl DocumentCore {
             return Ok(r#"{"ok":true,"changed":[],"cellFlowChanged":false}"#.to_string());
         }
         let cyclic = cyclic_formulas(table, &formulas);
-        // 한/글 12.30은 자기 셀을 참조하는 식(A2 `=A2+1`)에 "잘못된 계산식"을 썼다.
         let self_ref: Vec<bool> = formulas
             .iter()
-            .map(|f| {
-                f.refs
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|&r| covers(table, f.cell, r))
-            })
+            .map(|formula| refers_to_itself(table, formula))
             .collect();
         let active: Vec<bool> = formulas
             .iter()

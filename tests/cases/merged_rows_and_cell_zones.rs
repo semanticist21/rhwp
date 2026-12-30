@@ -71,6 +71,21 @@ fn new_table(rows: u16, cols: u16) -> (DocumentCore, usize, Path) {
     (core, para, vec![(control, 0, 0)])
 }
 
+fn table_in_cell(core: &mut DocumentCore, para: usize, cell: &Path, rows: u16, cols: u16) -> Path {
+    let made: serde_json::Value = serde_json::from_str(
+        &core
+            .create_table_in_cell_by_path_native(0, para, cell, 0, rows, cols, None, None, true)
+            .unwrap(),
+    )
+    .unwrap();
+    (made["cellPath"].as_array().unwrap().iter())
+        .map(|step| {
+            let at = |key: &str| step[key].as_u64().unwrap() as usize;
+            (at("controlIndex"), at("cellIndex"), at("cellParaIndex"))
+        })
+        .collect()
+}
+
 fn zone(core: &mut DocumentCore, para: usize, path: &Path, a: Area, look: &str) {
     core.set_cell_zone_properties_by_path_native(0, para, path, a.0, a.1, a.2, a.3, look)
         .unwrap();
@@ -392,21 +407,7 @@ fn merging_staggered_cells_keeps_their_height() {
 #[test]
 fn nested_and_repeated_header_tables_merge_the_same_way() {
     let (mut core, para, outer) = new_table(3, 2);
-    let made: serde_json::Value = serde_json::from_str(
-        &core
-            .create_table_in_cell_by_path_native(0, para, &outer, 0, 3, 2, None, None, true)
-            .unwrap(),
-    )
-    .unwrap();
-    let inner: Path = made["cellPath"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|step| {
-            let at = |key: &str| step[key].as_u64().unwrap() as usize;
-            (at("controlIndex"), at("cellIndex"), at("cellParaIndex"))
-        })
-        .collect();
+    let inner = table_in_cell(&mut core, para, &outer, 3, 2);
     for path in [&inner, &outer] {
         zone(&mut core, para, path, (1, 0, 2, 1), RED);
         merge(&mut core, para, path, (1, 0, 2, 1));
@@ -961,6 +962,65 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
         core.recalculate_table_formulas(0, para, control, None, true)
             .unwrap();
         assert_eq!(formulas(&core), want, "{name}");
+    }
+}
+
+/// 이전 판에서 첫 두 줄을 칸마다 합쳐 둘째 줄에 셀이 없다. 자기 셀을 참조하게 된 식은 그 줄을 지워도 오류로 남고,
+/// 서로 참조하는 식은 결과를 바꾸지 않는다. 합친 셀에 가려진 다른 자리를 읽던 식은 그대로 계산한다.
+#[test]
+fn formulas_of_an_old_hwp_that_refer_back_get_no_number() {
+    let (mut core, para, control) = old_file("old-formulas-referring-back.hwp");
+    assert_eq!(grid(&core).0, (4, 7));
+    // 셋째 줄이던 50과 70을 505와 705로 고친다.
+    for cell in [11, 13] {
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 2, "5")
+            .unwrap();
+        core.recalculate_table_formulas(0, para, control, Some(cell), true)
+            .unwrap();
+    }
+    core.recalculate_table_formulas(0, para, control, None, true)
+        .unwrap();
+    let mut found = Vec::new();
+    tables(&core.document().sections[0].paragraphs, &mut found);
+    let texts: Vec<_> = (found[0].cells.iter().take(7))
+        .map(|cell| cell.paragraphs[0].text.as_str())
+        .collect();
+    let wrong = "잘못된 계산식";
+    assert_eq!(texts, [wrong, wrong, wrong, wrong, "50", "51", "712"]);
+}
+
+/// 칸을 지워 좁아진 병합 셀의 글은 새 너비로 다시 짠다. 옛 너비의 줄이 남으면 글이 셀을 넘친다.
+#[test]
+fn deleting_a_column_rewraps_the_merged_cell_it_narrows() {
+    let (mut core, para, outer) = new_table(2, 1);
+    let inner = table_in_cell(&mut core, para, &outer, 2, 3);
+    let (mut flat, flat_para, flat_path) = new_table(2, 3);
+    for (core, para, path) in [
+        (&mut core, para, &inner),
+        (&mut flat, flat_para, &flat_path),
+    ] {
+        merge(core, para, path, (0, 0, 0, 1));
+        core.insert_text_in_cell_by_path(0, para, path, 0, &"가나다라 ".repeat(20))
+            .unwrap();
+        core.delete_table_column_by_path_native(0, para, path, 1)
+            .unwrap();
+        let shape = |core: &DocumentCore| {
+            let mut found = Vec::new();
+            tables(&core.document().sections[0].paragraphs, &mut found);
+            let table = found.into_iter().find(|t| t.col_count == 2).unwrap();
+            let lines = table.cells[0].paragraphs[0].line_segs.clone();
+            let lines = lines
+                .iter()
+                .map(|line| line.segment_width as u32)
+                .collect::<Vec<_>>();
+            (table.common.height, table.cells[0].width, lines)
+        };
+        let live = shape(core);
+        assert!(live.2.iter().all(|&line| line < live.1), "{live:?}");
+        for bytes in [core.export_hwp_native(), core.export_hwpx_native()] {
+            let reopened = DocumentCore::from_bytes(&bytes.unwrap()).unwrap();
+            assert_eq!(shape(&reopened), live);
+        }
     }
 }
 

@@ -210,14 +210,21 @@ fn tokenize_with_spans(input: &str) -> Vec<(Token, Range<usize>)> {
 /// `ctx`는 지우기 전의 표와 식이 든 셀이고, `above`는 경계 번호마다 그 위에 남는 행의 수다. 지운 행에는 값이
 /// 없었으므로 범위는 남은 행으로 좁히고, 지운 행만 가리키던 주소는 0으로 쓴다. 인수를 여럿 받아 빈 셀을 건너뛰는 함수(SUM·AVG 등)의
 /// 인수면 그 인수를 뺀다. 표 밖 주소처럼 읽을 수 없던 식은 그대로 두어, 다시 계산한 값과 오류가 모두 그대로다.
+///
+/// 지운 행의 자리는 모두 위에서 시작한 병합 셀이 덮는다. 자기 셀이나 서로 참조하는 식이어서 값을 내지 않는
+/// 식(`refers_back`)은 주소를 그 병합 셀이 남은 가장 가까운 윗행으로 옮겨 참조를 지킨다. 주소를 빼면 오류나 멈춘
+/// 결과가 그럴듯한 숫자로 바뀐다.
 pub(crate) fn formula_after_row_removal(
     formula: &str,
     ctx: &TableContext,
     above: &[u16],
+    refers_back: bool,
 ) -> Option<String> {
     formula_references(formula, ctx).ok()?;
     let tokens = tokenize_with_spans(formula);
     let chars: Vec<char> = formula.chars().collect();
+    // 남은 행은 제 번호, 지운 행은 바로 위에 남은 행의 번호.
+    let kept_at_or_above = |row: usize| above[row + 1].saturating_sub(1);
     let row_of = |at: usize| match tokens.get(at) {
         Some((Token::CellRef(_, WILDCARD_ROW), _)) => Some(ctx.current_row),
         Some((Token::CellRef(_, row), _)) => Some(*row as usize - 1),
@@ -242,6 +249,17 @@ pub(crate) fn formula_after_row_removal(
         let first = at;
         at += 1;
         let Some(start) = row_of(first) else {
+            // 바로 아래 행이 없어지면 식이 든 병합 셀이 그 행을 덮고 있었다. `BELOW`는 새 표에서 자기 셀을 빼므로 자기
+            // 행부터 끝까지의 범위로 쓴다.
+            let next = ctx.current_row + 1;
+            if refers_back
+                && matches!(tokens[first].0, Token::Direction(DirectionKind::Below))
+                && next < ctx.row_count
+                && above[next] == above[next + 1]
+            {
+                let text = format!("?{}:?{}", above[next], above[ctx.row_count]);
+                edits.push((span(&(first..at)), text));
+            }
             continue;
         };
         let end = match tokens.get(at) {
@@ -253,8 +271,11 @@ pub(crate) fn formula_after_row_removal(
         };
         let (low, high) = (start.min(end), start.max(end));
         let (top, below) = (above[low], above[high + 1]);
-        if top < below {
-            let place = |row: usize| if row == low { top } else { below - 1 };
+        if top < below || refers_back {
+            let place = |row: usize| match row == low && !refers_back {
+                true => top,
+                false => kept_at_or_above(row),
+            };
             let mut text = rewritten(first, place(start));
             if at - first > 1 {
                 text = format!("{text}:{}", rewritten(at - 1, place(end)));
@@ -507,7 +528,7 @@ mod tests {
                 current_row: 5,
                 current_col: 0,
             };
-            let got = formula_after_row_removal(formula, &ctx, &above);
+            let got = formula_after_row_removal(formula, &ctx, &above, false);
             assert_eq!(
                 got.as_deref(),
                 want.filter(|want| *want != formula),
@@ -530,6 +551,25 @@ mod tests {
                 &|col, row| value(col, kept[row]),
             );
             assert_eq!(before.ok(), after.ok(), "{formula} 값");
+        }
+        // 값을 내지 않는 식은 지운 행의 자리를 덮던 윗행의 병합 셀을 계속 참조한다. 식은 0부터 0·3행에 있다.
+        for (current_row, formula, want) in [
+            (0, "=SUM(A2:A3)", "=SUM(A1:A2)"),
+            (0, "=A2+A3", "=A1+A2"),
+            (0, "=SUM(A2,A3)", "=SUM(A1,A2)"),
+            (0, "=sqrt(B2)", "=sqrt(B1)"),
+            (0, "=SUM(BELOW)", "=SUM(?1:?4)"),
+            (3, "=SUM(A3:B5)+SUM(BELOW)", "=SUM(A2:B3)+SUM(?3:?4)"),
+            (3, "=SUM(A5,ABOVE)", "=SUM(A3,ABOVE)"),
+        ] {
+            let ctx = TableContext {
+                row_count: 6,
+                col_count: 3,
+                current_row,
+                current_col: 0,
+            };
+            let got = formula_after_row_removal(formula, &ctx, &above, true);
+            assert_eq!(got.as_deref(), Some(want), "{formula}");
         }
     }
 }

@@ -143,8 +143,9 @@ fn drop_rows(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
     }
     let before = TableOwners::new(table);
     let rows: Vec<u16> = table.cells.iter().map(|cell| cell.row).collect();
+    let referring_back = crate::document_core::formulas_referring_back(table);
     if let Some(above) = table.remove_rows_without_cells(0..table.row_count) {
-        crate::document_core::follow_removed_rows(table, &rows, &above);
+        crate::document_core::follow_removed_rows(table, &rows, &above, &referring_back);
         moved.push((before, TableOwners::new(table)));
     }
 }
