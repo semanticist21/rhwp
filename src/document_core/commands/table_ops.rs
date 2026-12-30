@@ -2459,7 +2459,7 @@ impl DocumentCore {
                 .insert((section_idx, parent_para_idx, control_idx));
         }
 
-        let (needs_reflow, content_changed, wrap_changed, reflow_para_count, resized_from) = {
+        let (needs_reflow, content_changed, wrap_changed, reflow_para_count, resized_from, resized) = {
             let mut needs_reflow = false;
             let mut width_changed = false;
             let table = self.cell_table_mut(section_idx, parent_para_idx, site)?;
@@ -2584,6 +2584,7 @@ impl DocumentCore {
                     && table.common.height != original_height
                     && (table.common.treat_as_char || matches!(site, CellTable::Body(_))))
                 .then_some(original_height),
+                table.common.height != original_height,
             )
         };
 
@@ -2666,9 +2667,28 @@ impl DocumentCore {
             }
         }
 
-        // 칸 안 표는 쪽 나누기가 맞추지 않으므로 여백이나 글줄이 바뀌면 글을 고칠 때처럼 표 높이를 여기서 맞춘다.
-        if let (true, CellTable::Path(path)) = (content_changed, site) {
-            self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
+        // 칸 안 표는 쪽 나누기가 맞추지 않는다. 여백이나 글줄이 바뀐 칸은 그 표를, 높이가 바뀐 표는 그 표를 담은 바깥
+        // 표를 서식을 바꾼 칸처럼 맞춘다. 묶음 편집은 끝날 때 표마다 한 번 맞춘다.
+        if let CellTable::Path(path) = site {
+            let mut cell_path = path.to_vec();
+            if let Some(last) = cell_path.last_mut() {
+                *last = (last.0, cell_idx, reflow_para_count.saturating_sub(1));
+            }
+            for (changed, path) in [(content_changed, &cell_path[..]), (resized, container)] {
+                // 본문 표(깊이 1)는 쪽 나누기가 맞춘다.
+                if !changed || path.len() < 2 {
+                    continue;
+                }
+                if let Ok(para) =
+                    self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)
+                {
+                    para.cell_format_vpos_dirty = true;
+                    self.pending_cell_format_vpos = true;
+                }
+            }
+            if !self.batch_mode {
+                self.flush_cell_format_vpos();
+            }
         }
 
         if has_border_fill_change {

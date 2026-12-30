@@ -586,3 +586,103 @@ fn assert_settled(edits: &[(&str, Edit, Edit)]) {
     }
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// 그려진 표마다 높이(px)와, `path`에 놓인 표마다 표 높이(HWPUNIT). 둘 다 바깥 표부터다.
+fn table_heights(doc: &HwpDocument, para: usize, path: &Path) -> (Vec<f64>, Vec<u32>) {
+    fn walk(node: &RenderNode, out: &mut Vec<f64>) {
+        if matches!(node.node_type, RenderNodeType::Table(_)) {
+            out.push(node.bbox.height);
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let mut drawn = Vec::new();
+    for page in 0..doc.page_count() {
+        walk(&doc.build_page_render_tree(page).unwrap().root, &mut drawn);
+    }
+    let mut declared = Vec::new();
+    let mut host = &doc.document().sections[0].paragraphs[para];
+    for &(control, cell, inner) in path {
+        let Control::Table(table) = &host.controls[control] else {
+            unreachable!()
+        };
+        declared.push(table.common.height);
+        host = &table.cells[cell].paragraphs[inner];
+    }
+    (drawn, declared)
+}
+
+/// 세 겹 표에서 가장 안쪽 칸 높이를 바꾸면 바깥 두 표도 그 자리에서 따라가고, 저장했다 다시 열어도 그대로다.
+#[test]
+fn a_cell_height_settles_every_table_around_it() {
+    let close = |a: &[f64], b: &[f64]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.5)
+    };
+    let mut wrong = Vec::new();
+    for inline in [true, false] {
+        for loaded in [false, true] {
+            for batch in [false, true] {
+                let mut nested = Nested::new(inline);
+                let (para, middle) = (nested.para, nested.inner_path());
+                (nested.doc)
+                    .create_table_in_cell_by_path_native(
+                        0, para, &middle, 0, 1, 1, None, None, inline,
+                    )
+                    .unwrap();
+                let Control::Table(table) =
+                    &nested.outer_table().cells[1].paragraphs[0].controls[nested.inner]
+                else {
+                    unreachable!()
+                };
+                let deepest = (table.cells[0].paragraphs[0].controls.iter())
+                    .position(|control| matches!(control, Control::Table(_)))
+                    .unwrap();
+                let path = [middle[0], middle[1], (deepest, 0, 0)];
+                let mut last: Option<Vec<f64>> = None;
+                // 늘린 높이와 줄인 높이의 차이가 세 표에 똑같이 나타나야 한다.
+                for height in [8000, 2000, 6000] {
+                    if loaded {
+                        nested = nested.reopened();
+                    }
+                    if batch {
+                        nested.doc.begin_batch_native().unwrap();
+                    }
+                    (nested.doc)
+                        .set_cell_properties_by_cell_path_native(
+                            0,
+                            para,
+                            &path,
+                            0,
+                            &format!(r#"{{"height":{height}}}"#),
+                        )
+                        .unwrap();
+                    if batch {
+                        nested.doc.end_batch_native().unwrap();
+                    }
+                    let name =
+                        format!("글자처럼 {inline}, 불러옴 {loaded}, 묶음 {batch}, {height}");
+                    let (drawn, declared) = table_heights(&nested.doc, para, &path);
+                    let grown: Vec<f64> = (last.iter().flatten().zip(&drawn))
+                        .map(|(before, now)| now - before)
+                        .collect();
+                    if drawn.len() != 3 || grown.iter().any(|by| (by - grown[2]).abs() > 0.5) {
+                        wrong.push(format!("{name}: {last:?} -> {drawn:?} {declared:?}"));
+                    }
+                    for (kind, bytes) in [
+                        ("hwp", nested.doc.export_hwp_native().unwrap()),
+                        ("hwpx", nested.doc.export_hwpx_native().unwrap()),
+                    ] {
+                        let again = HwpDocument::new(&bytes).unwrap();
+                        let again = table_heights(&again, para, &path);
+                        if !close(&drawn, &again.0) {
+                            wrong.push(format!("{name}, {kind}: {drawn:?} -> {again:?}"));
+                        }
+                    }
+                    last = Some(drawn);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
