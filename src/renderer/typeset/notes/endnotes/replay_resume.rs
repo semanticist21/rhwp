@@ -182,11 +182,19 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
             para_index,
             child_row,
             trim,
+            spans,
         } = trim;
         words.count(*cell_index);
         words.count(*para_index);
         words.count(*child_row);
         words.real(*trim);
+        words.count(spans.len());
+        for span in spans {
+            let (start, end) = span.fragment_cut.unwrap_or_default();
+            words.count(span.cell_index);
+            words.count(start);
+            words.count(end);
+        }
     }
     words.real(*caption_height);
     words.real(*cell_spacing);
