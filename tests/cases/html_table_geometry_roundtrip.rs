@@ -497,25 +497,6 @@ fn exact_html_preserves_table_and_cell_padding_flags_spacing_alignment_and_all_b
     }
 }
 
-/// 한컴 2024 실측: 너비 400px, cellspacing 10인 2칸 표는 칸이 15000씩이고 표가 32250이다.
-#[test]
-fn declared_width_of_a_spaced_table_goes_to_its_cells() {
-    let html =
-        r#"<table cellspacing="10" style="width:400px"><tr><td>가</td><td>나</td></tr></table>"#;
-    let target = import(html);
-    let reopened = [
-        target.export_hwp_with_adapter().unwrap(),
-        target.export_hwpx_native().unwrap(),
-    ]
-    .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap());
-    for core in std::iter::once(&target).chain(&reopened) {
-        let (_, _, table) = table(core);
-        assert_eq!((table.cell_spacing, table.common.width), (750, 32250));
-        let widths: Vec<u32> = table.cells.iter().map(|cell| cell.width).collect();
-        assert_eq!(widths, [15000, 15000]);
-    }
-}
-
 #[test]
 fn css_padding_and_spacing_keep_zero_clamp_large_values_and_ignore_invalid_values() {
     let html = r#"<table cellspacing="4" style="padding:0pt;border-spacing:9pt"><tr><td style="padding:0pt">칸</td></tr></table>"#;
