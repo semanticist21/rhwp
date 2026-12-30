@@ -664,6 +664,7 @@ pub(super) fn move_block_below(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::table::Table;
 
     fn lines(positions: &[i32]) -> Paragraph {
         Paragraph {

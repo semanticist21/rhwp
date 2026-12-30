@@ -534,6 +534,16 @@ impl LayoutEngine {
                     // 다음 조각의 시작(`su`)과 같은 저장 되감김 경계에서 끝낸다.
                     self.snap_units_to_stored_cell_reset(cell, table, styles, su, fit)
                 })
+                // 이어받은 마지막 행 하나뿐인 조각은 이 칸이 얻을 수 있는 가장 큰 상자다. 여기에도 안
+                // 들어가는 유닛(쪽보다 큰 하위 표)은 다음 쪽에도 안 들어가므로 일반 칸의
+                // `advance_row_cut`처럼 첫 유닛을 소비한다. 미루면 같은 쪽을 끝없이 만든다.
+                .max(
+                    if straddles_start && start_row + 1 == end_row && cell_end == end_row {
+                        self.cell_units(cell, table, styles).len().min(su + 1)
+                    } else {
+                        0
+                    },
+                )
                 .max(su)
         } else {
             usize::MAX

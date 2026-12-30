@@ -438,8 +438,9 @@ fn name_first_cell(core: &mut DocumentCore) {
 }
 
 #[test]
-fn deleting_text_added_after_opening_keeps_the_rows_as_opened() {
-    // 연 뒤에 넣은 글을 지운 것은 불러온 내용이 준 것이 아니다. 사이에 명령이 있었어도 행이 불러온 높이로 돌아온다.
+fn deleting_text_added_after_opening_returns_the_rows_to_their_content() {
+    // 표 높이가 행보다 크게 적힌 표를 고치면 행이 내용 높이가 된다. 한컴 2024는 열 때부터 그렇게 그리고, 글을 넣었다
+    // 지우면 그 높이로 돌아간다(12000으로 적은 8000짜리 표: 연 뒤 8000, 줄이 자라면 9282, 지우면 8000).
     let mut core = stretched(6000);
     let (para, control) = first_table(&core);
     let opened = sizes(&core);
@@ -450,9 +451,10 @@ fn deleting_text_added_after_opening_keeps_the_rows_as_opened() {
     core.delete_text_in_cell_native(0, para, control, 4, 0, 3, 120)
         .unwrap();
     name_first_cell(&mut core);
-    assert_eq!(sizes(&core), opened);
+    let content = (3 * 1282, vec![17, 17, 17]);
+    assert_eq!(sizes(&core), content);
     let saved = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
-    assert_eq!(sizes(&saved), opened, "다시 연 문서");
+    assert_eq!(sizes(&saved), content, "다시 연 문서");
 }
 
 #[test]

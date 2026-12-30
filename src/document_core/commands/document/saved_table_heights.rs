@@ -4,7 +4,7 @@ use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::table::{Table, TablePageBreak};
-use crate::renderer::float_placement::is_para_topbottom_float;
+use crate::renderer::float_placement::rowbreak_fragment_bottom_inset_hu;
 use crate::renderer::height_measurer::HeightMeasurer;
 use crate::renderer::pagination::PageItem;
 use crate::renderer::render_tree::RenderNodeType;
@@ -122,7 +122,6 @@ impl DocumentCore {
     ) -> Option<u32> {
         // 간격 있는 표에 높이를 적지 않은 칸이 있으면 다시 열 때 조각에 어느 줄까지 놓였는지 알 수 없다.
         if !splits_height(table)
-            || !is_para_topbottom_float(&table.common)
             || (table.cell_spacing > 0 && table.cells.iter().any(|cell| cell.height == 0))
         {
             return None;
@@ -138,11 +137,24 @@ impl DocumentCore {
             .ok()???;
         // 간격 있는 표에서 쪽 본문보다 긴 조각은 나누지 못해 넘친 상자다. 한 쪽에 들어가는 높이가 아니므로 적지 않는다.
         let mut pages = self.pagination.iter().flat_map(|result| &result.pages);
-        if table.cell_spacing > 0 && cells.1 - cells.0 > pages.nth(page)?.layout.body_area.height {
+        let body = pages.nth(page)?.layout.body_area;
+        if table.cell_spacing > 0 && cells.1 - cells.0 > body.height {
             return None;
         }
-        let rows = ((cells.1 - cells.0) * HWPUNIT_PER_INCH / self.dpi).round() as i64;
-        u32::try_from(rows + i64::from(table.outer_cell_spacing_hu())).ok()
+        let hu = |px: f64| (px * HWPUNIT_PER_INCH / self.dpi).round() as i64;
+        let spacing = i64::from(table.outer_cell_spacing_hu());
+        let rows = hu(cells.1 - cells.0) + spacing;
+        // 쪽 끝에서 자른 조각은 본문 아래에서 바깥 여백과 101(표 크기 조절을 막은 표는 2)을 남기고 닫는다. 한컴 저장본의
+        // 자른 조각이 모두 이 값이다(견본 104개, 2024 저장본 59개).
+        let room = hu(body.y + body.height - cells.0) + spacing / 2
+            - i64::from(table.outer_margin_bottom)
+            - i64::from(rowbreak_fragment_bottom_inset_hu(table))
+            - if rowbreak_fragment_bottom_inset_hu(table) == 0 {
+                2
+            } else {
+                1
+            };
+        u32::try_from(rows.min(room)).ok()
     }
 }
 
