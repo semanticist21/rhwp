@@ -9352,7 +9352,15 @@ cell_y + pad_top + match cell.vertical_align {
             self.dpi,
             body_filling_source_frame,
         );
-        let page_cap_fold = (table_y + partial_table_height - page_cap).max(0.0);
+        // 셀 단위로 나누는 표의 행은 자르지 않는다. 쪽보다 큰 행 하나는 쪽 끝을 지나 제 높이로 그린다(한컴 2024).
+        let uncut_row = table.layout_page_break() == crate::model::table::TablePageBreak::CellBreak
+            && end_row == start_row + 1
+            && end_cut.is_empty();
+        let page_cap_fold = if uncut_row {
+            0.0
+        } else {
+            (table_y + partial_table_height - page_cap).max(0.0)
+        };
         let accepted_nested_opening_frame = (!is_continuation
             && start_row == 0
             && start_cut.is_empty()

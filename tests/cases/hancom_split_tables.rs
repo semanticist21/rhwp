@@ -95,7 +95,7 @@ impl<'a> Case<'a> {
         let mut target = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for index in 0..source.len() {
             let mut entry = source.by_index(index).expect("파일");
-            let name = entry.name().to_owned();
+            let name = entry.name().expect("이름").into_owned();
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes).expect("읽기");
             if name == "Contents/section0.xml" {
