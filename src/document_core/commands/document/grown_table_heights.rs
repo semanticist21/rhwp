@@ -189,11 +189,14 @@ impl DocumentCore {
         if split_when_loaded || !is_para_topbottom_float(&table.common) {
             return Ok(None);
         }
-        // 붙인 긴 표처럼 칸이 넘치지 않은 표도 이번에 쪽에서 나뉘었으면 첫 쪽 조각의 높이를 적는다
-        // (한컴 2024: 1150 높이 90행 중 첫 쪽 55행 → 63250).
-        Ok(self
+        // 붙인 긴 표처럼 칸이 넘치지 않은 표도 이번에 행 사이에서 나뉘었으면 첫 쪽 조각의 높이를 적는다
+        // (한컴 2024: 1150 높이 90행 중 첫 쪽 55행 → 63250). 그보다 긴 행이 있어 칸 안에서 나뉜 표는 재지 않았다.
+        let piece = self
             .first_page_height(section_idx, para_idx, control_idx)
-            .or(height))
+            .filter(|&piece| {
+                height.is_some() || table.get_row_heights().iter().all(|&row| row <= piece)
+            });
+        Ok(piece.or(height))
     }
 
     /// 마지막 쪽 나누기에서 여러 쪽에 걸친 본문 표의 표지.

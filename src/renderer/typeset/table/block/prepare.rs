@@ -1232,7 +1232,7 @@ impl TypesetEngine {
                 table_available.min(st.inline_flow_column().height),
                 self.dpi,
                 body_filling,
-                layout_engine.table_uses_stored_fragment_coordinates(table),
+                layout_engine.table_rows_reach_outer_bottom(table),
             );
             let overhead =
                 placement.table_top + hwpunit_to_px(table.outer_cell_spacing_hu(), self.dpi);

@@ -280,8 +280,10 @@ impl DocumentCore {
         let declared = i64::from(table.common.height);
         // 여러 쪽에 걸친 자리차지 표의 높이는 첫 쪽 조각이다. 한컴 2024는 행을 넣거나 지워도 표가 그보다 길면
         // 그대로 두고(70행 63726 → 71행·69행 63726), 한 쪽에 들어가면 표 전체를 적는다(40행 59280).
+        // 한 쪽보다 긴 행이 있어 칸 안에서 나뉜 표는 재지 않았으므로 종전 계산을 따른다.
         let holds_piece = crate::renderer::float_placement::is_para_topbottom_float(&table.common)
-            && table.holds_first_page_height();
+            && table.holds_first_page_height()
+            && (table.get_row_heights().iter()).all(|&row| i64::from(row) <= declared);
         let held_rows = declared >= i64::from(table.edited_row_height_sum(&[]));
         // 수식·각주처럼 표가 아닌 개체와 함께 쓰는 줄은 표 높이만으로 다시 정하지 못한다.
         let line_shared_with_object = {

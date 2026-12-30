@@ -26,6 +26,15 @@ impl LayoutEngine {
         ) && self.indexed_stored_row_boxes_exceed_object_frame(table)
     }
 
+    /// 쪽마다 닫는 행이 바깥 아래 여백까지 쓰는 표인가. 저장 조각 높이를 가진 표와, 전체 높이를 가진 채 행 사이에서
+    /// 나뉘는 자리차지 표다. 뒤의 표는 저장하면 첫 조각 높이를 가지므로 다시 열어도 같은 행에서 닫혀야 한다.
+    pub(crate) fn table_rows_reach_outer_bottom(&self, table: &Table) -> bool {
+        self.table_uses_stored_fragment_coordinates(table)
+            || (table.row_count > 1
+                && crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+                && !self.indexed_stored_row_boxes_exceed_object_frame(table))
+    }
+
     /// 부모의 저장 조각 좌표계가 남아 있는가. 옛 컷의 수용 가능 여부와는 별도다.
     /// 다른 문단의 편집 provenance로 남은 셀/페이지 상대 좌표계까지 기각하지 않는다.
     pub(crate) fn table_uses_stored_fragment_coordinates(&self, table: &Table) -> bool {

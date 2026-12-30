@@ -2321,7 +2321,7 @@ impl TypesetEngine {
                 frame_boundary,
                 self.dpi,
                 body_filling,
-                prepared.layout_engine.table_uses_stored_fragment_coordinates(table),
+                prepared.layout_engine.table_rows_reach_outer_bottom(table),
             );
             // 내용 컷이 이미 소비한 원본 하단 inset을 빈 띠 예산에서 되돌리지 않는다.
             // 현재 각주 등으로 좁아진 본문과 인증한 이어받기 프레임의 교집합이다.
