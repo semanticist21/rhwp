@@ -9876,7 +9876,7 @@ mod tests {
             vec![TitleMark {
                 char_idx: 1,
                 ignore: false,
-                ..Default::default()
+                pos: 1,
             }]
         );
     }

@@ -391,10 +391,10 @@ fn splitting_right_before_a_click_here_field_keeps_it_first() {
 fn title_marks_in_the_gap_keep_their_slots() {
     // 제목 차례 표시는 컨트롤 없는 8유닛 자리다. 세지 않으면 같은 갭의 컨트롤이 한 칸씩 밀린다.
     let footnote = || Control::Footnote(Box::default());
-    let mark = |char_idx| TitleMark {
+    let mark = |char_idx, pos| TitleMark {
         char_idx,
         ignore: false,
-        ..Default::default()
+        pos,
     };
 
     // `{제목 차례}{cold}{fn}가` 맨 앞 입력: 표지와 단 정의는 글 앞, 각주는 글 뒤.
@@ -402,7 +402,7 @@ fn title_marks_in_the_gap_keep_their_slots() {
         text: "가".into(),
         char_offsets: vec![24],
         controls: vec![Control::ColumnDef(Default::default()), footnote()],
-        title_marks: vec![mark(0)],
+        title_marks: vec![mark(0, 0)],
         ..Paragraph::new_empty()
     };
     para.insert_text_at(0, "제목");
@@ -414,12 +414,12 @@ fn title_marks_in_the_gap_keep_their_slots() {
         text: "가나".into(),
         char_offsets: vec![0, 17],
         controls: vec![footnote()],
-        title_marks: vec![mark(1)],
+        title_marks: vec![mark(1, 1)],
         ..Paragraph::new_empty()
     };
     let tail = para.split_at(1);
     assert_eq!(tail.text, "나");
-    assert_eq!(tail.title_marks, [mark(0)]);
+    assert_eq!(tail.title_marks, [mark(0, 0)]);
     assert_eq!(tail.char_offsets, [16]);
     assert_eq!(tail.control_text_positions(), [0]);
 }

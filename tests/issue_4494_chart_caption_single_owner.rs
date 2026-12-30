@@ -56,6 +56,7 @@ fn caption_with_nested_field() -> Caption {
                 start_char_idx: 0,
                 end_char_idx: 0,
                 control_idx: 0,
+                end_pos: 8,
                 ..Default::default()
             }],
             ..Default::default()

@@ -191,6 +191,7 @@ fn field_value_range_and_filled_state_are_preserved_on_copies() {
         start_char_idx: 0,
         end_char_idx: 3,
         control_idx: 0,
+        end_pos: 12,
         ..Default::default()
     });
     p.char_offsets = vec![8, 9, 11];

@@ -956,7 +956,7 @@ fn title_mark_ignore_off_variant_is_distinguished() {
         vec![TitleMark {
             char_idx: 1,
             ignore: false,
-            ..Default::default()
+            pos: 1,
         }],
         "글자 뒤에 붙은 표시도 위치가 남아야 한다"
     );

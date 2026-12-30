@@ -54,7 +54,7 @@ fn document_with_title_mark(prev_run_owns_mark: bool) -> Document {
         title_marks: vec![TitleMark {
             char_idx: 2,
             ignore: true,
-            ..Default::default()
+            pos: 2,
         }],
         ..Default::default()
     };

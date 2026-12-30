@@ -440,6 +440,7 @@ fn field_end_does_not_move_an_earlier_line_when_picture_is_appended() {
     p.field_ranges.push(FieldRange {
         control_idx: 2,
         end_field_id: 990099,
+        end_pos: EXTENDED_CONTROL_UNITS * 3,
         ..Default::default()
     });
     // BEGIN은 controls에 있지만 END는 없으므로 두 슬롯을 원본 줄 앞에 더한다.

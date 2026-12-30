@@ -76,10 +76,13 @@ fn logical_internal_paste_of_annotated_single_paragraph_follows_both_sides_of_no
         let mut core = fixture("가나");
         // 제목 차례 표시가 든 한 문단 조각은 순수 서식 글이 아니라 글 조각 API가 받지 않는다.
         let mut doc = core.document().clone();
-        doc.sections[0].paragraphs[1].title_marks.push(TitleMark {
+        let para = &mut doc.sections[0].paragraphs[1];
+        para.char_offsets.iter_mut().for_each(|at| *at += 8);
+        para.char_count += 8;
+        para.title_marks.push(TitleMark {
             char_idx: 0,
             ignore: false,
-            ..Default::default()
+            pos: 0,
         });
         core.set_document(doc);
         core.copy_selection_logical_native(0, 1, 0, 1, 2).unwrap();
