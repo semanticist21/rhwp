@@ -14,7 +14,7 @@ use super::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{Caption, CaptionDirection, ShapeObject};
-use crate::model::table::{Cell, Table};
+use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::cell_object_box::ObjectBox;
 use crate::renderer::composer::{caption_height_px_in_context, inline_control_occupied_size_hwp};
 use crate::renderer::layout::control_line_seg_index;
@@ -141,6 +141,8 @@ struct Settle<'a> {
     styles: &'a ResolvedStyleSet,
     dpi: f64,
     hwp3: bool,
+    /// 불러오는 중이다. 여러 쪽에 걸친 표의 높이만 되돌리고 줄은 옮기지 않는다.
+    loading: bool,
 }
 
 impl DocumentCore {
@@ -148,10 +150,7 @@ impl DocumentCore {
     /// 안쪽 높이를 읽는다. 편집하지 않은 표는 저장된 높이를 둔다.
     #[doc(hidden)]
     pub fn settle_tables(&mut self) {
-        // 불러오는 동안에는 편집한 표가 없다.
-        if self.render_normalization.loaded_frames.is_none() {
-            return;
-        }
+        let loading = self.render_normalization.loaded_frames.is_none();
         let hwp3 = self.document.layout_profile().hwp3_layout();
         for section_idx in 0..self.document.sections.len() {
             if self.dirty_sections.get(section_idx) == Some(&false) {
@@ -162,6 +161,7 @@ impl DocumentCore {
                 styles: &self.styles,
                 dpi: self.dpi,
                 hwp3,
+                loading,
             };
             let section = &mut self.document.sections[section_idx];
             if dirty.is_none() {
@@ -197,7 +197,8 @@ impl DocumentCore {
         let Control::Table(table) = &mut paragraphs[para_idx].controls[control_idx] else {
             return;
         };
-        let Some((old, new)) = settlement(table) else {
+        let loading = self.render_normalization.loaded_frames.is_none();
+        let Some((old, new)) = settlement(table, loading) else {
             return;
         };
         let (inline, square) = (table.common.treat_as_char, is_page_square(&table.common));
@@ -213,6 +214,7 @@ impl DocumentCore {
                 styles: &self.styles,
                 dpi: self.dpi,
                 hwp3,
+                loading: false,
             };
             settle.host_line(paragraphs, para_idx, control_idx, Flow::Body)
         } else {
@@ -319,7 +321,7 @@ impl Settle<'_> {
         let Control::Table(table) = &mut paragraphs[para].controls[control] else {
             return false;
         };
-        let Some((old, new)) = settlement(table) else {
+        let Some((old, new)) = settlement(table, self.loading) else {
             return false;
         };
         let inline = table.common.treat_as_char;
@@ -396,8 +398,21 @@ impl Settle<'_> {
 }
 
 /// 표의 (지금 높이, 정할 높이). 편집하지 않은 표는 None이고, 캡션만 고친 표는 높이가 그대로다.
-fn settlement(table: &mut Table) -> Option<(u32, u32)> {
+///
+/// 한컴은 여러 쪽에 걸친 표를 첫 쪽 조각의 높이로 적지만 열 때 그 값을 읽지 않는다(2024에서 63779로 적은 66282짜리
+/// 표가 66282로 적은 표와 똑같이 나뉜다). 불러오는 동안에는 그런 표만 규칙의 높이로 되돌린다.
+fn settlement(table: &mut Table, loading: bool) -> Option<(u32, u32)> {
     let old = table.common.height;
+    if loading {
+        if !table.common.treat_as_char && table.layout_page_break() != TablePageBreak::None {
+            let whole = u32::try_from(table_height(table)).ok()?;
+            if whole > old {
+                table.written_height.get_or_insert(old);
+                table.sync_ctrl_height(whole);
+            }
+        }
+        return None;
+    }
     if table.height_edited() {
         return Some((old, u32::try_from(table_height(table)).ok()?));
     }

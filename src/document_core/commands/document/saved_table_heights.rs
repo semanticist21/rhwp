@@ -58,9 +58,9 @@ impl DocumentCore {
         let split_when_loaded =
             (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
         if table.loaded_frame.is_some()
-            && (table.cell_spacing <= 0 || table.holds_first_page_height() || split_when_loaded)
+            && (table.cell_spacing <= 0 || table.written_height.is_some() || split_when_loaded)
         {
-            return None;
+            return table.written_height;
         }
         self.first_page_height(at.0, at.1, at.2, table)
             .filter(|&height| height != table.common.height)
@@ -148,12 +148,7 @@ impl DocumentCore {
         // 자른 조각이 모두 이 값이다(견본 104개, 2024 저장본 59개).
         let room = hu(body.y + body.height - cells.0) + spacing / 2
             - i64::from(table.outer_margin_bottom)
-            - i64::from(rowbreak_fragment_bottom_inset_hu(table))
-            - if rowbreak_fragment_bottom_inset_hu(table) == 0 {
-                2
-            } else {
-                1
-            };
+            - i64::from(rowbreak_fragment_bottom_inset_hu(table));
         u32::try_from(rows.min(room)).ok()
     }
 }

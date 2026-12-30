@@ -1272,9 +1272,17 @@ impl TypesetEngine {
                 {
                     consumed += cs_before + rest;
                     end_row = r + 1;
+                    end_row_height_override = Some(rest);
+                    // 마지막 행의 글 없는 나머지가 1282 이하이면 한컴은 버리고 표를 쪽 끝에서 닫는다.
+                    if end_row == row_count
+                        && layout_engine.complete_row_blank_tail_is_absorbed(row_total - rest)
+                    {
+                        split_end_cut.clear();
+                        split_end_limit = 0.0;
+                        return false;
+                    }
                     split_end_cut = res.end_cut;
                     split_end_limit = rest;
-                    end_row_height_override = Some(rest);
                     return false;
                 }
                 // [#2097→#5714] 표를 **완결하는 마지막 행**이 콘텐츠는 잔여에 다

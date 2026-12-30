@@ -209,6 +209,9 @@ pub struct Table {
     /// 불러온 때의 [`Table::height_frame`]. 편집한 표와 새 표는 None이다. 저장되지 않는다.
     #[serde(skip)]
     pub loaded_frame: Option<u64>,
+    /// 파일에 첫 쪽 조각의 높이로 적힌 표의 그 높이. 조판은 읽지 않고 편집하지 않은 표를 저장할 때만 되적는다.
+    #[serde(skip)]
+    pub written_height: Option<HwpUnit>,
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어

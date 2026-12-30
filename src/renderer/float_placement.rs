@@ -13315,11 +13315,14 @@ pub(crate) fn empty_host_cellbreak_fragment_repeats_outer_margin(
 /// 156060125 104HU · 30269 103HU(쪽 rect 척도), 위 가장자리 적합 척도로는 101HU.
 /// 156060125 한 필드 돌연변이 7종(바깥 아래 여백 · 표 안 여백 · 칸 테두리 · 쪽 위/아래 여백
 /// ±30000HU)에서 흔들리지 않는 상수라 이름 붙은 필드가 아니다.
-pub(crate) const SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU: i32 = 100;
+///
+/// 한컴이 저장한 표 높이로는 정확히 101이다: 견본 104개와 2024 저장본 212개가 쪽 크기·바깥 여백과 무관하게 본문
+/// 아래 − 바깥 아래 여백 − 101에서 닫힌다.
+pub(crate) const SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU: i32 = 101;
 
 /// [#8101] 이 표의 비끝 조각 상자 아래 안쪽 거리 (HU).
 ///
-/// `noAdjust`(표 속성 bit 3) 표는 이 inset 없이 본문 아래 − `outer_margin_bottom` 에서 닫는다.
+/// `noAdjust`(표 속성 bit 3) 표는 2만 남기고 닫는다(한컴이 저장한 표 높이).
 /// 한/글 2020 정본 1342000 의 쪽 끝 표 아래 괘선(쪽 척도를 걷은 값)은 `noAdjust` 표 121·170·
 /// 99·49쪽이 본문 아래 − 바깥 아래 여백 −0.15·−0.14·−0.14·−0.03px, 같은 문서의 `noAdjust` 아닌
 /// 표 157·213·108쪽은 그 선 − 100HU 에 ±0.12px 로 맞는다. inset 을 넣으면 `noAdjust` 표의
@@ -13327,7 +13330,7 @@ pub(crate) const SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU: i32 = 100;
 /// (126쪽 행 60 +490HU → 쪽 끝 한 줄이 밀려 127–145쪽 연쇄).
 pub(crate) fn rowbreak_fragment_bottom_inset_hu(table: &Table) -> i32 {
     if (table.attr | table.raw_table_record_attr) & 0x08 != 0 {
-        0
+        2
     } else {
         SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU
     }
