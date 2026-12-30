@@ -3199,9 +3199,13 @@ impl TypesetEngine {
         let stored_cell_frames_require_split = stored_completed_row_frames.is_some()
             || stored_host_suffix_requires_split
             || self.stored_cell_page_frames_require_split(table, styles);
+        let page_end_inset = hwpunit_to_px(
+            crate::renderer::float_placement::whole_table_bottom_inset_hu(table),
+            self.dpi,
+        );
         let legacy_whole_fits = !painted_rowbreak_exceeds_paper
             && !stored_cell_frames_require_split
-            && (st.current_height + whole_fit_table_total <= available
+            && (st.current_height + whole_fit_table_total + page_end_inset <= available
                 || fits_after_overlay_shapes
                 || declared_table_whole_fits
                 || saved_host_line_after_stack_fits
@@ -3410,7 +3414,7 @@ impl TypesetEngine {
                 || (!painted_rowbreak_exceeds_paper
                     && complete_caption_fits
                     && resolved_host_placement.map_or(legacy_whole_fits, |p| {
-                        p.occupied_bottom <= whole_frame_budget
+                        p.occupied_bottom + page_end_inset <= whole_frame_budget
                     // None split 개체의 본체는 종이 안에 들어가면 body 아래 여백을
                     // 사용할 수 있다. 뒤 바깥 여백은 후속 흐름에 예약하지만 본체를
                     // 다음 쪽으로 밀 이유가 아니다(독립 Print의 작은 용지 대조).

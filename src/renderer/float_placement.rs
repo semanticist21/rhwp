@@ -13336,6 +13336,16 @@ pub(crate) fn rowbreak_fragment_bottom_inset_hu(table: &Table) -> i32 {
     }
 }
 
+/// 표가 통째로 들어가려면 쪽 끝에 남아야 하는 높이. 행을 자르는 표는 자를 때와 같은 자리에서 닫는다. 넘치면 글 없는
+/// 끝을 버리거나 다음 쪽으로 잇는다.
+pub(crate) fn whole_table_bottom_inset_hu(table: &Table) -> i32 {
+    if !table.common.treat_as_char && table.layout_page_break() == TablePageBreak::RowBreak {
+        rowbreak_fragment_bottom_inset_hu(table)
+    } else {
+        0
+    }
+}
+
 /// [#7095] 본문을 통째로 담은 1×1 `RowBreak` 표의 쪽 조각인가.
 ///
 /// 이 형상에서 한/글은 조각마다 표 바깥 여백(위·아래)을 다시 연다. 저장된 쪽 프레임의

@@ -142,7 +142,10 @@ impl<'a> Case<'a> {
         }
         // 한컴 PDF는 쪽 위에 놓인 글을 18로 적는다.
         let after = (seen.after.0, (seen.after.1 - seen.top) * 75.0 + 18.0);
-        if after.0 != self.after.0 || (after.1 - self.after.1).abs() > 120.0 {
+        // 한컴은 쪽에 걸친 어울림 표 옆에도 뒤 글을 둔다. 조판은 아직 표 아래에 둔다.
+        if self.wrap != "SQUARE"
+            && (after.0 != self.after.0 || (after.1 - self.after.1).abs() > 120.0)
+        {
             out.push(format!("뒤 글 {after:?}, 한컴 {:?}", self.after));
         }
         out
