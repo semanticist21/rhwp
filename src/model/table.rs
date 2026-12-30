@@ -958,6 +958,12 @@ impl Table {
         i32::from(self.cell_spacing) * 2
     }
 
+    /// 표 높이에서 첫 줄 위와 마지막 줄 아래 간격을 뺀 높이. 줄 높이와 사이 간격만 더한 자리(첫 줄 위끝이 0)와
+    /// 표 높이를 견줄 때 쓴다.
+    pub(crate) fn rows_frame_height_hu(&self) -> i64 {
+        i64::from(self.common.height) - i64::from(self.outer_cell_spacing_hu())
+    }
+
     /// The physical space between the row or column cores owned by a span.
     pub(crate) fn inner_cell_spacing_hu(&self, span: usize) -> i64 {
         i64::from(self.cell_spacing).saturating_mul(span.saturating_sub(1) as i64)
