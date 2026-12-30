@@ -98,7 +98,7 @@ pub(super) fn equalize_answer(
 
 /// 한컴은 합치기로 셀이 시작하지 않게 된 행을 바로 지운다(한글 2024). 셀이 없는 열은 한컴이 저장한
 /// 문서에도 흔하므로 두고, 모든 행이 표 너비의 셀 하나가 된 표만 열도 하나로 줄인다(#9803, 한글 2024에서 3×3 표의
-/// 행을 하나씩 합쳐 확인). 한 줄뿐인 표는 재지 않아 그대로 둔다.
+/// 행을 하나씩 합치고, 한 줄뿐인 1×3 표를 합쳐 확인).
 /// 공개 Table::merge_cells/split_cell 모델 API의 기존 격자 계약은 유지한다.
 pub(super) fn collapse_merged_grid(
     table: &mut crate::model::table::Table,
@@ -106,7 +106,6 @@ pub(super) fn collapse_merged_grid(
 ) {
     let columns = table.col_count;
     let one_column = columns > 1
-        && table.row_count > 1
         && (start_col, end_col + 1) == (0, columns)
         && (table.cells.iter()).all(|cell| (cell.col, cell.col_span) == (0, columns));
     table.remove_rows_without_cells(start_row..end_row + 1);
@@ -498,12 +497,19 @@ impl DocumentCore {
         col_idx: u16,
         right: bool,
     ) -> Result<String, HwpError> {
-        let (row_count, col_count) = self.mutate_table_structure(
-            section_idx,
-            parent_para_idx,
-            control_idx,
-            super::border_paint_structure::StructureEdit::InsertColumn(col_idx, right),
-        )?;
+        let path = [(control_idx, 0, 0)];
+        let measurer = self.table_content_measurer();
+        let heights = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
+        let edit = super::border_paint_structure::StructureEdit::InsertColumn(col_idx, right);
+        let (row_count, col_count) =
+            self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
+        // 새 칸에 걸친 병합 셀은 넓어진다. 한글 2024는 그 글을 새 너비로 다시 짜고 줄이 준 만큼 표를 낮춘다.
+        let reflow = super::table_path_ops::Reflow::Lines(edit);
+        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        if !Self::reflow_targets(table, reflow).is_empty() {
+            self.reflow_body_cells(section_idx, parent_para_idx, control_idx, reflow);
+            self.settle_path_heights(section_idx, parent_para_idx, &path, &measurer, &heights);
+        }
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_table_host(section_idx, parent_para_idx);

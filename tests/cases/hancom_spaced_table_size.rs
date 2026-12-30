@@ -133,6 +133,21 @@ const EDITS: &[(&str, &str, Edit)] = &[
         spacing(c, p, i, 283)
     }),
     ("9-full-s283", "9-full-s0", |c, p, i| spacing(c, p, i, 0)),
+    // 한 줄뿐인 1×3 표를 합쳐도 한 칸짜리 표가 된다.
+    (
+        "one-row-sp0-tac0-before",
+        "one-row-sp0-tac0-merged",
+        |c, p, i| {
+            c.merge_table_cells_native(0, p, i, 0, 0, 0, 2).unwrap();
+        },
+    ),
+    (
+        "one-row-sp850-tac1-before",
+        "one-row-sp850-tac1-merged",
+        |c, p, i| {
+            c.merge_table_cells_native(0, p, i, 0, 0, 0, 2).unwrap();
+        },
+    ),
 ];
 
 #[test]
@@ -201,6 +216,42 @@ fn cells_narrowed_by_a_deleted_column_keep_their_width_when_spacing_changes() {
             assert_eq!(cells(&reopened), cells(&core), "{value}");
         }
     }
+}
+
+#[test]
+fn inserting_a_column_rewraps_the_merged_cell_it_widens() {
+    // 한컴은 첫 줄의 세 칸을 합친 표의 가운데에 칸을 넣으면 합친 셀의 글을 새 너비로 다시 짜고, 줄이 준 만큼 표를 낮춘다.
+    // 합친 셀의 옆에 넣으면 그대로다. 한컴이 합친 셀에 적는 너비는 칸 너비의 합이 아니라 옛 너비라 견주지 않는다.
+    let shape = |core: &DocumentCore| {
+        let segs = &table(core).2.cells[0].paragraphs[0].line_segs;
+        let wrapped: Vec<_> = segs
+            .iter()
+            .map(|s| (s.text_start, s.segment_width))
+            .collect();
+        (size(core), lines(core), wrapped)
+    };
+    let mut wrong = Vec::new();
+    for (name, column, after) in [
+        ("a-w8000-inside", 1, true),
+        ("b-w8000-atmerged", 2, true),
+        ("c-w14000-inside", 1, true),
+        ("d-w8000-inside-left", 1, false),
+        ("e-w8000-long-inside", 1, true),
+    ] {
+        let mut core = sample(&format!("column-{name}-before.hwp"));
+        let (para, control, _) = table(&core);
+        core.insert_table_column_native(0, para, control, column, after)
+            .unwrap();
+        let hancom = shape(&sample(&format!("column-{name}-live.hwp")));
+        let [hwp, hwpx] = saved(&core);
+        for (kind, core) in [("저장 전", core), ("hwp", hwp), ("hwpx", hwpx)] {
+            let ours = shape(&core);
+            if ours != hancom {
+                wrong.push(format!("{name}, {kind}:\n  {ours:?}\n  한컴 {hancom:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

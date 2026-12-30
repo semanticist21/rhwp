@@ -1108,9 +1108,9 @@ fn a_function_whose_only_cell_is_gone_is_an_error_like_hancom() {
     }
 }
 
-/// 칸을 지워 좁아진 병합 셀의 글은 새 너비로 다시 짠다. 옛 너비의 줄이 남으면 글이 셀을 넘친다.
+/// 칸을 넣거나 지워 너비가 바뀐 병합 셀의 글은 새 너비로 다시 짠다. 옛 너비의 줄이 남으면 글이 셀을 넘친다.
 #[test]
-fn deleting_a_column_rewraps_the_merged_cell_it_narrows() {
+fn a_column_edit_rewraps_the_merged_cell_it_resizes() {
     let (mut core, para, outer) = new_table(2, 1);
     let inner = table_in_cell(&mut core, para, &outer, 2, 3);
     let (mut flat, flat_para, flat_path) = new_table(2, 3);
@@ -1121,12 +1121,10 @@ fn deleting_a_column_rewraps_the_merged_cell_it_narrows() {
         merge(core, para, path, (0, 0, 0, 1));
         core.insert_text_in_cell_by_path(0, para, path, 0, &"가나다라 ".repeat(20))
             .unwrap();
-        core.delete_table_column_by_path_native(0, para, path, 1)
-            .unwrap();
         let shape = |core: &DocumentCore| {
             let mut found = Vec::new();
             tables(&core.document().sections[0].paragraphs, &mut found);
-            let table = found.into_iter().find(|t| t.col_count == 2).unwrap();
+            let table = found.into_iter().find(|t| t.col_count > 1).unwrap();
             let lines = table.cells[0].paragraphs[0].line_segs.clone();
             let lines = lines
                 .iter()
@@ -1134,6 +1132,19 @@ fn deleting_a_column_rewraps_the_merged_cell_it_narrows() {
                 .collect::<Vec<_>>();
             (table.common.height, table.cells[0].width, lines)
         };
+        // 병합 셀의 가운데에 칸을 넣으면 글이 넓어진 셀에 맞고 표가 낮아진다.
+        let before = shape(core);
+        core.insert_table_column_by_path_native(0, para, path, 0, true)
+            .unwrap();
+        let wide = shape(core);
+        assert!(
+            wide.0 < before.0 && wide.2[0] > before.2[0],
+            "{wide:?} {before:?}"
+        );
+        for _ in 0..2 {
+            core.delete_table_column_by_path_native(0, para, path, 1)
+                .unwrap();
+        }
         let live = shape(core);
         assert!(live.2.iter().all(|&line| line < live.1), "{live:?}");
         for bytes in [core.export_hwp_native(), core.export_hwpx_native()] {
