@@ -10483,7 +10483,8 @@ pub(crate) fn recalculate_section_vpos_with_start(
             if (prev_idx == Some(start_para) && !is_ignored(start_para)) || prev_is_split_tail {
                 start_stored_end.or(orig_prev_first)
             } else if prev_modified && !prev_restored {
-                orig_prev_first
+                // 붙인 문단은 복사해 온 자리의 좌표를 지녀, 그대로 견주면 뒤 문단이 되감긴 쪽 처음으로 보인다.
+                orig_prev_first.map(|first| run_stored_end.map_or(first, |end| first.min(end)))
             } else {
                 orig_prev_end
             };
