@@ -618,6 +618,15 @@ fn short_series_fillable(data: &ChartData) -> bool {
         .all(|s| s.axis == SeriesAxis::Category && s.plot != PlotKind::Stock)
 }
 
+/// 가장 긴 계열이나 라벨의 칸 수.
+fn row_count(data: &ChartData) -> usize {
+    let rows = data
+        .series
+        .iter()
+        .map(|s| s.values.len().max(s.labels.len()));
+    rows.max().unwrap_or(0)
+}
+
 /// 값이 모두 빈 계열이 낀 차트는 한컴에서 깨진다(#6037 주식형 실측). 원본에 있던 것보다 늘리지 않는다.
 fn emptied_series(data: &ChartData, edits: &ChartEdits) -> Option<serde_json::Value> {
     let blank = |s: &&ChartSeries| s.values.iter().all(|p| p.text.is_empty());
@@ -661,11 +670,7 @@ fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
 
     let scatter = data.series.first().map(|s| s.axis) == Some(SeriesAxis::Scatter);
     let fillable = short_series_fillable(data);
-    let rows = data
-        .series
-        .iter()
-        .map(|s| s.values.len().max(s.labels.len()));
-    let rows = rows.max().unwrap_or(0);
+    let rows = row_count(data);
 
     for (i, (want, have)) in edits.series.iter().zip(&data.series).enumerate() {
         // 다른 계열보다 짧은 계열은 모자란 칸까지 채울 수 있다. 행 수는 그대로다.
@@ -696,7 +701,8 @@ fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
                 }));
             }
         }
-        if appended_values(have, want).is_some() && !block_resizable(have, EditTarget::Value) {
+        if appended_values(data, have, want).is_some() && !block_resizable(have, EditTarget::Value)
+        {
             out.push(points_not_insertable(
                 i,
                 block_name(scatter, EditTarget::Value),
@@ -1232,7 +1238,7 @@ fn plan_identity_edits(
                 }
             }
         }
-        if let Some(texts) = appended_values(have, want) {
+        if let Some(texts) = appended_values(data, have, want) {
             changed.push(serde_json::json!({
                 "op": "appendPoints", "series": i, "block": block_name(scatter, EditTarget::Value),
                 "before": have.values.len(), "after": have.values.len() + texts.len(),
@@ -1324,11 +1330,21 @@ fn plan_identity_edits(
     Some((plan, changed))
 }
 
-/// 원본 계열의 끝 뒤에 쓸 값. 끝에 남은 빈칸은 세지 않아 그 계열은 짧은 채로 둔다.
-fn appended_values(have: &ChartSeries, want: &SeriesEdits) -> Option<Vec<String>> {
+/// 원본 계열의 끝 뒤에 쓸 값. 끝에 남은 빈칸은 세지 않아 그 계열은 짧은 채로 둔다. 모자란 칸을 채울 수 없는 차트의
+/// 온전하던 계열은 짧아지면 다시 고치지 못하므로 빈칸도 `<c:v/>` 점으로 쓴다.
+fn appended_values(
+    data: &ChartData,
+    have: &ChartSeries,
+    want: &SeriesEdits,
+) -> Option<Vec<String>> {
     let texts = want.values.get(have.values.len()..)?;
-    let len = texts.iter().rposition(|text| !text.is_empty())? + 1;
-    Some(texts[..len].to_vec())
+    let keeps_blanks = !short_series_fillable(data) && have.values.len() == row_count(data);
+    let len = if keeps_blanks {
+        texts.len()
+    } else {
+        texts.iter().rposition(|text| !text.is_empty())? + 1
+    };
+    (len > 0).then(|| texts[..len].to_vec())
 }
 
 /// 바뀐 칸·구조를 편집 목록과 `changed[]` 봉투로 만든다.
@@ -1371,7 +1387,7 @@ fn plan_edits(
                 }));
             }
         }
-        if let Some(texts) = appended_values(have, want) {
+        if let Some(texts) = appended_values(data, have, want) {
             changed.push(serde_json::json!({
                 "op": "appendPoints", "series": i, "block": block_name(scatter, EditTarget::Value),
                 "before": have.values.len(), "after": have.values.len() + texts.len(),

@@ -229,3 +229,67 @@ fn scatter_bubble_and_stock_values_are_cleared_as_hancom_clears_them() {
         }
     }
 }
+
+/// 분산형·거품형·주식형은 마지막 칸이 비어 있어도 그 위나 아래에 행을 더하고, 빈칸은 다시 채울 수 있는 점으로 남는다.
+#[test]
+fn rows_are_added_beside_a_blank_last_value_of_scatter_bubble_and_stock() {
+    for (kind, bytes) in [
+        (
+            "scatter",
+            include_bytes!("../fixtures/chart_blank_value/scatter_filled.hwpx") as &[u8],
+        ),
+        (
+            "bubble",
+            include_bytes!("../fixtures/chart_blank_value/bubble_filled.hwpx"),
+        ),
+        (
+            "stock",
+            include_bytes!("../fixtures/chart_blank_value/stock_filled.hwpx"),
+        ),
+    ] {
+        let hwp = DocumentCore::from_bytes(bytes)
+            .unwrap()
+            .export_hwp_native()
+            .unwrap();
+        for bytes in [bytes, &hwp] {
+            let mut core = DocumentCore::from_bytes(bytes).unwrap();
+            let before = data(&core);
+            let mut labels = before["labels"].clone();
+            let mut series = before["series"].clone();
+            let rows = labels.as_array().unwrap().len();
+            // 마지막 값을 지운 뒤 첫 행 앞에 행을 넣고, 끝에도 첫 계열만 빈 행을 더한다.
+            series[0]["values"][rows - 1] = json!("");
+            set(&mut core, json!({ "series": series }));
+            assert_eq!(data(&core)["series"], series, "{kind} 비움");
+            for (row, blank) in [(0, false), (rows + 1, true)] {
+                let insert = |list: &mut Value, text: &str| {
+                    list.as_array_mut().unwrap().insert(row, json!(text));
+                };
+                insert(&mut labels, "9");
+                for (i, one) in series.as_array_mut().unwrap().iter_mut().enumerate() {
+                    insert(&mut one["values"], if blank && i == 0 { "" } else { "5" });
+                    if one["sizes"].is_array() {
+                        insert(&mut one["sizes"], "1");
+                    }
+                }
+                let edits = json!({ "structure": true, "labels": labels, "series": series });
+                set(&mut core, edits);
+                let after = data(&core);
+                assert_eq!(after["series"], series, "{kind} {row}행");
+                assert_eq!(after["labels"], labels, "{kind} {row}행");
+            }
+            // 저장하고 다시 연 뒤에도 두 빈칸은 비어 있고, 값을 넣을 수 있다.
+            for saved in [core.export_hwpx_native(), core.export_hwp_native()] {
+                let mut reopened = DocumentCore::from_bytes(&saved.unwrap()).unwrap();
+                assert_eq!(data(&reopened)["series"], series, "{kind} 저장");
+                let mut filled = series.clone();
+                for row in [rows, rows + 1] {
+                    assert_eq!(filled[0]["values"][row], "", "{kind}");
+                    filled[0]["values"][row] = json!("7");
+                }
+                set(&mut reopened, json!({ "series": filled }));
+                assert_eq!(data(&reopened)["series"], filled, "{kind} 채움");
+            }
+        }
+    }
+}
