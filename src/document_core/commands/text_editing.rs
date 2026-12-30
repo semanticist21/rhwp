@@ -5301,10 +5301,23 @@ impl DocumentCore {
         if !std::mem::take(&mut self.pending_cell_format_vpos) {
             return;
         }
-        // 칸 안 표의 높이는 쪽 나누기가 맞추지 않으므로 서식을 바꾼 칸을 적어 두고 줄 위치를 쌓은 뒤 맞춘다.
-        let nested = self.nested_paragraph_paths(&|control, path, para| {
-            matches!(control, Control::Table(_)) && path.len() > 1 && para.cell_format_vpos_dirty
-        });
+        // 칸 안 표의 높이는 쪽 나누기가 맞추지 않으므로 바뀐 칸의 표를 적어 두고 줄 위치를 쌓은 뒤 맞춘다. 칸을
+        // 여럿 고쳤어도 표마다 한 번만 재도록 표까지의 경로로 모은다.
+        let table_key = |section: usize, para: usize, mut path: Vec<(usize, usize, usize)>| {
+            if let Some(last) = path.last_mut() {
+                *last = (last.0, 0, 0);
+            }
+            (std::cmp::Reverse(path.len()), section, para, path)
+        };
+        let mut unsettled: std::collections::BTreeSet<_> = self
+            .nested_paragraph_paths(&|control, path, para| {
+                matches!(control, Control::Table(_))
+                    && path.len() > 1
+                    && para.cell_format_vpos_dirty
+            })
+            .into_iter()
+            .map(|(section, para, path)| table_key(section, para, path))
+            .collect();
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
         for section in &mut self.document.sections {
             walk(&mut section.paragraphs, |node| {
@@ -5350,8 +5363,24 @@ impl DocumentCore {
             })
             .expect("cell formatting traversal is infallible");
         }
-        for (section_idx, para_idx, path) in nested.into_iter().rev() {
-            self.fit_nested_table_by_path(section_idx, para_idx, &path, true);
+        // 안쪽 표부터 맞추고, 높이가 바뀐 표의 바깥 표를 이어 넣는다. 바깥 표는 안쪽 표를 다 맞춘 뒤 한 번 잰다.
+        while let Some((_, section_idx, para_idx, path)) = unsettled.pop_first() {
+            if !self.fit_nested_table_by_path(section_idx, para_idx, &path, false) {
+                continue;
+            }
+            let inline = self
+                .resolve_table_by_path(section_idx, para_idx, &path)
+                .is_ok_and(|table| table.common.treat_as_char);
+            let container = &path[..path.len() - 1];
+            if inline {
+                let host = container[container.len() - 1].2;
+                self.reflow_cell_paragraph_by_path(section_idx, para_idx, container, host);
+                self.restack_cell_paragraphs_by_path(section_idx, para_idx, container, host, None);
+                self.restore_loaded_table_height(section_idx, para_idx, path[0].0);
+            }
+            if container.len() > 1 {
+                unsettled.insert(table_key(section_idx, para_idx, container.to_vec()));
+            }
         }
     }
 
@@ -5815,6 +5844,28 @@ impl DocumentCore {
         start_para: usize,
         ignore_reset_at: Option<usize>,
     ) {
+        self.restack_cell_paragraphs_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            start_para,
+            ignore_reset_at,
+        );
+        self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
+        if let Some(&(control_idx, ..)) = path.first() {
+            self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
+        }
+    }
+
+    /// 칸 문단의 줄 위치만 다시 쌓는다. 그 칸을 담은 표의 높이는 부른 쪽이 맞춘다.
+    fn restack_cell_paragraphs_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        start_para: usize,
+        ignore_reset_at: Option<usize>,
+    ) {
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
@@ -5831,10 +5882,6 @@ impl DocumentCore {
         }
         self.wrap_cell_text_around_objects(section_idx, parent_para_idx, path);
         self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, path);
-        self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
-        if let Some(&(control_idx, ..)) = path.first() {
-            self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
-        }
     }
 
     /// 고친 표가 불러온 때와 같아졌으면 표 높이를 되돌린다.
@@ -5980,22 +6027,23 @@ impl DocumentCore {
     /// 않아 칸 안 표가 그 안에 눌리고 글이 테두리 밖으로 나간다.
     /// 바깥 칸 줄을 다시 짜면 그 칸의 사다리도 다시 쌓으므로 더 바깥 표도 같은 길로 맞춘다.
     /// 칸 내용을 지워 줄어든 표는 행 내용까지 줄이되 칸 높이(cellSz) 합 아래로는 줄이지 않는다.
+    /// 이 표의 높이를 바꿨으면 true다.
     pub(super) fn fit_nested_table_by_path(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
         update_parent: bool,
-    ) {
+    ) -> bool {
         // 경로의 마지막 마디가 고친 칸이다. 그 표가 다른 칸 안에 있어야(깊이 2 이상) 여기서 맞춘다.
         if path.len() < 2 {
-            return;
+            return false;
         }
         let depth = path.len() - 1;
         let container = &path[..depth];
         let fitted = {
             let Ok(table) = self.resolve_table_by_path(section_idx, parent_para_idx, path) else {
-                return;
+                return false;
             };
             let profile = self.effective_layout_profile();
             let measurer = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
@@ -6036,22 +6084,23 @@ impl DocumentCore {
         };
         // 이 표가 그대로면 더 바깥 표도 그대로다.
         let Some(content) = fitted.and_then(|content| u32::try_from(content).ok()) else {
-            return;
+            return false;
         };
         let Ok(table) = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)
         else {
-            return;
+            return false;
         };
         // 한컴처럼 칸 높이(cellSz)는 그대로 두고 표 높이만 행 내용으로 다시 정한다.
         table.sync_ctrl_height(content);
         if !update_parent {
-            return;
+            return true;
         }
         if !table.common.treat_as_char {
             // 자리 차지 표는 바깥 칸이 그 표 높이로 재므로 높이만 맞추고 더 바깥 표로 간다. 저장도
             // 표 높이만 키우고(`grown_table_heights`) 바깥 칸 줄은 두므로, 줄을 다시 쌓으면 세션과
             // 다시 연 문서의 쪽 조각이 갈린다.
-            return self.fit_nested_table_by_path(section_idx, parent_para_idx, container, true);
+            self.fit_nested_table_by_path(section_idx, parent_para_idx, container, true);
+            return true;
         }
         let host = container[depth - 1].2;
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, host);
@@ -6062,6 +6111,7 @@ impl DocumentCore {
             host,
             None,
         );
+        true
     }
 
     // ─── Phase 3 네이티브 구현: 커서 이동 API ─────────────────
