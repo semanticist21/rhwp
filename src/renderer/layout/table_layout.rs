@@ -66,6 +66,7 @@ mod tac_host_end;
 pub(crate) use plain_cell_flow::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
 pub(crate) use stored_zero_origin::SavedZeroOriginWitness;
 pub(super) mod unit_diagnostics;
+pub(super) mod unwrapped_table;
 mod wrapper_cell_viewport;
 pub(super) use stored_nested_host_flow::StoredNestedHostFlow;
 
@@ -449,7 +450,8 @@ use crate::model::shape::{
 ///
 /// 화면에서 펼친 래퍼도 논리 주소의 한 단계다. 래퍼 자신의 주소(`enclosing`, 없으면
 /// 본문 `table_meta`)에서 `drawn`까지 래퍼마다 유일한 셀 `(0, 0)`과 그 문단의 첫 표
-/// 컨트롤 단계를 잇는다. 배치 분기와 `TableNode` 좌표는 계속 래퍼의 문맥을 쓴다.
+/// 컨트롤 단계를 잇는다. 배치 분기와 배치 중의 `TableNode` 주소는 래퍼의 문맥을 쓰고,
+/// 쪽을 다 짠 뒤 `unwrapped_table`이 `TableNode`에 자기 주소를 단다.
 pub(super) fn unwrapped_table_cell_ctx(
     enclosing: Option<&CellContext>,
     table_meta: Option<(usize, usize)>,
@@ -4725,6 +4727,7 @@ impl LayoutEngine {
                         );
 
                         let first_child = col_node.children.len();
+                        let drawn_depth = enclosing_cell_ctx.as_ref().map_or(0, |ctx| ctx.path.len());
                         let in_wrapper = self.in_table_wrapper.replace(true);
                         let y_end = self.layout_table_with_wrapper_margin(
                             tree,
@@ -4782,6 +4785,18 @@ impl LayoutEngine {
                                 ),
                             );
                         }
+                        unwrapped_table::mark(
+                            &mut col_node.children[first_child..],
+                            table,
+                            table_meta,
+                            drawn_depth,
+                            BoundingBox::new(
+                                outer_x_for_box,
+                                outer_y,
+                                outer_w_for_box,
+                                wrapper_frame.border_height(child_height),
+                            ),
+                        );
                         if let Some(bs_borders) = outer_border_meta {
                             let outer_h_actual = wrapper_frame.border_height(child_height);
                             if outer_h_actual > 0.0 {

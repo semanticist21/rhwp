@@ -10236,6 +10236,7 @@ cell_y + pad_top + match cell.vertical_align {
         }
 
         tree.order_cell_overlay_nodes(&mut table_node);
+        super::table_layout::unwrapped_table::mark_fragment(&mut table_node, outer_table, table);
         col_node.children.push(table_node);
 
         // ── 캡션 렌더링 ──

@@ -5466,7 +5466,21 @@ impl DocumentCore {
             result: &mut Vec<String>,
         ) -> bool {
             // Table 노드를 발견하면 자식 TableCell 중 TextRun의 cell_context가 경로와 일치하는지 확인
-            if let RenderNodeType::Table(_) = node.node_type {
+            if let RenderNodeType::Table(ref table) = node.node_type {
+                fn matches_path(
+                    ctx: &CellContext,
+                    parent_para: usize,
+                    path: &[(usize, usize, usize)],
+                ) -> bool {
+                    ctx.parent_para_index == parent_para
+                        && ctx.path.len() == path.len()
+                        && ctx.path.iter().zip(path).enumerate().all(|(i, (a, b))| {
+                            // 중간 경로는 어떤 칸·문단을 지나는지 모두 견주고, 마지막은 이 표의 모든 칸을 넣는다.
+                            a.control_index == b.0
+                                && (i == path.len() - 1
+                                    || (a.cell_index == b.1 && a.cell_para_index == b.2))
+                        })
+                }
                 // 이 테이블의 셀에서 TextRun을 찾아 경로 매칭 여부 확인
                 fn check_table_match(
                     node: &RenderNode,
@@ -5474,23 +5488,10 @@ impl DocumentCore {
                     path: &[(usize, usize, usize)],
                 ) -> bool {
                     if let RenderNodeType::TextRun(ref tr) = node.node_type {
-                        return tr.cell_context.as_ref().map_or(false, |ctx| {
-                            ctx.parent_para_index == parent_para
-                                && ctx.path.len() == path.len()
-                                && ctx.path.iter().zip(path.iter()).enumerate().all(
-                                    |(i, (a, b))| {
-                                        if i < path.len() - 1 {
-                                            // 중간 경로: 전체 매칭 (어떤 셀/문단을 경유하는지)
-                                            a.control_index == b.0
-                                                && a.cell_index == b.1
-                                                && a.cell_para_index == b.2
-                                        } else {
-                                            // 마지막 경로: control_index만 매칭 (이 표의 모든 셀 포함)
-                                            a.control_index == b.0
-                                        }
-                                    },
-                                )
-                        });
+                        return tr
+                            .cell_context
+                            .as_ref()
+                            .is_some_and(|ctx| matches_path(ctx, parent_para, path));
                     }
                     for child in &node.children {
                         // 중첩 표는 별도로 검사하고 머리말·꼬리말·바탕쪽의 칸은 제외한다.
@@ -5506,7 +5507,16 @@ impl DocumentCore {
                     false
                 }
 
-                if check_table_match(node, parent_para, path) {
+                // 펼친 래퍼의 칸에는 글이 없으므로 표의 주소로 견준다.
+                let wrapper = node.transparent_wrapper
+                    && match &table.cell_context {
+                        Some(ctx) => matches_path(ctx, parent_para, path),
+                        None => {
+                            table.para_index == Some(parent_para)
+                                && matches!(path, [(control, ..)] if table.control_index == Some(*control))
+                        }
+                    };
+                if wrapper || check_table_match(node, parent_para, path) {
                     // 편집 영역을 제외한 원래 본문 셀 번호를 유지한다.
                     for (cell_idx, child) in node
                         .children
