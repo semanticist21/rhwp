@@ -206,6 +206,9 @@ pub struct Table {
     /// 셀 구성·글 방향을 바꾸면 [`Table::invalidate_layout_page_break`] 로 비운다.
     #[serde(skip)]
     pub layout_page_break_cache: LayoutPageBreakCache,
+    /// 불러온 표 높이와 그때의 [`Table::height_frame`]. 저장되지 않는다.
+    #[serde(skip)]
+    pub loaded_frame: Option<(HwpUnit, u64)>,
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어
@@ -301,6 +304,9 @@ pub struct Cell {
     /// 한컴 12.30의 셀·셀 블록 태그 넣기가 쓰며, HWP5에는 자리가 없어 한컴도 HWP로 저장하면 지운다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta_tag: Option<String>,
+    /// 불러온 때의 [`Cell::height_frame`]. 저장되지 않는다.
+    #[serde(skip)]
+    pub loaded_frame: Option<u64>,
 }
 
 /// 표 셀 행/열 바꿈 복사 데이터.
@@ -731,23 +737,150 @@ impl Cell {
             field_name: None,
             dirty_flag: false,
             meta_tag: None,
+            loaded_frame: None,
             paragraphs: vec![para],
         }
+    }
+
+    /// 이 칸이나 칸 안 표에 이번 편집에서 다시 만든 글줄이 있는가.
+    fn has_edited_lines(&self) -> bool {
+        self.paragraphs.iter().any(|paragraph| {
+            paragraph.cell_lines_edited
+                || paragraph.controls.iter().any(|control| {
+                    matches!(control, crate::model::control::Control::Table(child) if child.has_edited_cell_lines())
+                })
+        })
+    }
+
+    /// 행 높이를 정하는 값(칸 크기·안 여백·글 방향·정렬, 문단 모양, 줄 높이와 간격, 개체의 크기와 배치)의 지문.
+    fn height_frame(&self) -> u64 {
+        use crate::model::control::Control;
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        let inset = self.padding;
+        (self.row, self.col, self.row_span, self.col_span).hash(&mut hash);
+        (self.width, self.height, self.apply_inner_margin).hash(&mut hash);
+        (inset.left, inset.right, inset.top, inset.bottom).hash(&mut hash);
+        let align = self.vertical_align as u8;
+        (self.text_direction, self.line_wrap, align).hash(&mut hash);
+        for para in &self.paragraphs {
+            (
+                para.para_shape_id,
+                para.line_segs.len(),
+                para.controls.len(),
+            )
+                .hash(&mut hash);
+            for line in &para.line_segs {
+                // 세로쓰기 칸은 줄 길이가 행 높이다.
+                let length = (self.text_direction != 0).then_some(line.segment_width);
+                (line.line_height, line.line_spacing, length).hash(&mut hash);
+            }
+            for control in &para.controls {
+                let (common, caption) = match control {
+                    Control::Table(table) => {
+                        table.height_frame().hash(&mut hash);
+                        (table.outer_margin_top, table.outer_margin_bottom).hash(&mut hash);
+                        (&table.common, table.caption.as_ref())
+                    }
+                    Control::Shape(shape) => {
+                        let drawing = shape.drawing();
+                        (
+                            shape.common(),
+                            drawing.and_then(|drawing| drawing.caption.as_ref()),
+                        )
+                    }
+                    Control::Picture(picture) => (&picture.common, picture.caption.as_ref()),
+                    Control::Equation(equation) => (&equation.common, equation.caption.as_ref()),
+                    _ => continue,
+                };
+                (common.width, common.height, common.vertical_offset).hash(&mut hash);
+                (common.margin.top, common.margin.bottom).hash(&mut hash);
+                (common.treat_as_char, common.flow_with_text).hash(&mut hash);
+                (
+                    common.text_wrap as u8,
+                    common.vert_rel_to as u8,
+                    common.vert_align as u8,
+                )
+                    .hash(&mut hash);
+                if let Some(caption) = caption {
+                    (caption.direction as u8, caption.spacing).hash(&mut hash);
+                    for line in caption.paragraphs.iter().flat_map(|para| &para.line_segs) {
+                        (line.line_height, line.line_spacing).hash(&mut hash);
+                    }
+                }
+            }
+        }
+        hash.finish()
+    }
+
+    /// 이번 편집이 줄 수나 줄 높이를 바꾸었고, 행 높이를 정하는 값이 불러온 때와 다른가.
+    pub(crate) fn height_edited(&self) -> bool {
+        self.line_frame_edited() && self.loaded_frame != Some(self.height_frame())
+    }
+
+    fn line_frame_edited(&self) -> bool {
+        self.paragraphs.iter().any(|paragraph| {
+            (paragraph.cell_lines_edited && !paragraph.cell_line_frame_kept)
+                || paragraph.controls.iter().any(|control| {
+                    matches!(control, crate::model::control::Control::Table(child)
+                        if child.cells.iter().any(Cell::line_frame_edited))
+                })
+        })
     }
 }
 
 impl Table {
+    /// 표 높이를 정하는 값의 지문. 표 높이(sz) 자신은 넣지 않는다.
+    fn height_frame(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        let inset = self.padding;
+        (self.row_count, self.cell_spacing, self.cells.len()).hash(&mut hash);
+        (inset.left, inset.right, inset.top, inset.bottom).hash(&mut hash);
+        let common = &self.common;
+        (
+            common.treat_as_char,
+            common.size_protect,
+            common.text_wrap as u8,
+        )
+            .hash(&mut hash);
+        for cell in &self.cells {
+            cell.height_frame().hash(&mut hash);
+        }
+        hash.finish()
+    }
+
+    /// 불러온 표와 그 안 표의 높이 지문을 적어 둔다.
+    pub(crate) fn capture_loaded_frame(&mut self) {
+        for cell in &mut self.cells {
+            for control in cell
+                .paragraphs
+                .iter_mut()
+                .flat_map(|para| &mut para.controls)
+            {
+                if let crate::model::control::Control::Table(child) = control {
+                    child.capture_loaded_frame();
+                }
+            }
+            cell.loaded_frame = Some(cell.height_frame());
+        }
+        self.loaded_frame = Some((self.common.height, self.height_frame()));
+    }
+
+    /// 편집을 되돌려 모든 칸이 불러온 때와 같아졌으면 표 높이도 불러온 값으로 되돌린다. 불러온 행 높이의 합은 표 높이보다
+    /// 클 수 있어, 다시 잰 합을 표 높이로 쓰면 줄을 넣었다 지운 표가 커진 채 남는다.
+    pub(crate) fn restore_loaded_height(&mut self) {
+        if let Some((height, frame)) = self.loaded_frame {
+            if self.common.height != height && self.height_frame() == frame {
+                self.sync_ctrl_height(height);
+            }
+        }
+    }
+
     /// 이 표나 자식 표에 이번 편집에서 다시 만든 칸 글줄이 있는가.
     /// 저장된 호스트의 끝과 현재 칸의 끝을 구분할 때 사용한다.
     pub(crate) fn has_edited_cell_lines(&self) -> bool {
-        self.cells.iter().any(|cell| {
-            cell.paragraphs.iter().any(|paragraph| {
-                paragraph.cell_lines_edited
-                    || paragraph.controls.iter().any(|control| {
-                        matches!(control, crate::model::control::Control::Table(child) if child.has_edited_cell_lines())
-                    })
-            })
-        })
+        self.cells.iter().any(Cell::has_edited_lines)
     }
 
     /// [#9005] 저장 표 크기(`common.height`)가 숨긴 안내문을 담은 칸 내용으로 잰 값인가.

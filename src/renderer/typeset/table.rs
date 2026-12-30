@@ -390,6 +390,17 @@ pub(crate) fn fit_measured_for_host_with_storage<S: crate::storage::Storage>(
             // 당겨져 pi16 -1쪽. 압축(fit-down)은 종전대로 비공백 텍스트 앵커 한정.
             let shrunk = fitted.row_heights.iter().sum::<f64>()
                 < measured.row_heights.iter().sum::<f64>() - 0.01;
+            // 고친 칸이 자란 표는 host에 글이 있든 없든 누르지 않는다.
+            if shrunk
+                && crate::renderer::height_measurer::edited_cell_outgrew_rows(
+                    table,
+                    &measured.row_heights,
+                    measured.cell_spacing,
+                    dpi,
+                )
+            {
+                return crate::storage::optional(crate::storage::try_clone(measured, storage), failure);
+            }
             // 텍스트 앵커의 fit-down(선언 높이 압축)은 저장 시점 형상 전용
             // 보정이다 — 편집 세션(session_edited)이나 실제 성장 행(중첩 표
             // 없는 텍스트 행이 선언 행높이를 1.5배 초과) 판정 시 압축하지

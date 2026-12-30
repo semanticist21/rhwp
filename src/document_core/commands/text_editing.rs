@@ -666,6 +666,25 @@ fn delete_cell_range_logical(
     Ok(Some(renumber))
 }
 
+/// 칸 문단의 줄마다 (줄 높이, 줄 간격).
+fn cell_line_frame(para: &Paragraph) -> Vec<(i32, i32)> {
+    let size = |line: &LineSeg| (line.line_height, line.line_spacing);
+    para.line_segs.iter().map(size).collect()
+}
+
+/// 칸 글줄을 다시 지었다고 적는다. 글만 고쳐(`edit_char_offset`) 줄이 `before` 그대로면 표 높이는 바뀌지 않는다.
+fn mark_cell_lines_edited(
+    para: &mut Paragraph,
+    edit_char_offset: Option<usize>,
+    before: &[(i32, i32)],
+) {
+    let kept = edit_char_offset.is_some()
+        && cell_line_frame(para) == before
+        && (!para.cell_lines_edited || para.cell_line_frame_kept);
+    para.cell_lines_edited = true;
+    para.cell_line_frame_kept = kept;
+}
+
 pub(super) fn cell_vpos_resets(previous: &Paragraph, current: &Paragraph) -> bool {
     if let Some(reset) = current.cell_vpos_reset {
         return reset;
@@ -5058,6 +5077,7 @@ impl DocumentCore {
                         .and_then(|cell| cell.paragraphs.get_mut(cell_para_idx))
                 };
                 if let Some(cell_para) = cell_para {
+                    let frame_before = cell_line_frame(cell_para);
                     if let Some(edit_char_offset) = edit_char_offset {
                         // 저장 LINE_SEG와 token boundary가 맞는 HWP/HWPX 문단은 한컴의
                         // 증분 편집처럼 앞선 줄을 그대로 둔다. helper가 prefix가 유효하지
@@ -5133,7 +5153,7 @@ impl DocumentCore {
                             reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
                         }
                     }
-                    cell_para.cell_lines_edited = true;
+                    mark_cell_lines_edited(cell_para, edit_char_offset, &frame_before);
                 }
             }
             Some(Control::Shape(shape)) if cell_idx == 65534 => {
@@ -5250,6 +5270,7 @@ impl DocumentCore {
             );
         }
         self.refit_inline_caption_host_line(section_idx, parent_para_idx, control_idx, cell_idx);
+        self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
     }
 
     /// [#6639] 각 셀을 한 번 순회한다. 저장 RowBreak 원점은 유지하고 변경된 조각만 갱신한다.
@@ -5582,6 +5603,7 @@ impl DocumentCore {
                     .with_text_direction(metrics.text_direction);
                 reflow_line_segs(para, area, &styles, dpi);
                 para.cell_lines_edited = true;
+                para.cell_line_frame_kept = false;
             }
             recalculate_cell_paragraph_vpos(&mut cell.paragraphs, 0, None, &styles, dpi, hwp3);
             if cell.text_direction == 0
@@ -5709,6 +5731,7 @@ impl DocumentCore {
                 .with_text_direction(metrics.text_direction)
         };
         // 셀 내용 상자 — 열이 없으므로 미스냅.
+        let frame_before = cell_line_frame(cell_para);
         match edit_char_offset {
             Some(offset) => {
                 crate::renderer::composer::reflow_line_segs_after_cell_text_edit(
@@ -5721,7 +5744,7 @@ impl DocumentCore {
             }
             None => reflow_line_segs(cell_para, paragraph_box, &styles, dpi),
         }
-        cell_para.cell_lines_edited = true;
+        mark_cell_lines_edited(cell_para, edit_char_offset, &frame_before);
         // 저장 줄의 vpos 되감김은 한/글이 그 문단을 쪽 맨 위에 두었다는 기록이다. 칸이 선언
         // 높이를 넘겨 자라면 뒤 내용이 밀려 그 자리가 아닐 수 있다. 한/글 12.30은 그런 문단을
         // 앞 쪽의 남은 자리에 이어 놓는다(되감김을 따르면 쪽이 비고 한 쪽이 는다). 그래서 이
@@ -5793,6 +5816,23 @@ impl DocumentCore {
         self.wrap_cell_text_around_objects(section_idx, parent_para_idx, path);
         self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, path);
         self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
+        if let Some(&(control_idx, ..)) = path.first() {
+            self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
+        }
+    }
+
+    /// 고친 표가 불러온 때와 같아졌으면 표 높이를 되돌린다.
+    fn restore_loaded_table_height(&mut self, section: usize, para: usize, control: usize) {
+        let paragraph = self
+            .document
+            .sections
+            .get_mut(section)
+            .and_then(|section| section.paragraphs.get_mut(para));
+        if let Some(Control::Table(table)) =
+            paragraph.and_then(|paragraph| paragraph.controls.get_mut(control))
+        {
+            table.restore_loaded_height();
+        }
     }
 
     /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자,

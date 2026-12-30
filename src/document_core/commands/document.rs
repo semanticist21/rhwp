@@ -1012,6 +1012,8 @@ impl DocumentCore {
         let profile = document.layout_profile();
         let source_table_frames = !profile.session_edited()
             && (profile.hwpx_stored_layout() || profile.hwp5_stored_pagination_layout());
+        // HWPX를 HWP로 저장한 사본은 HWPX와 같은 규칙으로 줄을 다시 쌓으므로 떠 있는 표의 자리도 같이 센다.
+        let keeps_source_lines = document.hwpx_origin_keeps_source_lines();
         let is_hwp3_variant = document.is_hwp3_variant;
         let check_cell_text_height = include_empty && document.layout_profile().hwpx_container();
         let source_doc_info = &document.doc_info;
@@ -1996,7 +1998,7 @@ impl DocumentCore {
                                         crate::model::shape::TextWrap::TopAndBottom
                                     )
                                     && t.common.height > 0
-                                    && t.raw_ctrl_data.is_empty() =>
+                                    && (t.raw_ctrl_data.is_empty() || keeps_source_lines) =>
                             {
                                 (
                                     t.common.height as i32,

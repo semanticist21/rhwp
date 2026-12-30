@@ -463,6 +463,10 @@ pub(crate) fn declared_tail_row_height(
     if table.spaced_first_page_height() {
         return None;
     }
+    // 고친 칸이 자란 만큼은 표 높이에 더한다. 끝 행의 빈 자리에서 빼지 않는다.
+    if super::height_measurer::edited_cell_outgrew_rows(table, row_heights, cell_spacing, dpi) {
+        return None;
+    }
     let last_row = row_count - 1;
 
     // A verified side-by-side picture band can grow an earlier row beyond
