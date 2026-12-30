@@ -448,8 +448,14 @@ mod tests {
         let mut out = String::new();
         for entry in p.stream_slots(faults) {
             let slot = match entry.slot {
-                StreamSlot::Control(i) => format!("{:?}", std::mem::discriminant(&p.controls[i]))
-                    .replace("Discriminant", "C"),
+                StreamSlot::Control(i) => match &p.controls[i] {
+                    Control::SectionDef(_) => "S".into(),
+                    Control::ColumnDef(_) => "D".into(),
+                    Control::PageNumberPos(_) => "N".into(),
+                    other => {
+                        format!("{:?}", std::mem::discriminant(other)).replace("Discriminant", "C")
+                    }
+                },
                 StreamSlot::FieldEnd(i) => {
                     let begin = (p.controls[..p.field_ranges[i].control_idx].iter())
                         .filter(|c| matches!(c, Control::Field(_)))
@@ -482,6 +488,19 @@ mod tests {
             add(&section.paragraphs, &mut out, faults);
         }
         out
+    }
+
+    /// 저장 규칙이 일부러 바꾸는 것을 뺀 순서. HWPX는 한 문단의 쪽 번호 자리를 하나만 쓰고, 없던
+    /// 구역·단 정의는 두 형식 모두 만들어 쓴다.
+    fn kept<'a>(line: &'a str, source: &str) -> Vec<&'a str> {
+        let mut numbered = false;
+        (line.split_whitespace())
+            .filter(|slot| match slot.split_once(':').unwrap().1 {
+                "N" => !std::mem::replace(&mut numbered, true),
+                made @ ("S" | "D") => source.contains(&format!(":{made} ")),
+                _ => true,
+            })
+            .collect()
     }
 
     /// 실제 파일마다 두 형식으로 저장해 다시 열어도 자리 순서가 원본 그대로다.
@@ -523,13 +542,27 @@ mod tests {
                     continue;
                 }
                 let moved: Vec<_> = (want.iter().zip(&got).enumerate())
-                    .filter(|(_, (a, b))| a != b)
+                    .map(|(at, (a, b))| (at, kept(a, a), kept(b, a)))
+                    .filter(|(_, a, b)| a != b)
                     .collect();
-                if let Some((at, (a, b))) = moved.first() {
-                    out.push(format!(
-                        "ORDER {kind} {name}: {} paragraphs, first {at}\n    {a}\n    {b}",
-                        moved.len()
-                    ));
+                // 사라지거나 생긴 자리는 순서와 따로 센다.
+                let slots = |line: &[&str]| {
+                    let mut slots: Vec<_> = (line.iter())
+                        .map(|slot| slot.split_once(':').unwrap().1.to_string())
+                        .collect();
+                    slots.sort();
+                    slots
+                };
+                let (order, lost): (Vec<_>, Vec<_>) =
+                    (moved.into_iter()).partition(|(_, a, b)| slots(a) == slots(b));
+                for (label, list) in [("ORDER", order), ("LOST", lost)] {
+                    if let Some((at, a, b)) = list.first() {
+                        let (a, b) = (a.join(" "), b.join(" "));
+                        out.push(format!(
+                            "{label} {kind} {name}: {} paragraphs, first {at}\n    {a}\n    {b}",
+                            list.len()
+                        ));
+                    }
                 }
             }
             Some(out)
@@ -552,11 +585,13 @@ mod tests {
         let count = |kind: &str| lines.iter().filter(|l| l.starts_with(kind)).count();
         println!("{}", lines.join("\n"));
         println!(
-            "samples {} read {} | order HWP {} HWPX {} | count HWP {} HWPX {} | fail {} | source faults {}",
+            "samples {} read {} | order HWP {} HWPX {} | lost HWP {} HWPX {} | count HWP {} HWPX {} | fail {} | source faults {}",
             files.len(),
             read.load(Ordering::Relaxed),
             count("ORDER HWP "),
             count("ORDER HWPX "),
+            count("LOST HWP "),
+            count("LOST HWPX "),
             count("COUNT HWP "),
             count("COUNT HWPX "),
             count("FAIL"),
