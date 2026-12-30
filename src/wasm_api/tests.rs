@@ -428,7 +428,7 @@ fn issue_1470_style_update_preserves_direct_char_shape() {
 /// false라 구역 1을 건너뛰지만, 그 패스 끝에서 표 dirty 플래그를 지우는 루프가
 /// 문서 전체 범위였다 — 건너뛴 구역 1의 표까지 dirty가 사라졌다. 이후
 /// `rebuild_section(1)`이 구역 1을 실제로 재측정할 차례가 오면 `table.dirty`가
-/// 이미 false라 `measure_section_incremental`이 변경 전 `MeasuredTable`을 그대로
+/// 이미 false라 증분 측정이 변경 전 `MeasuredTable`을 그대로
 /// clone해 구역 1의 표 높이가 영구히 stale로 남았다(원본 편집 전까지 복구 안 됨).
 #[test]
 fn issue_4325_style_update_second_section_table_not_left_stale() {

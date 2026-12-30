@@ -6,10 +6,19 @@
 //!
 //! 한컴 2024가 편집 뒤 저장한 표와 저장소 견본의 글자처럼 취급한 표가 이 값으로 닫힌다(2026-12-30 확인).
 
+use super::commands::text_editing::wrap_cell_around_objects;
+use super::tac_host_rows::{is_page_square, move_block_below, resize_host_line, Flow};
+use super::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
-use crate::model::shape::{CommonObjAttr, TextWrap, VertAlign, VertRelTo};
+use crate::model::shape::{
+    Caption, CaptionDirection, CommonObjAttr, ShapeObject, TextWrap, VertAlign, VertRelTo,
+};
 use crate::model::table::{Cell, Table};
+use crate::renderer::composer::{caption_height_px_in_context, inline_control_occupied_size_hwp};
+use crate::renderer::layout::control_line_seg_index;
+use crate::renderer::style_resolver::ResolvedStyleSet;
+use crate::renderer::{para_has_no_stored_line_segs, px_to_hwpunit};
 
 /// 규칙으로 정한 행 높이(HWPUNIT).
 pub(crate) fn row_heights(table: &Table) -> Vec<i64> {
@@ -99,5 +108,279 @@ fn common(control: &Control) -> Option<&CommonObjAttr> {
         Control::Equation(equation) => Some(&equation.common),
         Control::Form(form) => Some(&form.common),
         _ => None,
+    }
+}
+
+/// 표 높이를 정할 때 읽는 조판 값.
+struct Settle<'a> {
+    styles: &'a ResolvedStyleSet,
+    dpi: f64,
+    hwp3: bool,
+}
+
+impl DocumentCore {
+    /// 편집한 표의 높이와 그 표가 놓인 줄을 쪽을 나누기 앞에서 한 번 정한다. 안쪽 표부터 정하므로 바깥 표는 정해진
+    /// 안쪽 높이를 읽는다. 편집하지 않은 표는 저장된 높이를 둔다.
+    pub(crate) fn settle_tables(&mut self) {
+        // 불러오는 동안에는 편집한 표가 없다.
+        if self.render_normalization.loaded_frames.is_none() {
+            return;
+        }
+        let hwp3 = self.document.layout_profile().hwp3_layout();
+        for section_idx in 0..self.document.sections.len() {
+            if self.dirty_sections.get(section_idx) == Some(&false) {
+                continue;
+            }
+            let dirty = self.dirty_paragraphs.get(section_idx).cloned().flatten();
+            let settle = Settle {
+                styles: &self.styles,
+                dpi: self.dpi,
+                hwp3,
+            };
+            let section = &mut self.document.sections[section_idx];
+            if dirty.is_none() {
+                for master in &mut section.section_def.master_pages {
+                    settle.list(&mut master.paragraphs);
+                }
+            }
+            let hosts: Vec<usize> = (0..section.paragraphs.len())
+                .filter(|&index| {
+                    (dirty.as_ref()).is_none_or(|bits| bits.get(index).copied().unwrap_or(true))
+                })
+                .filter(|&index| !section.paragraphs[index].controls.is_empty())
+                .collect();
+            for &index in &hosts {
+                for control in &mut section.paragraphs[index].controls {
+                    settle.inside(control);
+                }
+            }
+            for index in hosts {
+                for control in 0..self.document.sections[section_idx].paragraphs[index]
+                    .controls
+                    .len()
+                {
+                    self.settle_body_table(section_idx, index, control);
+                }
+            }
+        }
+    }
+
+    fn settle_body_table(&mut self, section_idx: usize, para_idx: usize, control_idx: usize) {
+        let hwp3 = self.document.layout_profile().hwp3_layout();
+        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+        let Control::Table(table) = &mut paragraphs[para_idx].controls[control_idx] else {
+            return;
+        };
+        let Some((old, new)) = settlement(table) else {
+            return;
+        };
+        let (inline, square) = (table.common.treat_as_char, is_page_square(&table.common));
+        // 저장 줄이 없는 문단은 조판이 표 높이로 줄을 다시 짠다. 아래 저장 줄만 옮긴다.
+        let unlined = inline && para_has_no_stored_line_segs(&paragraphs[para_idx]);
+        let moved = if square {
+            self.shift_below_page_square(section_idx, para_idx, control_idx, old, new)
+        } else if unlined {
+            Vec::new()
+        } else if inline {
+            set_height(&mut paragraphs[para_idx], control_idx, new);
+            let settle = Settle {
+                styles: &self.styles,
+                dpi: self.dpi,
+                hwp3,
+            };
+            settle.host_line(paragraphs, para_idx, control_idx, Flow::Body)
+        } else {
+            move_block_below(paragraphs, para_idx, control_idx, old.into(), new.into())
+        };
+        set_height(
+            &mut self.document.sections[section_idx].paragraphs[para_idx],
+            control_idx,
+            new,
+        );
+        if unlined && old != new {
+            self.shift_below_unlined_host(section_idx, (para_idx, control_idx), (old, new));
+        }
+        if old == new && moved.is_empty() {
+            return;
+        }
+        self.recompose_paragraph(section_idx, para_idx);
+        for index in moved {
+            self.mark_paragraph_dirty(section_idx, index);
+        }
+    }
+}
+
+impl Settle<'_> {
+    /// 한 문단 목록(칸·글상자·머리말·주석) 안의 표를 정한다. 고친 것이 있으면 참이다.
+    fn list(&self, paragraphs: &mut [Paragraph]) -> bool {
+        let mut changed = false;
+        for index in 0..paragraphs.len() {
+            for control in &mut paragraphs[index].controls {
+                changed |= self.inside(control);
+            }
+            for control in 0..paragraphs[index].controls.len() {
+                changed |= self.nested_table(paragraphs, index, control);
+            }
+        }
+        changed
+    }
+
+    /// 개체가 품은 문단 목록을 정한다.
+    fn inside(&self, control: &mut Control) -> bool {
+        let caption = |caption: &mut Option<Caption>| {
+            (caption.as_mut()).is_some_and(|caption| self.list(&mut caption.paragraphs))
+        };
+        match control {
+            Control::Table(table) => {
+                let mut changed = caption(&mut table.caption);
+                for index in 0..table.cells.len() {
+                    if self.list(&mut table.cells[index].paragraphs) {
+                        changed = true;
+                        // 안쪽 표를 따라 내려간 글은 옮긴 자리에서 어울림 개체를 다시 비킨다.
+                        let metrics = DocumentCore::table_cell_reflow_metrics(table);
+                        if let Some(metrics) = metrics.get(index) {
+                            let cell = &mut table.cells[index];
+                            wrap_cell_around_objects(
+                                cell,
+                                metrics,
+                                self.styles,
+                                self.dpi,
+                                self.hwp3,
+                            );
+                        }
+                    }
+                }
+                changed
+            }
+            Control::Shape(shape) => self.shape(shape),
+            Control::Picture(picture) => caption(&mut picture.caption),
+            Control::Equation(equation) => caption(&mut equation.caption),
+            Control::Header(header) => self.list(&mut header.paragraphs),
+            Control::Footer(footer) => self.list(&mut footer.paragraphs),
+            Control::Footnote(note) => self.list(&mut note.paragraphs),
+            Control::Endnote(note) => self.list(&mut note.paragraphs),
+            _ => false,
+        }
+    }
+
+    fn shape(&self, shape: &mut ShapeObject) -> bool {
+        let mut changed = false;
+        let caption = match shape {
+            ShapeObject::Group(group) => {
+                for child in &mut group.children {
+                    changed |= self.shape(child);
+                }
+                &mut group.caption
+            }
+            ShapeObject::Picture(picture) => &mut picture.caption,
+            _ => match shape.drawing_mut() {
+                Some(drawing) => {
+                    if let Some(text_box) = &mut drawing.text_box {
+                        changed |= self.list(&mut text_box.paragraphs);
+                    }
+                    &mut drawing.caption
+                }
+                None => return changed,
+            },
+        };
+        if let Some(caption) = caption {
+            changed |= self.list(&mut caption.paragraphs);
+        }
+        changed
+    }
+
+    fn nested_table(&self, paragraphs: &mut [Paragraph], para: usize, control: usize) -> bool {
+        let Control::Table(table) = &mut paragraphs[para].controls[control] else {
+            return false;
+        };
+        let Some((old, new)) = settlement(table) else {
+            return false;
+        };
+        let inline = table.common.treat_as_char;
+        set_height(&mut paragraphs[para], control, new);
+        let moved = if inline {
+            self.host_line(paragraphs, para, control, Flow::Nested)
+        } else {
+            move_block_below(paragraphs, para, control, old.into(), new.into())
+        };
+        old != new || !moved.is_empty()
+    }
+
+    /// 표가 놓인 줄을 그 줄의 가장 큰 개체에 맞추고 아래 줄을 옮긴다. 줄이 바뀐 문단들을 돌려준다.
+    fn host_line(
+        &self,
+        paragraphs: &mut [Paragraph],
+        para: usize,
+        control: usize,
+        flow: Flow,
+    ) -> Vec<usize> {
+        let host = &paragraphs[para];
+        let resized = control_line_seg_index(host, control)
+            .and_then(|row| Some((row, self.line_height(host, row)?)));
+        resized.map_or_else(Vec::new, |(row, height)| {
+            resize_host_line(paragraphs, para, row, height, flow)
+        })
+    }
+
+    /// `row`번째 줄에 놓인 글자와 글자처럼 취급한 개체 가운데 가장 큰 높이.
+    fn line_height(&self, para: &Paragraph, row: usize) -> Option<i32> {
+        let start = para.line_segs.get(row)?.text_start;
+        let end = para.line_segs.get(row + 1).map(|line| line.text_start);
+        let shapes = &para.char_shapes;
+        let first = shapes
+            .iter()
+            .rposition(|shape| shape.start_pos <= start)
+            .unwrap_or(0);
+        let text = (shapes.iter().enumerate())
+            .filter(|(index, shape)| {
+                *index == first
+                    || (shape.start_pos > start && end.is_none_or(|end| shape.start_pos < end))
+            })
+            .filter_map(|(_, shape)| self.styles.char_styles.get(shape.char_shape_id as usize))
+            .map(|style| px_to_hwpunit(style.font_size, self.dpi));
+        let objects = (para.controls.iter().enumerate())
+            .filter(|&(index, control)| {
+                control.is_logical_inline() && control_line_seg_index(para, index) == Some(row)
+            })
+            .filter_map(|(_, control)| self.object_height(control));
+        text.chain(objects).max()
+    }
+
+    /// 글자처럼 취급한 개체가 줄에서 차지하는 높이. 표는 높이(sz)와 바깥 여백, 위아래 캡션을 더한다.
+    fn object_height(&self, control: &Control) -> Option<i32> {
+        let Control::Table(table) = control else {
+            return inline_control_occupied_size_hwp(control, self.styles, self.dpi)
+                .map(|(_, height)| height);
+        };
+        let body = i32::try_from(table.common.height).ok()?;
+        let caption = |caption: &Caption| {
+            let px = caption_height_px_in_context(&table.caption, Some(self.styles), self.dpi);
+            let height = px_to_hwpunit(px, self.dpi);
+            match caption.direction {
+                _ if height <= 0 => body,
+                CaptionDirection::Top | CaptionDirection::Bottom => {
+                    body + height + i32::from(caption.spacing)
+                }
+                CaptionDirection::Left | CaptionDirection::Right => body.max(height),
+            }
+        };
+        let margins = i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom);
+        Some(table.caption.as_ref().map_or(body, caption) + margins)
+    }
+}
+
+/// 표의 (지금 높이, 정할 높이). 편집하지 않은 표는 None이고, 캡션만 고친 표는 높이가 그대로다.
+fn settlement(table: &mut Table) -> Option<(u32, u32)> {
+    let old = table.common.height;
+    if table.height_edited() {
+        return Some((old, u32::try_from(table_height(table)).ok()?));
+    }
+    let mut caption = (table.caption.iter()).flat_map(|caption| &caption.paragraphs);
+    (caption.any(|para| para.cell_lines_edited)).then_some((old, old))
+}
+
+fn set_height(para: &mut Paragraph, control: usize, height: u32) {
+    if let Some(Control::Table(table)) = para.controls.get_mut(control) {
+        table.sync_ctrl_height(height);
     }
 }

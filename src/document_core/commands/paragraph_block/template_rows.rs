@@ -388,7 +388,6 @@ impl DocumentCore {
         target.row_count = g.rows;
         rows_geometry::rebuild_row_sizes(target);
         target.rebuild_grid();
-        target.sync_ctrl_height(g.height); // Width, position, title and split policy stay intact.
         inherited.push(TableTextReflowKey::from_table(target));
         let anchors: HashMap<_, _> = target
             .cells

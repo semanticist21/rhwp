@@ -289,9 +289,6 @@ impl DocumentCore {
         let boundary = row_orders.last().copied().unwrap_or_default();
         let mut copy_orders = BTreeSet::new();
         let mut next = table.clone();
-        // 행을 하나씩 넣고 지우는 셈은 여러 행에 걸친 칸의 높이를 세지 않는다. 일반 행 편집처럼 행 합 위의 여유분만
-        // 지켜 표 높이를 다시 적는다.
-        let surplus = table.row_height_surplus(&[]);
         if repeat {
             let mut copied = table
                 .cells
@@ -383,7 +380,7 @@ impl DocumentCore {
             }
             instance.replace_range(group.range, "");
         }
-        next.sync_ctrl_height_from_rows(&[], surplus);
+        next.sync_ctrl_height(table.common.height);
         let caret = next
             .cell_index_at(
                 (row + if repeat { height } else { 0 }).min(next.row_count - 1),

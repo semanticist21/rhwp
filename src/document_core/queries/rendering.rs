@@ -5557,24 +5557,6 @@ impl DocumentCore {
         }
     }
 
-    /// 표의 줄·칸·칸 속성을 바꾼 뒤 그 표를 품은 본문 문단만 다시 짠다. 내용이 준 행은 낮아진다.
-    pub(crate) fn recompose_table_host(&mut self, section_idx: usize, para_idx: usize) {
-        self.release_row_floor(section_idx, para_idx);
-        self.recompose_cell_host(section_idx, para_idx);
-    }
-
-    /// 문단이 품은 표의 행이 새 내용만큼 낮아질 수 있게 한다. 불러온 행 배분은 글을 칠 때 다른 행이
-    /// 줄지 않게 하는 하한이라(`floor_rows_to_prev`), 그대로 두면 글자나 여백을 줄여도 행이 낮아지지 않는다.
-    pub(crate) fn release_row_floor(&mut self, section_idx: usize, para_idx: usize) {
-        if let Some(measured) = self.measured_sections.get_mut(section_idx) {
-            for table in &mut measured.tables {
-                if table.para_index == para_idx {
-                    table.row_floor_released = true;
-                }
-            }
-        }
-    }
-
     /// 칸·글상자·주석 안 개체를 바꾼 뒤 그 개체를 품은 본문 문단만 다시 짠다. 구역 전체를 다시
     /// 짜면 바뀐 문단을 가릴 수 없어, 칸이 자란 글자처럼 취급 표의 저장 줄을 맞추지 못한다
     /// (`tac_host_rows`). 바탕쪽 문단처럼 본문 문단이 아닌 자리는 구역 전체를 다시 짠다.
@@ -6017,6 +5999,7 @@ impl DocumentCore {
             };
         }
 
+        self.settle_tables();
         self.compute_render_normalized();
         let section_index = descriptor.section_index;
         let Some(section) = self.document.sections.get(section_index) else {
@@ -6060,7 +6043,6 @@ impl DocumentCore {
             .with_native_hwp5(profile.hwp5_stored_pagination_layout())
             .with_hwpx_stored_layout(profile.hwpx_stored_layout())
             .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
-            .with_session_edited(profile.session_edited())
             .with_hwp3_origin_flow_spacing_before(hwp3_origin_flow_spacing_before)
             .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
         let column_def = Self::find_initial_column_def(paragraphs);
@@ -6270,7 +6252,6 @@ impl DocumentCore {
         for section in &mut self.document.sections {
             crate::model::marks::mark_tables(&mut section.paragraphs);
         }
-        let tac_host_rows = self.tac_host_row_candidates();
         self.measured_tables[section_index] = pending.measured.tables.clone();
         self.measured_tables[section_index]
             .extend_from_slice(&self.pagination[section_index].endnote_measured_tables);
@@ -6295,8 +6276,8 @@ impl DocumentCore {
         let field_breaks =
             vec![std::collections::HashSet::new(); self.document.sections.len().max(1)];
         self.settle_body_page_fields(&field_breaks);
-        // 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
-        if self.sync_tac_host_rows(&tac_host_rows) || self.defer_split_cell_bands() {
+        // 옛 쪽 첫 문단을 앞 문단에 이었으면 그 줄로 다시 나눈다.
+        if self.join_moved_page_starts().is_some() || self.defer_split_cell_bands() {
             self.paginate();
         }
         let completed_page_count = self.pagination[section_index].pages.len() as u32;
@@ -6344,7 +6325,6 @@ impl DocumentCore {
     pub(crate) fn paginate_if_needed(&mut self) {
         if !self.batch_mode {
             self.paginate();
-            self.settle_first_page_heights();
             self.settle_page_footnotes();
         }
     }
@@ -6377,6 +6357,7 @@ impl DocumentCore {
     /// 측정 통일(B). `paginate_pass` 의 `force_break_before` 훅과 `LayoutOverflow` 의
     /// section_index/is_first_in_column 계측은 측정 통일 작업의 진단·후속용으로 유지한다.
     pub(crate) fn paginate(&mut self) {
+        self.settle_tables();
         if let Some(viewport) = &self.viewport_layout {
             let demand = viewport.demand;
             self.invalidate_viewport_after_edit();
@@ -6423,6 +6404,7 @@ impl DocumentCore {
             self.paginate_if_needed();
             return;
         }
+        self.settle_tables();
         let Ok(()) = self.paginate_with_clean_prefix(&crate::storage::Unbounded, section);
     }
 
@@ -6585,11 +6567,9 @@ impl DocumentCore {
         let issue2424_invalidate_elapsed = issue2424_invalidate_started
             .map(|started| started.elapsed())
             .unwrap_or_default();
-        // 이번에 바뀐 문단의 글자처럼 취급 표는 측정 뒤 저장 줄을 맞춘다(아래 끝).
         for section in &mut self.document.sections {
             crate::model::marks::mark_tables(&mut section.paragraphs);
         }
-        let tac_host_rows = self.tac_host_row_candidates();
         // [#2308] #2004 revision cache와 #2195 sparse overlay를 source IR에서 갱신한다.
         let issue2424_normalize_started = issue2424_profile_enabled.then(std::time::Instant::now);
         if let Some((state, _)) = viewport
@@ -6633,7 +6613,6 @@ impl DocumentCore {
             .with_native_hwp5(profile.hwp5_stored_pagination_layout())
             .with_hwpx_stored_layout(profile.hwpx_stored_layout())
             .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
-            .with_session_edited(profile.session_edited())
             .with_hwp3_origin_flow_spacing_before(hwp3_origin_flow_spacing_before)
             .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay));
 
@@ -7273,11 +7252,9 @@ impl DocumentCore {
             );
         }
 
-        // 편집으로 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
-        // 다시 나눌 때는 측정 높이가 그대로라 한 번만 반복한다.
-        if self.sync_tac_host_rows(&tac_host_rows) {
+        // 옛 쪽 첫 문단을 앞 문단에 이었으면 그 줄로 다시 나눈다.
+        if let Some(first) = self.join_moved_page_starts() {
             if let Some((state, _)) = viewport.as_mut() {
-                let first = tac_host_rows.iter().map(|c| c.0).min().unwrap_or(0);
                 state.section = state.section.min(first);
                 state.active = None;
                 state.pending_restart = None;

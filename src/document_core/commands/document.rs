@@ -2,13 +2,13 @@
 
 mod cell_line_frame;
 mod font_line_height;
-mod grown_table_heights;
 mod initial_fields;
 mod laid_out_tabs;
 mod legacy_font_outlines;
 mod metafile_fonts;
 mod nested_row_page_starts;
 mod reflowed_table_frames;
+mod saved_table_heights;
 mod section_activation;
 mod stale_table_heights;
 mod word_compatibility_cache;
@@ -647,9 +647,6 @@ impl DocumentCore {
                 .collect(std::iter::repeat_n(true, sec_count))
                 .map_err(storage_error)?,
             measured_sections: Vec::new(),
-            held_table_heights: Default::default(),
-            resized_spaced_tables: Default::default(),
-            structure_heights: Default::default(),
             split_when_loaded: Default::default(),
             paste_before_object: false,
             paste_keeps_header_footer: false,
@@ -3486,14 +3483,13 @@ impl DocumentCore {
         // [#7114] 어댑터 없는 경로도 같은 저장 프레임을 낸다 — 두 진입점이 다른 조판을
         // 저장하면 «저장본을 다시 열면 배치가 달라진다» 가 경로마다 갈린다.
         // 재래핑된 표가 없으면 복제 없이 live IR 을 그대로 쓴다.
-        let grown_tables = self.grown_table_heights();
-        let grows_tables = grown_tables.iter().any(Option::is_some);
+        let table_heights = self.saved_table_heights();
         let page_starts = self.shifted_page_starts();
         let nested_starts = self.nested_row_page_starts();
         let cache_updates = self.managed_line_cache_updates();
         let has_hf_field_markers =
             super::header_footer_ops::has_header_footer_field_markers(&self.document);
-        if !grows_tables
+        if table_heights.is_empty()
             && page_starts.is_empty()
             && nested_starts.is_empty()
             && self.render_normalization.text_reflowed_tables.is_empty()
@@ -3516,7 +3512,7 @@ impl DocumentCore {
         // [#9878] 줄 캐시 갱신은 문단을 live IR 사본으로 바꾸므로 그 뒤에 정리해야 옮긴
         // 그림 참조 번호가 남는다. 뒤의 단계는 줄·높이만 고친다.
         self.prune_edit_orphaned_bin_data(&mut snapshot, true);
-        grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+        saved_table_heights::apply_saved_table_heights(&mut snapshot, &table_heights);
         self.write_page_starts(&mut snapshot, &page_starts);
         Self::write_nested_row_page_starts(&mut snapshot, &nested_starts);
         self.writeback_reflowed_table_frames(&mut snapshot);
@@ -4076,11 +4072,11 @@ impl DocumentCore {
     ) -> Result<HwpExportSnapshot, S::Error> {
         use crate::document_core::converters::hwpx_to_hwp::try_convert_if_hwpx_source;
 
-        let grown_tables = self.grown_table_heights_with_storage(storage)?;
+        let table_heights = self.saved_table_heights();
         let mut snapshot = storage.clone_document(&self.document)?;
         let cache_updates = self.managed_line_cache_updates_with_storage(storage)?;
         Self::apply_managed_line_cache_updates(&mut snapshot, cache_updates);
-        grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+        saved_table_heights::apply_saved_table_heights(&mut snapshot, &table_heights);
         self.write_page_starts(&mut snapshot, &self.shifted_page_starts());
         Self::write_nested_row_page_starts(&mut snapshot, &self.nested_row_page_starts());
         self.writeback_reflowed_table_frames_with_storage(&mut snapshot, true, storage)?;
@@ -4316,8 +4312,7 @@ impl DocumentCore {
             super::header_footer_ops::refresh_header_footer_file_name_fields(doc, &self.file_name);
             super::header_footer_ops::lower_header_footer_field_markers(doc, &self.file_name, true)
         };
-        let grown_tables = self.grown_table_heights();
-        let grows_tables = grown_tables.iter().any(Option::is_some);
+        let table_heights = self.saved_table_heights();
         let page_starts = self.shifted_page_starts();
         let nested_starts = self.nested_row_page_starts();
         let cache_updates = self.managed_line_cache_updates();
@@ -4331,7 +4326,7 @@ impl DocumentCore {
         {
             let mut doc = self.document.clone();
             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
-            grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            saved_table_heights::apply_saved_table_heights(&mut doc, &table_heights);
             self.write_page_starts(&mut doc, &page_starts);
             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(
@@ -4370,7 +4365,7 @@ impl DocumentCore {
         {
             let mut doc = self.document.clone();
             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
-            grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            saved_table_heights::apply_saved_table_heights(&mut doc, &table_heights);
             self.write_page_starts(&mut doc, &page_starts);
             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(
@@ -4402,7 +4397,7 @@ impl DocumentCore {
             }
             lower_markers(&mut doc);
             Cow::Owned(doc)
-        } else if grows_tables
+        } else if !table_heights.is_empty()
             || !page_starts.is_empty()
             || !nested_starts.is_empty()
             || !cache_updates.is_empty()
@@ -4410,7 +4405,7 @@ impl DocumentCore {
         {
             let mut doc = self.document.clone();
             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
-            grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+            saved_table_heights::apply_saved_table_heights(&mut doc, &table_heights);
             self.write_page_starts(&mut doc, &page_starts);
             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(
@@ -4780,9 +4775,6 @@ impl DocumentCore {
             print_png_rgb555: self.print_png_rgb555,
             print_bmp_full_color: self.print_bmp_full_color,
             hidden_header_footer: self.hidden_header_footer.clone(),
-            held_table_heights: self.held_table_heights.clone(),
-            resized_spaced_tables: self.resized_spaced_tables.clone(),
-            structure_heights: self.structure_heights.clone(),
             split_when_loaded: self.split_when_loaded.clone(),
             loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
             ..Self::new_empty()
@@ -5050,7 +5042,6 @@ impl DocumentCore {
         self.batch_mode = false;
         self.flush_cell_format_vpos();
         self.paginate();
-        self.settle_first_page_heights();
         self.settle_page_footnotes();
         let result = self.serialize_event_log();
         self.event_log.clear();

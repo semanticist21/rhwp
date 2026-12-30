@@ -1152,7 +1152,6 @@ impl DocumentCore {
             .with_legacy_hwp3_stored_geometry(profile.legacy_hwp3_stored_geometry())
             .with_native_hwp5(profile.hwp5_stored_pagination_layout())
             .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-            .with_session_edited(profile.session_edited())
             .with_hwp3_origin_flow_spacing_before(profile.hwp3_origin_flow_spacing_before())
             .with_section_column_spacing_hu(i32::from(
                 self.document.sections[si].section_def.column_spacing,
@@ -1297,8 +1296,11 @@ impl DocumentCore {
             StructureEdit::DeleteRow(_) | StructureEdit::DeleteColumn(_)
         ) && edit.affects_object_numbers(self.get_table_mut(si, pi, ti)?);
         let renumber_notes = edit.affects_note_numbers(self.get_table_mut(si, pi, ti)?);
-        let rows = self.get_table_mut(si, pi, ti)?.row_count;
+        let table = self.get_table_mut(si, pi, ti)?;
+        let (rows, height) = (table.row_count, table.common.height);
         let counts = self.mutate_table_structure_unmarked(si, pi, ti, edit)?;
+        // 표 높이는 쪽을 나누기 앞에서 옛 높이와 견줘 정한다(`settle_tables`).
+        self.get_table_mut(si, pi, ti)?.sync_ctrl_height(height);
         // 칸을 지워 셀이 없어진 행도 지워졌으면 줄을 지운 것과 같다.
         let shifts_rows =
             shifts_rows || (matches!(edit, StructureEdit::DeleteColumn(_)) && counts.0 < rows);

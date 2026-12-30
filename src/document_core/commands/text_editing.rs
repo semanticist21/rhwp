@@ -894,6 +894,22 @@ fn cell_paragraph_gap(
     crate::renderer::px_to_hwpunit(spacing_after + spacing_before, dpi)
 }
 
+/// 표 칸의 글을 그 안 어울림 개체 둘레로 접는다. 세로쓰기 칸은 접지 않는다.
+pub(crate) fn wrap_cell_around_objects(
+    cell: &mut crate::model::table::Cell,
+    metrics: &CellReflowMetrics,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) {
+    let wraps = |p: &Paragraph| p.layout_float_band || p.controls.iter().any(wraps_cell_text);
+    if cell.text_direction == 0 && cell.paragraphs.iter().any(wraps) {
+        let width = metrics.width.saturating_sub(metrics.horizontal_padding);
+        let width = crate::renderer::hwpunit_to_px(width, dpi).max(0.0);
+        wrap_area_text_around_objects(&mut cell.paragraphs, width, styles, dpi, is_hwp3_variant);
+    }
+}
+
 /// 칸 글을 밀어내는 개체. 칸 틀을 벗어나 바깥 문단에 놓이는 개체는 밀지 않는다.
 fn wraps_cell_text(control: &Control) -> bool {
     let common = match control {
@@ -5270,7 +5286,6 @@ impl DocumentCore {
             );
         }
         self.refit_inline_caption_host_line(section_idx, parent_para_idx, control_idx, cell_idx);
-        self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
     }
 
     /// [#6639] 각 셀을 한 번 순회한다. 저장 RowBreak 원점은 유지하고 변경된 조각만 갱신한다.
@@ -5569,7 +5584,6 @@ impl DocumentCore {
     }
 
     /// 문서의 줄 나눔 규칙을 바꾸면 중첩 표의 모든 칸을 같은 폭 기준으로 다시 짠다.
-    /// 이전 줄과 새 줄이 섞인 상태에서 잰 높이가 남지 않도록 마지막에 한 번만 표를 키운다.
     pub(crate) fn reflow_nested_area(
         &mut self,
         sec: usize,
@@ -5606,23 +5620,8 @@ impl DocumentCore {
                 para.cell_line_frame_kept = false;
             }
             recalculate_cell_paragraph_vpos(&mut cell.paragraphs, 0, None, &styles, dpi, hwp3);
-            if cell.text_direction == 0
-                && cell
-                    .paragraphs
-                    .iter()
-                    .any(|p| p.layout_float_band || p.controls.iter().any(wraps_cell_text))
-            {
-                wrap_area_text_around_objects(&mut cell.paragraphs, width, &styles, dpi, hwp3);
-            }
+            wrap_cell_around_objects(cell, &metrics, &styles, dpi, hwp3);
         }
-        // 상위 중첩 표는 이 순회에서 나중에 제 칸을 모두 다시 잰다.
-        let parent = &path[..path.len() - 1];
-        let parent_pending = parent.len() > 1
-            && matches!(
-                self.innermost_path_control(sec, pi, parent),
-                Some((Control::Table(table), cell)) if cell < table.cells.len()
-            );
-        self.fit_nested_table_by_path(sec, pi, path, !parent_pending);
     }
 
     /// [#2755] path 기반 셀 리플로우 (깊이 ≥ 2 중첩 표 지원).
@@ -5815,24 +5814,6 @@ impl DocumentCore {
         }
         self.wrap_cell_text_around_objects(section_idx, parent_para_idx, path);
         self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, path);
-        self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
-        if let Some(&(control_idx, ..)) = path.first() {
-            self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
-        }
-    }
-
-    /// 고친 표가 불러온 때와 같아졌으면 표 높이를 되돌린다.
-    fn restore_loaded_table_height(&mut self, section: usize, para: usize, control: usize) {
-        let paragraph = self
-            .document
-            .sections
-            .get_mut(section)
-            .and_then(|section| section.paragraphs.get_mut(para));
-        if let Some(Control::Table(table)) =
-            paragraph.and_then(|paragraph| paragraph.controls.get_mut(control))
-        {
-            table.restore_loaded_height();
-        }
     }
 
     /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자,
@@ -5961,99 +5942,6 @@ impl DocumentCore {
             }
         }
         changed
-    }
-
-    /// 칸 안 표가 칸 내용으로 자라거나 줄면 표 높이와 그 표가 놓인 바깥 칸 줄을 함께 맞춘다.
-    ///
-    /// 한컴은 표 높이(sz)를 행 내용으로 다시 정하고 표가 놓인 줄도 그만큼 키운다(본문 표는
-    /// `sync_tac_host_rows`). 줄이 옛 높이로 남으면 바깥 칸이 옛 줄과 자란 표를 겹쳐 재어 칸이
-    /// 커지고, 가운데 정렬 칸에서는 표 위에 빈 자리가 생긴다(칸 안 표의 칸에 표 만들기·Enter).
-    /// 자리 차지 표도 바깥 칸이 그 표 높이(sz)로 재므로 같이 키운다. 옛 높이로 두면 바깥 칸이 자라지
-    /// 않아 칸 안 표가 그 안에 눌리고 글이 테두리 밖으로 나간다.
-    /// 바깥 칸 줄을 다시 짜면 그 칸의 사다리도 다시 쌓으므로 더 바깥 표도 같은 길로 맞춘다.
-    /// 칸 내용을 지워 줄어든 표는 행 내용까지 줄이되 칸 높이(cellSz) 합 아래로는 줄이지 않는다.
-    pub(super) fn fit_nested_table_by_path(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        path: &[(usize, usize, usize)],
-        update_parent: bool,
-    ) {
-        // 경로의 마지막 마디가 고친 칸이다. 그 표가 다른 칸 안에 있어야(깊이 2 이상) 여기서 맞춘다.
-        if path.len() < 2 {
-            return;
-        }
-        let depth = path.len() - 1;
-        let container = &path[..depth];
-        let fitted = {
-            let Ok(table) = self.resolve_table_by_path(section_idx, parent_para_idx, path) else {
-                return;
-            };
-            let profile = self.effective_layout_profile();
-            let measurer = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
-                .with_hwp3_variant(profile.hwp3_layout())
-                .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-                .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-                .with_session_edited(profile.session_edited());
-            let frame_height = |table: &crate::model::table::Table| {
-                let measured = measurer.measure_table(table, 0, path[depth].0, &self.styles);
-                // 측정 높이는 캡션 띠(캡션과 간격)를 품는다. 표 높이(sz)는 행만이라 그 띠를 뺀다.
-                // 빼지 않으면 캡션 안 표의 캡션을 고칠 때마다 마지막 행이 캡션 띠만큼 늘어난다.
-                let caption_band = match table.caption.as_ref() {
-                    Some(caption) if measured.caption_height > 0.0 => {
-                        measured.caption_height
-                            + crate::renderer::hwpunit_to_px(caption.spacing as i32, self.dpi)
-                    }
-                    _ => 0.0,
-                };
-                let frame = measured.total_height - caption_band;
-                frame
-                    .is_finite()
-                    .then(|| i64::from(crate::renderer::px_to_hwpunit(frame, self.dpi)))
-            };
-            let declared = i64::from(table.common.height);
-            let rows = i64::from(table.edited_row_height_sum(&[]));
-            match frame_height(table) {
-                Some(content) if content > declared + 10 => Some(content),
-                // 칸 높이 합보다 큰 표 높이는 행을 그 높이까지 늘려 재므로 표 높이 없이 다시 잰다.
-                _ if declared > rows + 10 => {
-                    let mut natural = table.clone();
-                    natural.common.height = 0;
-                    frame_height(&natural)
-                        .map(|content| content.max(rows))
-                        .filter(|&content| content + 10 < declared)
-                }
-                _ => None,
-            }
-        };
-        // 이 표가 그대로면 더 바깥 표도 그대로다.
-        let Some(content) = fitted.and_then(|content| u32::try_from(content).ok()) else {
-            return;
-        };
-        let Ok(table) = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)
-        else {
-            return;
-        };
-        // 한컴처럼 칸 높이(cellSz)는 그대로 두고 표 높이만 행 내용으로 다시 정한다.
-        table.sync_ctrl_height(content);
-        if !update_parent {
-            return;
-        }
-        if !table.common.treat_as_char {
-            // 자리 차지 표는 바깥 칸이 그 표 높이로 재므로 높이만 맞추고 더 바깥 표로 간다. 저장도
-            // 표 높이만 키우고(`grown_table_heights`) 바깥 칸 줄은 두므로, 줄을 다시 쌓으면 세션과
-            // 다시 연 문서의 쪽 조각이 갈린다.
-            return self.fit_nested_table_by_path(section_idx, parent_para_idx, container, true);
-        }
-        let host = container[depth - 1].2;
-        self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, host);
-        self.recalculate_cell_paragraph_vpos_by_path(
-            section_idx,
-            parent_para_idx,
-            container,
-            host,
-            None,
-        );
     }
 
     // ─── Phase 3 네이티브 구현: 커서 이동 API ─────────────────
@@ -9938,8 +9826,6 @@ impl DocumentCore {
         // 모두 처리하고, by_path 본문이 표/글상자/그림 캡션의 다중 문단까지 처리하는 것과도
         // 정합한다(flat delete_range 는 vpos 재계산을 하지 않으므로 여기서도 리플로우만 한다).
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, start_para);
-        // 칸 안 표는 지운 만큼 표 높이와 바깥 칸 줄을 줄인다(깊이 1 표는 쪽 나누기가 맞춘다).
-        self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
 
         // dirty/이벤트는 delete_text_in_cell_by_path 와 동형(최외곽 컨트롤 기준).
         let outer_ctrl = path[0].0;

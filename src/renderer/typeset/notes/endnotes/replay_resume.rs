@@ -136,12 +136,6 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
         total_height,
         row_heights,
         row_frame_heights,
-        baseline_row_heights,
-        baseline_declared_row_heights,
-        fitted_object_height,
-        commanded_content_rows,
-        row_floor_released,
-        session_edited,
         // 표지는 측정값이 아니다.
         owner: _,
         fragment_block_frames,
@@ -163,13 +157,6 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
     words.real(*total_height);
     words.reals(row_heights);
     words.optional_reals(row_frame_heights.as_deref());
-    words.optional_reals(baseline_row_heights.as_deref());
-    words.reals(baseline_declared_row_heights);
-    words.real(*fitted_object_height);
-    words.optional_reals(commanded_content_rows.as_ref().map(|rows| &rows.last[..]));
-    words.optional_reals(commanded_content_rows.as_ref().map(|rows| &rows.floor[..]));
-    words.count(usize::from(*row_floor_released));
-    words.count(usize::from(*session_edited));
     words.count(fragment_block_frames.len());
     for (start, end) in fragment_block_frames {
         words.count(*start);

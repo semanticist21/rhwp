@@ -1447,7 +1447,6 @@ impl DocumentCore {
         if self.pending_cell_format_vpos {
             // 글상자·머리말·주석은 표가 아니라 표시할 것이 없다.
             let _ = self.mark_table_text_reflowed_after_edit(sec_idx, para_idx, control_idx);
-            self.release_row_floor(sec_idx, para_idx);
         }
         if self.batch_mode {
             self.rebuild_section_deferred_in_batch(sec_idx);
@@ -2228,7 +2227,7 @@ impl DocumentCore {
         // [#6639] 배치 중에는 셀별로 모으고, 스타일 갱신 뒤 조각마다 한 번 재배치한다.
         self.pending_cell_format_vpos |= affects_vpos || marker_changed;
 
-        // 표 dirty 마킹 — measure_section_incremental이 셀 높이를 재계산하도록
+        // 표 dirty 마킹 — 다음 측정이 셀 높이를 재계산하도록
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
 
         self.identify_outline(

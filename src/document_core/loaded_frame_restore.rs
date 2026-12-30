@@ -230,6 +230,18 @@ impl LoadedFrames {
     }
 }
 
+/// 본문·칸·글상자·머리말·주석의 모든 표에 불러온 때의 지문을 적는다.
+fn capture_table_frames(paragraphs: &mut [Paragraph]) {
+    use crate::model::identity::walk::{walk, Node};
+    walk(paragraphs, |node| {
+        if let Node::Control(Control::Table(table)) = node {
+            table.capture_loaded_frame();
+        }
+        Ok(())
+    })
+    .expect("표 지문은 실패하지 않는다");
+}
+
 impl DocumentCore {
     /// 로드 픽스업·첫 페이지 구성 또는 명시적인 문서 교체를 완료한 지점만 호출한다.
     pub(crate) fn capture_loaded_source_frames(&mut self) {
@@ -242,16 +254,10 @@ impl DocumentCore {
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
-        // ponytail: 본문 표만 적는다. 머리말·글상자 안 표는 고친 칸을 늘 달라진 칸으로 본다.
-        let sections = &mut self.document.sections;
-        for para in sections
-            .iter_mut()
-            .flat_map(|section| &mut section.paragraphs)
-        {
-            for control in &mut para.controls {
-                if let Control::Table(table) = control {
-                    table.capture_loaded_frame();
-                }
+        for section in &mut self.document.sections {
+            capture_table_frames(&mut section.paragraphs);
+            for master in &mut section.section_def.master_pages {
+                capture_table_frames(&mut master.paragraphs);
             }
         }
         self.render_normalization.loaded_frames =

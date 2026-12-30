@@ -206,9 +206,9 @@ pub struct Table {
     /// 셀 구성·글 방향을 바꾸면 [`Table::invalidate_layout_page_break`] 로 비운다.
     #[serde(skip)]
     pub layout_page_break_cache: LayoutPageBreakCache,
-    /// 불러온 표 높이와 그때의 [`Table::height_frame`]. 저장되지 않는다.
+    /// 불러온 때의 [`Table::height_frame`]. 편집한 표와 새 표는 None이다. 저장되지 않는다.
     #[serde(skip)]
-    pub loaded_frame: Option<(HwpUnit, u64)>,
+    pub loaded_frame: Option<u64>,
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어
@@ -304,9 +304,6 @@ pub struct Cell {
     /// 한컴 12.30의 셀·셀 블록 태그 넣기가 쓰며, HWP5에는 자리가 없어 한컴도 HWP로 저장하면 지운다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta_tag: Option<String>,
-    /// 불러온 때의 [`Cell::height_frame`]. 저장되지 않는다.
-    #[serde(skip)]
-    pub loaded_frame: Option<u64>,
 }
 
 /// 표 셀 행/열 바꿈 복사 데이터.
@@ -737,7 +734,6 @@ impl Cell {
             field_name: None,
             dirty_flag: false,
             meta_tag: None,
-            loaded_frame: None,
             paragraphs: vec![para],
         }
     }
@@ -812,21 +808,6 @@ impl Cell {
         }
         hash.finish()
     }
-
-    /// 이번 편집이 줄 수나 줄 높이를 바꾸었고, 행 높이를 정하는 값이 불러온 때와 다른가.
-    pub(crate) fn height_edited(&self) -> bool {
-        self.line_frame_edited() && self.loaded_frame != Some(self.height_frame())
-    }
-
-    fn line_frame_edited(&self) -> bool {
-        self.paragraphs.iter().any(|paragraph| {
-            (paragraph.cell_lines_edited && !paragraph.cell_line_frame_kept)
-                || paragraph.controls.iter().any(|control| {
-                    matches!(control, crate::model::control::Control::Table(child)
-                        if child.cells.iter().any(Cell::line_frame_edited))
-                })
-        })
-    }
 }
 
 impl Table {
@@ -850,31 +831,27 @@ impl Table {
         hash.finish()
     }
 
-    /// 불러온 표와 그 안 표의 높이 지문을 적어 둔다.
+    /// 불러온 표의 높이 지문을 적어 둔다.
     pub(crate) fn capture_loaded_frame(&mut self) {
-        for cell in &mut self.cells {
-            for control in cell
-                .paragraphs
-                .iter_mut()
-                .flat_map(|para| &mut para.controls)
-            {
-                if let crate::model::control::Control::Table(child) = control {
-                    child.capture_loaded_frame();
-                }
-            }
-            cell.loaded_frame = Some(cell.height_frame());
-        }
-        self.loaded_frame = Some((self.common.height, self.height_frame()));
+        self.loaded_frame = Some(self.height_frame());
     }
 
-    /// 편집을 되돌려 모든 칸이 불러온 때와 같아졌으면 표 높이도 불러온 값으로 되돌린다. 불러온 행 높이의 합은 표 높이보다
-    /// 클 수 있어, 다시 잰 합을 표 높이로 쓰면 줄을 넣었다 지운 표가 커진 채 남는다.
-    pub(crate) fn restore_loaded_height(&mut self) {
-        if let Some((height, frame)) = self.loaded_frame {
-            if self.common.height != height && self.height_frame() == frame {
-                self.sync_ctrl_height(height);
-            }
+    /// 행 높이를 정하는 값이 불러온 때와 하나라도 달라진 표인가. 한 번 달라진 표는 값을 되돌려도 편집한 표다. 한컴은
+    /// 그런 표의 높이를 행으로 다시 정한다(12000으로 적힌 8000짜리 표에 줄을 넣었다 지우면 8000).
+    pub(crate) fn height_edited(&mut self) -> bool {
+        if self.loaded_frame.is_some() && self.loaded_frame != Some(self.height_frame()) {
+            self.loaded_frame = None;
         }
+        self.loaded_frame.is_none()
+    }
+
+    /// 표 높이(sz)를 두고 고친다. 높이는 쪽을 나누기 앞에서 `DocumentCore::settle_tables`가 정하고, 그때 옛 높이로
+    /// 아래 줄을 옮긴다.
+    pub(crate) fn keep_height<R>(&mut self, edit: impl FnOnce(&mut Self) -> R) -> R {
+        let height = self.common.height;
+        let result = edit(self);
+        self.sync_ctrl_height(height);
+        result
     }
 
     /// 이 표나 자식 표에 이번 편집에서 다시 만든 칸 글줄이 있는가.
@@ -1985,22 +1962,28 @@ impl Table {
         self.common.height = total_height;
     }
 
-    /// 저장한 행·병합 셀 높이와 내용 맞춤 행의 측정값으로 편집 시점의 행 점유 합을 구한다.
+    /// 저장한 행·병합 셀 높이로 구한 행 점유와 간격의 합.
     ///
-    /// `update_ctrl_dimensions`는 병합하지 않은 셀만 보고 높이를 정하지 않은 행(0)을 400HU로 센다.
-    /// - 병합 셀은 걸친 행의 합보다 크면 마지막 행을 모자란 만큼 키운다(조판의 `solve_rowspan_row_heights`).
-    ///   보지 않으면 병합 셀을 키워도 표 높이가 그대로라 글자처럼 취급한 표 뒤 문단이 옛 자리에 남는다.
-    /// - 병합 셀이 걸치지 않은 높이 0 행은 내용으로 높이가 정해지므로 그린 높이(`drawn_rows`, HU)로 센다.
-    ///   400HU로 세면 표 높이가 실제 행보다 작아져 글자처럼 취급한 표가 다른 행을 눌러 그린다.
-    pub(crate) fn edited_row_height_sum(&self, drawn_rows: &[HwpUnit]) -> HwpUnit {
-        self.row_height_sum(drawn_rows, false)
+    /// `update_ctrl_dimensions`는 병합하지 않은 셀만 본다. 병합 셀이 걸친 행의 합보다 크면 마지막 행을 모자란 만큼
+    /// 키운다(조판의 `solve_rowspan_row_heights`). 높이를 정하지 않은 행(0)은 400HU로 센다.
+    pub(crate) fn edited_row_height_sum(&self) -> HwpUnit {
+        let mut rows: Vec<u64> = (self.get_raw_row_heights().iter())
+            .map(|&height| u64::from(if height == 0 { 400 } else { height }))
+            .collect();
+        let spans = (self.cells.iter())
+            .filter(|cell| cell.row_span > 1 && cell.height < 0x8000_0000)
+            .map(|cell| (cell.row, cell.row_span, cell.height));
+        self.stretch_for_spans(&mut rows, spans);
+        let total: u64 =
+            rows.iter().sum::<u64>() + u64::from(self.grid_cell_spacing_hu(self.row_count));
+        total.min(u64::from(HwpUnit::MAX)) as HwpUnit
     }
 
     /// 표 높이(sz)가 첫 쪽에 놓인 조각의 높이인가. 한/글은 여러 쪽에 걸친 표의 높이를 그렇게 적어 칸 높이의
     /// 합보다 작다. 내용이 자라도 표 전체 높이로 바꾸지 않는다.
     pub(crate) fn holds_first_page_height(&self) -> bool {
         const ROUNDING_HU: u32 = 10;
-        let rows = self.edited_row_height_sum(&[]);
+        let rows = self.edited_row_height_sum();
         // 간격을 표 높이에 적지 않던 옛 저장본은 줄 높이의 합만 담고 있다. 조각으로 읽지 않는다.
         let gaps = self.grid_cell_spacing_hu(self.row_count);
         let unspaced =
@@ -2015,40 +1998,6 @@ impl Table {
     /// 않는다. 간격이 없는 표는 저장 줄과 행 경계로 가린다.
     pub(crate) fn spaced_first_page_height(&self) -> bool {
         self.cell_spacing > 0 && self.holds_first_page_height()
-    }
-
-    /// 행 점유와 간격의 합. `occupied`면 편집 전의 실제 점유로, 저장 높이보다 내용으로 자란 행(새 표의
-    /// 최소 셀 높이 등)도 그린 높이로 센다.
-    fn row_height_sum(&self, drawn_rows: &[HwpUnit], occupied: bool) -> HwpUnit {
-        let drawn_rows = if drawn_rows.len() == usize::from(self.row_count) {
-            drawn_rows
-        } else {
-            &[]
-        };
-        let row_count = usize::from(self.row_count);
-        let spanned = self.rows_touched_by_rowspans(row_count);
-        let mut rows: Vec<u64> = self
-            .get_raw_row_heights()
-            .iter()
-            .enumerate()
-            .map(|(row, &height)| {
-                let drawn = drawn_rows.get(row).copied().filter(|&h| h > 0);
-                let spanned = spanned.get(row).copied().unwrap_or(false);
-                u64::from(match (height, drawn) {
-                    (0, Some(drawn)) if !spanned => drawn,
-                    (0, _) => 400,
-                    (height, Some(drawn)) if occupied => height.max(drawn),
-                    _ => height,
-                })
-            })
-            .collect();
-        let spans = (self.cells.iter())
-            .filter(|cell| cell.row_span > 1 && cell.height < 0x8000_0000)
-            .map(|cell| (cell.row, cell.row_span, cell.height));
-        self.stretch_for_spans(&mut rows, spans);
-        let total: u64 =
-            rows.iter().sum::<u64>() + u64::from(self.grid_cell_spacing_hu(self.row_count));
-        total.min(u64::from(HwpUnit::MAX)) as HwpUnit
     }
 
     /// 병합 셀(시작, 걸친 수, 저장 크기)이 걸친 줄·칸의 합보다 크면 마지막 줄·칸을 모자란 만큼 키운다.
@@ -2091,23 +2040,19 @@ impl Table {
     }
 
     /// 칸 간격을 바꾸고 표 크기를 맞춘다. 한컴은 셀 크기를 두고 표 크기만 바꾼다. 간격을 넣어 적은 병합 셀은 간격을
-    /// 줄여도 그 크기를 지키므로 그 줄과 칸이 남는 만큼 커진다. `content_rows`는 줄마다 글이 필요로 하는 높이다.
-    pub(crate) fn set_cell_spacing(&mut self, spacing: i16, content_rows: &[HwpUnit]) {
+    /// 줄여도 그 크기를 지키므로 그 줄과 칸이 남는 만큼 커진다. 표 높이는 쪽을 나누기 앞에서 정한다.
+    pub(crate) fn set_cell_spacing(&mut self, spacing: i16) {
         if self.cell_spacing == spacing {
             return;
         }
-        // 표 높이가 첫 쪽 조각이면 전체 높이로 적는다. 조각 높이는 쪽을 나눈 뒤 저장할 때 다시 구한다.
-        let first_page = self.holds_first_page_height();
         let columns = self.stored_column_width_sum();
         // 간격을 표 너비에 적지 않던 옛 저장본은 칸 너비 합만 담고 있다.
         let unspaced = i64::from(self.common.width)
             + i64::from(self.grid_cell_spacing_hu(self.col_count))
             == columns;
-        let rows = i64::from(self.occupied_row_sum(content_rows));
         self.fit_spans_to_spacing(spacing);
         self.cell_spacing = spacing;
         let new_columns = self.stored_column_width_sum();
-        let new_rows = i64::from(self.occupied_row_sum(content_rows));
         // 0은 크기를 정하지 않은 원문 표시다.
         let resized = |size: HwpUnit, change: i64, least: i64| match size {
             0 => 0,
@@ -2118,12 +2063,7 @@ impl Table {
         } else {
             resized(self.common.width, new_columns - columns, 0)
         };
-        let height = if first_page {
-            new_rows as HwpUnit
-        } else {
-            resized(self.common.height, new_rows - rows, new_rows)
-        };
-        self.sync_ctrl_dimensions(width, height);
+        self.sync_ctrl_dimensions(width, self.common.height);
     }
 
     /// 병합 셀로만 크기를 아는 줄·칸은 셀 크기에서 사이 간격을 빼 구한다. 간격이 바뀌어도 그 줄·칸의 크기가 그대로이게
@@ -2153,60 +2093,6 @@ impl Table {
             fit(&mut cell.width, &columns, cell.col, cell.col_span);
             fit(&mut cell.height, &rows, cell.row, cell.row_span);
         }
-    }
-
-    /// 여러 행의 저장 외곽 높이가 행 점유 합보다 크면 그 여유분을 편집 후에도 보존한다.
-    /// 경계선 끌기는 표시 높이에 끈 만큼만 더하므로 저장 셀 높이 합과의 차이를 그대로 둔다.
-    pub(crate) fn row_height_surplus(&self, drawn_rows: &[HwpUnit]) -> HwpUnit {
-        self.surplus_over(self.edited_row_height_sum(drawn_rows))
-    }
-
-    /// 셀 높이를 값으로 정할 때의 여유분. 저장 셀 높이보다 내용으로 자란 행(새 표의 최소 셀
-    /// 높이 등)은 그린 높이로 세어, 그 차이를 여유분으로 보고 정한 높이 위에 더하지 않는다.
-    pub(crate) fn occupied_row_height_surplus(&self, drawn_rows: &[HwpUnit]) -> HwpUnit {
-        self.surplus_over(self.row_height_sum(drawn_rows, true))
-    }
-
-    /// 행 점유 합(저장 높이와 `drawn_rows` 중 큰 쪽).
-    pub(crate) fn occupied_row_sum(&self, drawn_rows: &[HwpUnit]) -> HwpUnit {
-        self.row_height_sum(drawn_rows, true)
-    }
-
-    fn surplus_over(&self, rows: HwpUnit) -> HwpUnit {
-        if self.row_count <= 1 {
-            return 0;
-        }
-        self.common.height.saturating_sub(rows)
-    }
-
-    pub(crate) fn sync_ctrl_height_from_rows(&mut self, drawn_rows: &[HwpUnit], surplus: HwpUnit) {
-        self.sync_ctrl_height(
-            self.edited_row_height_sum(drawn_rows)
-                .saturating_add(surplus),
-        );
-    }
-
-    /// `cells`의 높이를 값으로 정한 뒤의 표 높이. 그 셀들의 행은 정한 높이와 내용 높이(`content_rows`) 중 큰 쪽으로, 나머지 행은 내용으로 자란
-    /// 높이까지 센다. 자란 행을 저장 셀 높이로 세면 표 높이가 그린 행보다 작아져 다음 조판이 마지막 행을 깎는다.
-    pub(crate) fn sync_ctrl_height_after_cell_edit(
-        &mut self,
-        cells: &[usize],
-        mut drawn_rows: Vec<HwpUnit>,
-        content_rows: &[HwpUnit],
-        surplus: HwpUnit,
-    ) {
-        let stored = self.get_raw_row_heights();
-        for cell in cells.iter().filter_map(|&idx| self.cells.get(idx)) {
-            // 병합 셀의 높이는 걸친 행 가운데 마지막 행이 받는다(`row_height_sum`).
-            let row = usize::from(cell.row) + usize::from(cell.row_span.max(1)) - 1;
-            // 높이를 정하지 않은 행(0)은 고친 행이어도 그린 높이로 센다.
-            if stored.get(row).is_some_and(|&height| height > 0) {
-                if let Some(drawn) = drawn_rows.get_mut(row) {
-                    *drawn = content_rows.get(row).copied().unwrap_or(0);
-                }
-            }
-        }
-        self.sync_ctrl_height(self.occupied_row_sum(&drawn_rows).saturating_add(surplus));
     }
 
     pub(crate) fn sync_ctrl_height(&mut self, height: HwpUnit) {
@@ -2240,27 +2126,6 @@ impl Table {
                 .height
                 .saturating_sub(self.grid_cell_spacing_hu(self.row_count)),
         )
-    }
-
-    pub(crate) fn stretched_row_heights(&self) -> Option<Vec<HwpUnit>> {
-        let mut heights = self.proportional_row_heights()?;
-        let target = self.row_share_of_height();
-        let scaled_sum = heights.iter().map(|h| u64::from(*h)).sum::<u64>();
-        if let Some(last) = heights.last_mut() {
-            match target.cmp(&scaled_sum) {
-                std::cmp::Ordering::Greater => {
-                    let delta = (target - scaled_sum).min(u32::MAX as u64);
-                    *last = last.saturating_add(delta as HwpUnit);
-                }
-                std::cmp::Ordering::Less => {
-                    let delta = (scaled_sum - target).min(*last as u64);
-                    *last = last.saturating_sub(delta as HwpUnit).max(1);
-                }
-                std::cmp::Ordering::Equal => {}
-            }
-        }
-
-        Some(heights)
     }
 
     /// 열별 폭을 추출한다 (col_span==1인 셀 기준).

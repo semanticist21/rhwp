@@ -8,7 +8,6 @@
 
 use super::border_paint_structure::StructureEdit;
 use crate::document_core::helpers::json_ok_with;
-use crate::document_core::tac_host_rows::{move_block_below, move_host_row};
 use crate::document_core::{DocumentCore, TableTransposeClipboard};
 use crate::error::HwpError;
 use crate::model::border_paint::{outside_binding, valid_paint, PaintRef, Resources};
@@ -30,15 +29,9 @@ fn width_target(table: &Table, target: u32) -> i64 {
     }
 }
 
-/// [#10403] 표 선언 높이 기준 목표를 그려진 줄 합 목표로 바꾼다. 선언 높이와 그려진 높이가 원래 다르면 그 차이를
-/// 둔다(`with_path_heights` 가 표 높이를 편집 전 높이 + 내용 변화로 적으므로 그래야 표 높이가 목표와 같아진다).
-fn height_target(table: &Table, target: u32, drawn_rows: &[i64]) -> i64 {
-    let drawn_total: i64 = drawn_rows.iter().sum();
-    if table.common.height > 0 && drawn_total > 0 {
-        i64::from(target) - (i64::from(table.common.height) - drawn_total)
-    } else {
-        i64::from(target)
-    }
+/// [#10403] 표 높이 목표를 줄 높이 합 목표로 바꾼다. 표 높이는 줄 높이의 합에 칸 간격을 더한 값이다.
+fn height_target(table: &Table, target: u32) -> i64 {
+    i64::from(target) - i64::from(table.grid_cell_spacing_hu(table.row_count))
 }
 
 /// [#10403] 표 선언 너비를 적는다(HWP 저장용 원본 바이트 포함).
@@ -52,19 +45,6 @@ fn set_declared_width(table: &mut Table, width: u32) {
 
 fn error(message: impl Into<String>) -> HwpError {
     HwpError::RenderError(message.into())
-}
-
-/// 문단 `para` 의 `control_idx` 표가 놓인 저장 줄에 다른 글자처럼 취급 개체(수식·각주 등)도 있는가.
-fn shares_stored_line(para: &Paragraph, control_idx: usize) -> bool {
-    use crate::renderer::layout::control_line_seg_index;
-    let Some(row) = control_line_seg_index(para, control_idx) else {
-        return false;
-    };
-    para.controls.iter().enumerate().any(|(index, control)| {
-        index != control_idx
-            && control.is_logical_inline()
-            && control_line_seg_index(para, index) == Some(row)
-    })
 }
 
 /// 칸을 옮기는 편집(합치기·나누기) 뒤 어느 칸을 다시 짤지.
@@ -289,10 +269,7 @@ impl DocumentCore {
         else {
             return Ok(super::table_ops::EDGE_UNCHANGED.to_string());
         };
-        let measurer = self.table_content_measurer();
-        let before = self.path_heights_before(section_idx, parent_para_idx, path, &measurer);
         let answer = self.apply_cell_edge_move(section_idx, parent_para_idx, path, &plan)?;
-        self.settle_path_heights(section_idx, parent_para_idx, path, &measurer, &before);
         self.finish_path_layout(section_idx, parent_para_idx, path);
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(answer)
@@ -485,17 +462,9 @@ impl DocumentCore {
         edit: impl FnOnce(&mut Table) -> Result<(), String>,
     ) -> Result<(u16, u16, usize), HwpError> {
         let painted = self.check_nested_border_paint(section_idx, parent_para_idx, path, None)?;
-        // 표의 여유 높이는 유지하고 행 내용이 바뀐 만큼만 안쪽에서 바깥쪽으로 반영한다.
-        let measurer = self.table_content_measurer();
-        // 크기 맞춤 등 표 전체의 치수를 직접 지정한 경우에는 그 값을 보존한다.
-        let levels = if matches!(reflow, Reflow::All) {
-            0
-        } else {
-            path.len()
-        };
-        let before =
-            self.path_heights_before(section_idx, parent_para_idx, &path[..levels], &measurer);
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        // 표 높이는 쪽을 나누기 앞에서 옛 높이와 견줘 정한다(`settle_tables`).
+        let height = table.common.height;
         let body = parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA;
         let renumber =
             body && matches!(reflow, Reflow::Lines(line) if line.affects_object_numbers(table));
@@ -526,18 +495,14 @@ impl DocumentCore {
             }
         }
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        table.sync_ctrl_height(height);
         let counts = (table.row_count, table.col_count, table.cells.len());
         let cells = Self::reflow_targets(table, reflow);
-        if levels == 0 {
+        if matches!(reflow, Reflow::All) {
             self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &cells);
             return Ok(counts);
         }
         self.reflow_cells_by_path(section_idx, parent_para_idx, path, &cells);
-        self.settle_path_heights(section_idx, parent_para_idx, path, &measurer, &before);
-        if let Some(&Some((declared, _))) = before.first() {
-            let host = (section_idx, parent_para_idx, path[0].0);
-            self.follow_structure_height(host, declared, None, None);
-        }
         if renumber {
             self.refresh_object_numbers(None);
         }
@@ -546,205 +511,6 @@ impl DocumentCore {
         }
         self.finish_path_layout(section_idx, parent_para_idx, path);
         Ok(counts)
-    }
-
-    /// `path`의 각 단계 표의 (편집 전 높이, 행 내용 높이). `settle_path_heights`가 편집 뒤에 쓴다.
-    pub(super) fn path_heights_before(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        path: &CellPath,
-        measurer: &crate::renderer::height_measurer::HeightMeasurer,
-    ) -> Vec<Option<(i64, i64)>> {
-        (0..path.len())
-            .map(|depth| {
-                let declared = self
-                    .resolve_table_by_path(section_idx, parent_para_idx, &path[..=depth])
-                    .ok()
-                    .map(|table| i64::from(table.common.height))?;
-                let content =
-                    self.path_table_content(section_idx, parent_para_idx, path, depth, measurer)?;
-                Some((declared, content))
-            })
-            .collect()
-    }
-
-    /// `before`(`path_heights_before`) 뒤 행 내용이 바뀐 만큼 `path`의 표 높이와 저장 줄·뒤 문단
-    /// vpos를 안쪽에서 바깥쪽으로 옮긴다(devel `with_path_heights`와 같은 규칙).
-    pub(super) fn settle_path_heights(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        path: &CellPath,
-        measurer: &crate::renderer::height_measurer::HeightMeasurer,
-        before: &[Option<(i64, i64)>],
-    ) {
-        // 안쪽에서 바깥쪽으로: 바깥 표의 행은 그 안에서 바뀐 칸 하나가 바뀐 만큼보다 더
-        // 바뀔 수 없다. 측정기가 여러 겹 중첩 칸의 내용을 겹쳐 세는 경우에도 바깥 표가
-        // 안쪽 표보다 더 자라거나 줄지 않게, 바로 안쪽 표가 바뀐 양으로 범위를 둔다.
-        let mut inner_change: Option<i64> = None;
-        for depth in (0..before.len()).rev() {
-            let Some((declared, content_before)) = before[depth] else {
-                inner_change = None;
-                continue;
-            };
-            let Some(content_after) =
-                self.path_table_content(section_idx, parent_para_idx, path, depth, measurer)
-            else {
-                inner_change = None;
-                continue;
-            };
-            let mut change = content_after - content_before;
-            if change.abs() <= 10 {
-                change = 0;
-            }
-            if let Some(inner) = inner_change {
-                change = change.clamp(inner.min(0), inner.max(0));
-            }
-            self.settle_path_table_height(
-                section_idx,
-                parent_para_idx,
-                path,
-                depth,
-                declared,
-                declared + change,
-            );
-            inner_change = Some(change);
-        }
-    }
-
-    /// 경로 `depth`번째 표의 행 내용 높이 합(HWPUNIT). 측정기는 행을 표 높이(sz)까지 늘려
-    /// 재므로, 내용이 줄어든 것도 보이도록 표 높이를 잠시 0으로 두고 잰다.
-    pub(in crate::document_core) fn path_table_content(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        path: &CellPath,
-        depth: usize,
-        measurer: &crate::renderer::height_measurer::HeightMeasurer,
-    ) -> Option<i64> {
-        let declared = std::mem::take(
-            &mut self
-                .path_table_mut(section_idx, parent_para_idx, path, depth)?
-                .common
-                .height,
-        );
-        let content = self
-            .resolve_table_by_path(section_idx, parent_para_idx, &path[..=depth])
-            .ok()
-            .map(|table| self.table_content_height(measurer, table));
-        if let Some(table) = self.path_table_mut(section_idx, parent_para_idx, path, depth) {
-            table.common.height = declared;
-        }
-        content
-    }
-
-    fn path_table_mut(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        path: &CellPath,
-        depth: usize,
-    ) -> Option<&mut Table> {
-        let (paragraphs, host_idx) =
-            self.path_host_paragraphs(section_idx, parent_para_idx, path, depth)?;
-        match paragraphs
-            .get_mut(host_idx)?
-            .controls
-            .get_mut(path[depth].0)?
-        {
-            Control::Table(table) => Some(table),
-            _ => None,
-        }
-    }
-
-    /// 경로 `depth`번째 표가 놓인 문단 목록(본문·칸·글상자)과 그 안의 문단 번호.
-    fn path_host_paragraphs(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        path: &CellPath,
-        depth: usize,
-    ) -> Option<(&mut Vec<Paragraph>, usize)> {
-        if depth == 0 {
-            let paragraphs = &mut self.document.sections.get_mut(section_idx)?.paragraphs;
-            return Some((paragraphs, parent_para_idx));
-        }
-        let paragraphs = self
-            .get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, &path[..depth])
-            .ok()?;
-        Some((paragraphs, path[depth - 1].2))
-    }
-
-    /// 경로 `depth`번째 표의 높이를 `declared`에서 `height`로 적는다. 글자처럼 취급 표는
-    /// 놓인 저장 줄과 같은 컨테이너 뒤 문단 vpos를, 문단 기준 위아래 배치 표는 표 아래
-    /// 저장 줄과 뒤 문단 vpos를 같은 차이만큼 옮긴다.
-    fn settle_path_table_height(
-        &mut self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        path: &CellPath,
-        depth: usize,
-        declared: i64,
-        height: i64,
-    ) {
-        let Ok(height_hu) = u32::try_from(height) else {
-            return;
-        };
-        let Some((paragraphs, host_idx)) =
-            self.path_host_paragraphs(section_idx, parent_para_idx, path, depth)
-        else {
-            return;
-        };
-        let control_idx = path[depth].0;
-        let treat_as_char = matches!(
-            paragraphs.get(host_idx).and_then(|para| para.controls.get(control_idx)),
-            Some(Control::Table(table)) if table.common.treat_as_char && table.caption.is_none()
-        );
-        let moved = if treat_as_char {
-            if paragraphs
-                .get(host_idx)
-                .is_some_and(|para| shares_stored_line(para, control_idx))
-            {
-                None
-            } else {
-                move_host_row(paragraphs, host_idx, control_idx, declared, height)
-            }
-        } else {
-            move_block_below(paragraphs, host_idx, control_idx, declared, height)
-        };
-        if let Some(Control::Table(table)) = paragraphs
-            .get_mut(host_idx)
-            .and_then(|para| para.controls.get_mut(control_idx))
-        {
-            if i64::from(table.common.height) != height {
-                table.sync_ctrl_height(height_hu);
-            }
-        }
-        if depth > 0 && moved.is_none() {
-            let host = &path[..depth];
-            let before = self
-                .path_host_paragraphs(section_idx, parent_para_idx, path, depth)
-                .and_then(|(paragraphs, host_idx)| paragraphs.get(host_idx).cloned());
-            self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, host, host_idx);
-            // 표 높이만 바뀌고 호스트 줄이 그대로면 그 줄은 여전히 저장 줄이다. 편집한 줄로 표시하면
-            // 바깥 표 전체의 저장 자리가 풀려 표가 한 줄 아래에 그려지고 끝 줄이 칸 밖으로 잘린다.
-            if let Some((paragraph, before)) = self
-                .path_host_paragraphs(section_idx, parent_para_idx, path, depth)
-                .and_then(|(paragraphs, host_idx)| paragraphs.get_mut(host_idx))
-                .zip(before)
-                .filter(|(paragraph, before)| paragraph.line_segs == before.line_segs)
-            {
-                *paragraph = before;
-            }
-            self.recalculate_cell_paragraph_vpos_by_path(
-                section_idx,
-                parent_para_idx,
-                host,
-                host_idx,
-                None,
-            );
-        }
     }
 
     /// `reflow`가 고른 칸(칸 번호, 문단 수).
@@ -815,11 +581,6 @@ impl DocumentCore {
     ) {
         let depth = path.len() - 1;
         self.reflow_cells_by_path(section_idx, parent_para_idx, path, cells);
-        // 칸 글이 바뀌었으면 표 높이(sz)도 글을 치거나 지울 때처럼 맞춘다. 옛 높이로 두면 표를 담은 줄과 달라 화면은
-        // 표의 위 바깥 여백을 빼고 그리고, 저장은 자란 높이로 적어 다시 열면 표가 내려간다.
-        if !cells.is_empty() {
-            self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
-        }
         // 표를 담은 칸(머리말·꼬리말) 문단의 줄 높이와 뒤 문단 위치도 표 크기를 따른다.
         let container = &path[..depth];
         let host = container[depth - 1].2;
@@ -837,7 +598,7 @@ impl DocumentCore {
     fn finish_path_layout(&mut self, section_idx: usize, parent_para_idx: usize, path: &CellPath) {
         self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_table_host(section_idx, parent_para_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
     }
@@ -1227,7 +988,7 @@ impl DocumentCore {
         }
         let measurer = self.table_content_measurer();
         // 끌기 전 그려진 줄 높이(내용에 밀려 선언보다 긴 줄 포함). 측정기는 줄을 표 높이까지 늘려 재므로
-        // 표 높이를 0 으로 둔 사본을 잰다(`path_table_content` 와 같은 방식).
+        // 표 높이를 0 으로 둔 사본을 잰다.
         let drawn_rows: Vec<i64> = match new_height {
             Some(_) => {
                 let mut probe = table.clone();
@@ -1243,7 +1004,7 @@ impl DocumentCore {
             let target = width_target(&trial, target);
             scale_widths(&mut trial, target)
         });
-        let trial_height = new_height.map(|target| height_target(&trial, target, &drawn_rows));
+        let trial_height = new_height.map(|target| height_target(&trial, target));
         let height_may_change = trial_height.is_some_and(|target| {
             // 늘리는 쪽은 바닥이 없으니 사본으로 바로 안다. 줄이는 쪽은 바닥을 재야 하므로 바뀐다고 본다.
             let mut probe = trial.clone();
@@ -1253,7 +1014,6 @@ impl DocumentCore {
             return Ok(UNCHANGED.to_string());
         }
 
-        let before = self.path_heights_before(section_idx, parent_para_idx, path, &measurer);
         let mut changed = false;
         if let Some(target) = new_width {
             let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
@@ -1280,7 +1040,7 @@ impl DocumentCore {
         }
         if let Some(target) = new_height {
             let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-            let rows_target = height_target(table, target, &drawn_rows);
+            let rows_target = height_target(table, target);
             let drawn_total: i64 = drawn_rows.iter().sum();
             // 줄일 때만 칸마다 자기 내용 높이(너비를 바꾼 뒤의 줄바꿈 기준)를 잰다.
             let shrinking = rows_target < drawn_total;
@@ -1296,7 +1056,6 @@ impl DocumentCore {
         if !changed {
             return Ok(UNCHANGED.to_string());
         }
-        self.settle_path_heights(section_idx, parent_para_idx, path, &measurer, &before);
         self.document.sections[section_idx].raw_stream = None;
         if depth == 0 {
             self.recompose_section(section_idx);
@@ -1613,16 +1372,10 @@ impl DocumentCore {
         // 사본을 나눠 거절할 때 문서를 바꾸지 않는다.
         let mut front = original.clone();
         let mut back = super::table_ops::split_table_rows(&mut front, at_row, back_id)?;
-        let measurer = self.table_content_measurer();
-        let declared = i64::from(original.common.height);
-        let whole = self.detached_table_content(&measurer, &original);
-        for table in [&mut front, &mut back] {
-            let change = self.detached_table_content(&measurer, table) - whole;
-            if let Ok(height) = u32::try_from(declared + change) {
-                table.sync_ctrl_height(height);
-            }
-        }
-        let before = self.path_heights_before(section_idx, parent_para_idx, container, &measurer);
+        // 앞 표는 옛 높이를 두고 쪽을 나누기 앞에서 줄을 옮긴다. 뒤 표는 새 문단이 제 높이로 줄을 낸다.
+        front.sync_ctrl_height(original.common.height);
+        let height = crate::document_core::table_height::table_height(&back);
+        back.sync_ctrl_height(u32::try_from(height).unwrap_or(original.common.height));
         self.document.sections[section_idx].raw_stream = None;
         let [mut between, mut back_para] =
             super::table_ops::split_table_paragraphs(para_shape, char_shape, back);
@@ -1644,7 +1397,6 @@ impl DocumentCore {
         paras.insert(host + 2, back_para);
         mark_last_paragraph(paras);
         self.reflow_container_by_path(section_idx, parent_para_idx, container, host..host + 3);
-        self.settle_path_heights(section_idx, parent_para_idx, container, &measurer, &before);
         self.finish_path_layout(section_idx, parent_para_idx, container);
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!(
@@ -1656,8 +1408,7 @@ impl DocumentCore {
     }
 
     /// 경로의 표에 같은 칸 문단 목록의 다음 표를 이어 붙인다(`mergeTableWithNext`의 경로판).
-    /// 사이 내용 규칙은 본문과 같다. 깊이 1이면 평면 API다. devel #9146처럼 붙인 표 높이(sz)는 앞
-    /// 표 높이에 행 내용이 늘어난 만큼을 더하고 그 칸을 품은 표들을 맞추며, 앞·뒤 표 어느 쪽이든
+    /// 사이 내용 규칙은 본문과 같다. 깊이 1이면 평면 API다. 앞·뒤 표 어느 쪽이든
     /// 칸에 붙은 테두리 그림은 칸과 함께 옮긴다. 반환: `{"ok":true,"rowCount":..}`.
     pub fn merge_table_with_next_by_path_native(
         &mut self,
@@ -1699,10 +1450,6 @@ impl DocumentCore {
                 "붙인 표의 행 수가 최대치(65535)를 넘습니다",
             ));
         }
-        let measurer = self.table_content_measurer();
-        let declared = i64::from(front.common.height);
-        let front_content = self.detached_table_content(&measurer, &front);
-        let before = self.path_heights_before(section_idx, parent_para_idx, container, &measurer);
         self.document.sections[section_idx].raw_stream = None;
         let paras =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
@@ -1721,33 +1468,14 @@ impl DocumentCore {
             .text_reflowed_tables
             .remove(&back_reflow_key);
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-        super::table_ops::append_table_rows(table, back, front_rows);
-        let merged = table.clone();
-        let rows = merged.row_count;
-        let change = self.detached_table_content(&measurer, &merged) - front_content;
-        if let Ok(height) = u32::try_from(declared + change) {
-            self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
-                .sync_ctrl_height(height);
-        }
+        table.keep_height(|table| super::table_ops::append_table_rows(table, back, front_rows));
+        let rows = table.row_count;
         self.reflow_attached_caption(section_idx, parent_para_idx, path, back_had_caption)?;
         let relaid = if keep_back { host + 2 } else { host + 1 };
         self.reflow_container_by_path(section_idx, parent_para_idx, container, host..relaid);
-        self.settle_path_heights(section_idx, parent_para_idx, container, &measurer, &before);
         self.finish_path_layout(section_idx, parent_para_idx, container);
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!("\"rowCount\":{}", rows)))
-    }
-
-    /// 경로가 가리키는 표의 행 내용 높이(HWPUNIT). 측정기는 행을 표 높이(sz)까지 늘려
-    /// 재므로 표 높이를 0으로 둔 사본을 잰다(`path_table_content`와 같은 방식).
-    fn detached_table_content(
-        &self,
-        measurer: &crate::renderer::height_measurer::HeightMeasurer,
-        table: &Table,
-    ) -> i64 {
-        let mut table = table.clone();
-        table.common.height = 0;
-        self.table_content_height(measurer, &table)
     }
 
     /// 경로의 표 위치 오프셋을 옮긴다(`moveTableOffset`의 경로판). 칸 안 표는 칸 문단을 바꿔 가며

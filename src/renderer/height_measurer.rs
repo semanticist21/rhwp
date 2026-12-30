@@ -706,6 +706,20 @@ pub(crate) fn is_non_flow_decoration_table(table: &Table) -> bool {
         )
 }
 
+/// 문단이 블록으로 놓이는 표(일반 표와 블록형 글자처럼 취급 표)를 품었는가.
+fn holds_block_table(para: &Paragraph, styles: &ResolvedStyleSet) -> bool {
+    let seg_width = para.line_segs.first().map_or(0, |line| line.segment_width);
+    para.controls.iter().any(|control| match control {
+        Control::Table(table) if table.common.treat_as_char => {
+            !is_tac_table_inline_in_styled_para(table, seg_width, para, Some(styles))
+        }
+        Control::Table(table) => {
+            !decoration_table_beside_inline_row(table, seg_width, para, styles)
+        }
+        _ => false,
+    })
+}
+
 /// 장식 표가 같은 문단의 인라인 TAC 표 줄과 함께 있어 블록 표 문단의 근거가 되지 않는가.
 ///
 /// 장식 표만 가진 문단은 블록 표 경로가 그 표를 쪽 나눔(RowBreak 등)까지 처리해야
@@ -1164,23 +1178,6 @@ pub struct MeasuredTable {
     pub row_heights: Vec<f64>,
     /// 원본 예약과 독립된 완료 셀의 테두리 행 높이. 부분 컷은 원본 예약을 소비한다.
     pub row_frame_heights: Option<Vec<f64>>,
-    /// [편집 세션] 로드 시점(비편집) 측정의 행 배분 — 편집 재측정의 행별 하한 기준.
-    /// 직전 측정이 아니라 이 값을 하한으로 써야 undo/삭제로 내용이 줄었을 때
-    /// 행이 로드 배분까지 되돌아온다. 비편집 측정은 None(자기 자신이 기준).
-    pub baseline_row_heights: Option<Vec<f64>>,
-    /// 행별 하한 기준(`baseline_row_heights`, 없으면 이 측정)을 잰 때의 행 선언 높이와 칸 개체 높이의 합(px).
-    /// 편집으로 줄인 선언·개체만큼 그 행의 하한을 낮추는 데 쓴다. 비어 있으면 낮추지 않는다.
-    pub baseline_declared_row_heights: Vec<f64>,
-    /// 표 높이(sz)를 마지막으로 내용에 맞춘 때의 행 선언 높이와 칸 개체 높이의 합(px). 편집 재측정이 이어받는다.
-    /// 불러온 값과 견주면 개체가 줄었다가 다시 자란 것을 놓치고, 한 번 자란 표를 고칠 때마다 다시 잰다.
-    pub fitted_object_height: f64,
-    /// 표 명령이 견줄 앞 내용. None이면 이 측정이 그것이다. 글만 고친 재측정이 이어받아, 글을 지우고 쪽을 나눈
-    /// 뒤에 온 명령도 준 내용을 안다.
-    pub commanded_content_rows: Option<CommandedRows>,
-    /// 다음 측정에서 내용이 준 행의 하한을 새 높이로 낮춘다(`DocumentCore::release_row_floor`).
-    pub row_floor_released: bool,
-    /// 내용 높이(`commanded_content_rows`)를 편집한 문서의 규칙으로 쟀는가. 불러온 문서는 저장 줄을 달리 잰다.
-    pub session_edited: bool,
     /// 잰 표의 표지(`MeasuredSection::own_tables`). 문단과 컨트롤 번호를 바꾼 편집 뒤와 스냅샷에서 그 표를 찾는다.
     pub owner: Option<u64>,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
@@ -1212,81 +1209,7 @@ pub struct MeasuredTable {
     pub row_block_end: Vec<usize>,
 }
 
-/// 표 명령이 내용이 줄었는지 견줄 행 높이(px, `content_row_heights`).
-#[derive(Clone, Debug)]
-pub struct CommandedRows {
-    /// 불러온 때나 마지막 표 명령 뒤의 내용. 이보다 줄면 표 높이(sz)를 낮출 수 있다.
-    pub last: Vec<f64>,
-    /// 행별 하한(`baseline_row_heights`)을 정한 때의 내용. 이보다 줄어야 하한을 낮춘다. 편집으로 늘린 내용을
-    /// 되돌린 것만으로는 불러온 행이 낮아지지 않는다.
-    pub floor: Vec<f64>,
-}
-
-impl MeasuredTable {
-    /// 칸 내용과 안 여백만으로 정한 행 높이(px). 표 크기(sz)로 늘린 몫은 들지 않는다.
-    pub(crate) fn content_row_heights(&self) -> Vec<f64> {
-        let mut rows = vec![0.0f64; self.row_heights.len()];
-        let height = |cell: &MeasuredCell| {
-            cell.padding_top + cell.total_content_height + cell.padding_bottom
-        };
-        for cell in self.cells.iter().filter(|cell| cell.row_span <= 1) {
-            if let Some(row) = rows.get_mut(cell.row) {
-                *row = row.max(height(cell));
-            }
-        }
-        for cell in self.cells.iter().filter(|cell| cell.row_span > 1) {
-            let end = (cell.row + cell.row_span).min(rows.len());
-            let Some(covered) = rows.get_mut(cell.row..end) else {
-                continue;
-            };
-            let lack = height(cell) - covered.iter().sum::<f64>();
-            if let Some(last) = covered.last_mut().filter(|_| lack > 0.0) {
-                *last += lack;
-            }
-        }
-        rows
-    }
-
-    pub(crate) fn commanded_content_rows(&self) -> CommandedRows {
-        (self.commanded_content_rows.clone()).unwrap_or_else(|| {
-            let last = self.content_row_heights();
-            CommandedRows {
-                floor: last.clone(),
-                last,
-            }
-        })
-    }
-
-    /// 견줄 내용 높이를 이번 측정과 같은 규칙으로 옮긴다. `then`과 `now`는 같은 표를 직전 규칙과 이번 규칙으로 잰
-    /// 내용이다. 옮기지 않으면 첫 편집에서 규칙만 달라진 몫을 내용이 준 것으로 본다.
-    pub(crate) fn rebase_commanded_rows(&mut self, then: &[f64], now: &[f64]) {
-        let mut rows = self.commanded_content_rows();
-        for basis in [&mut rows.last, &mut rows.floor] {
-            if basis.len() == now.len() {
-                for (height, (then, now)) in basis.iter_mut().zip(then.iter().zip(now)) {
-                    *height += now - then;
-                }
-            } else if let Some(last) = basis.last_mut() {
-                *last += now.iter().sum::<f64>() - then.iter().sum::<f64>();
-            }
-        }
-        self.commanded_content_rows = Some(rows);
-    }
-
-    /// `rows`(직전 측정의 `commanded_content_rows` 가운데 하나)보다 내용이 준 행이 있는가. 줄 수가 바뀌었으면 합으로 견준다.
-    pub(crate) fn content_shrank_from(&self, rows: &[f64]) -> bool {
-        const ROUNDING_PX: f64 = 0.15;
-        let now = self.content_row_heights();
-        if now.len() != rows.len() {
-            return now.iter().sum::<f64>() + ROUNDING_PX < rows.iter().sum::<f64>();
-        }
-        now.iter()
-            .zip(rows)
-            .any(|(now, before)| now + ROUNDING_PX < *before)
-    }
-}
-crate::storage::clone_fields!(CommandedRows, {last, floor});
-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, session_edited, owner, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, owner, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -1311,85 +1234,6 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
         .filter(|cell| cell.row as usize == row && cell.row_span == 1)
         .map(|cell| hwpunit_to_px(cell.height as i32, dpi))
         .fold(0.0f64, f64::max)
-}
-
-/// 불러온 때와 줄이 달라진 칸이 차지한 행들이 그 칸에 적힌 높이보다 큰가. 이때 표 높이(sz)는 고치기 전이나 앞 편집의
-/// 값이므로 그 높이에 맞춰 행을 누르지 않는다. 한컴은 고친 행만 키우고 표 높이를 행 높이의 합으로 다시 정한다.
-pub(crate) fn edited_cell_outgrew_rows(
-    table: &Table,
-    row_heights: &[f64],
-    cell_spacing: f64,
-    dpi: f64,
-) -> bool {
-    table.cells.iter().any(|cell| {
-        let rows = row_heights
-            .iter()
-            .skip(usize::from(cell.row))
-            .take(usize::from(cell.row_span));
-        let gaps = cell_spacing * f64::from(cell.row_span.saturating_sub(1));
-        cell.height < 0x8000_0000
-            && rows.sum::<f64>() + gaps > hwpunit_to_px(cell.height as i32, dpi) + 0.5
-            && cell.height_edited()
-    })
-}
-
-/// 행별 선언 높이에 칸 흐름 그림·도형·표 높이를 더한 값(px). 편집이 개체를 지우거나 줄이면 이 값이 준 만큼
-/// 그 행은 불러온 높이보다 낮아질 수 있다. 개체 밖 내용은 세지 않아, 글을 다시 짠 차이로는 낮아지지 않는다.
-/// 표 높이(sz)를 맞출 때는 자리를 차지하는 표의 안쪽 표를 빼고 센다(`nested_tables`가 거짓). 그런 표의 크기는 안쪽 표가
-/// 자라도 행을 누르지 않는다.
-pub(crate) fn declared_and_object_row_heights<S: crate::storage::Storage>(
-    table: &Table,
-    row_count: usize,
-    dpi: f64,
-    nested_tables: bool,
-    storage: &S,
-) -> Result<Vec<f64>, S::Error> {
-    let object_height = |control: &Control| {
-        let (common, caption) = match control {
-            Control::Picture(picture) => (&picture.common, &picture.caption),
-            Control::Shape(shape) => (shape.common(), &None),
-            Control::Table(inner) if nested_tables => (&inner.common, &inner.caption),
-            _ => return 0.0,
-        };
-        if crate::renderer::float_placement::leaves_cell_frame(common) {
-            return 0.0;
-        }
-        let offset = if common.treat_as_char {
-            0
-        } else {
-            crate::renderer::float_placement::topbottom_flow_vertical_offset_hu(common)
-        };
-        crate::renderer::composer::captioned_shape_height_px(
-            hwpunit_to_px(offset.saturating_add(common.height as i32), dpi),
-            caption,
-            dpi,
-        )
-    };
-    let mut heights = storage.filled(row_count, 0.0f64)?;
-    let mut objects = storage.filled(row_count, 0.0f64)?;
-    for cell in &table.cells {
-        let first = usize::from(cell.row);
-        if let (1, Some(height)) = (cell.row_span, heights.get_mut(first)) {
-            *height = height.max(hwpunit_to_px(cell.height as i32, dpi));
-        }
-        let held: f64 = cell
-            .paragraphs
-            .iter()
-            .flat_map(|para| &para.controls)
-            .map(object_height)
-            .sum();
-        for object in objects
-            .iter_mut()
-            .skip(first)
-            .take(usize::from(cell.row_span))
-        {
-            *object = object.max(held);
-        }
-    }
-    for (height, object) in heights.iter_mut().zip(objects) {
-        *height += object;
-    }
-    Ok(heights)
 }
 
 /// A plain HWPX cell whose saved ink already exceeds its own declaration.
@@ -2422,7 +2266,7 @@ pub struct MeasuredSection {
     /// - `Paginator::paginate_with_measured_opts` — `RHWP_USE_PAGINATOR=1` 폴백과
     ///   구역 0개 문서의 빈 결과 생성에서만 돈다.
     /// - `dump-pages` 계열 진단 출력.
-    /// - `measure_section_selective`/`measure_section_incremental` 의 자기 캐시.
+    /// - `measure_section_selective` 의 자기 캐시.
     ///
     /// 이 필드를 프로덕션 경로로 착각해 수정 위치를 잘못 잡은 일이 #4333 계열에서
     /// 두 번 있었다(그때마다 "고쳤는데 아무 일도 안 일어남"으로 끝났다). 본문 문단
@@ -3088,13 +2932,7 @@ impl HeightMeasurer {
             let para_idx = start + offset;
             let comp = composed.get(para_idx);
 
-            // 블록 표 컨트롤 감지 (일반 표 + treat_as_char 블록형)
-            let seg_width = para.line_segs.first().map(|s| s.segment_width).unwrap_or(0);
-            let has_table = para.controls.iter().any(|c| {
-                matches!(c, Control::Table(t) if (!t.common.treat_as_char
-                        && !decoration_table_beside_inline_row(t, seg_width, para, styles))
-                    || (t.common.treat_as_char && !is_tac_table_inline_in_styled_para(t, seg_width, para, Some(styles))))
-            });
+            let has_table = holds_block_table(para, styles);
 
             // 문단 높이 측정
             let paragraph_measurement = self.measure_paragraph_with_storage(
@@ -4858,13 +4696,7 @@ let body_height=match nested_body_heights
                 control_index,
                 total_height: 0.0,
                 row_heights: storage.filled(rc, 0.0)?,
-                baseline_row_heights: None,
-                commanded_content_rows: None,
                 owner: None,
-                row_floor_released: false,
-                session_edited: false,
-                baseline_declared_row_heights: Vec::new(),
-                fitted_object_height: 0.0,
                 row_frame_heights: None,
                 fragment_block_frames: Vec::new(),
                 nested_row_trims: Vec::new(),
@@ -6857,15 +6689,7 @@ let body_height=match nested_body_heights
             })
             .map(|r| (row_heights[r] - declared_row_height_px(table, r, self.dpi)).max(0.0))
             .sum();
-        // 저장한 표 높이가 칸 높이와 간격의 합을 담고 있었으면, 고친 칸이 자란 만큼 다른 행을 줄이지 않는다.
-        // 한컴 2024는 고친 행만 키우고 표 높이를 그만큼 늘린다.
-        // 행이 표 높이보다 낮으면 줄일 일이 없으므로 표 높이까지 늘리는 규칙을 그대로 쓴다.
-        let grown_by_edit = raw_table_height > common_h
-            && (edited_cell_outgrew_rows(table, &row_heights, cell_spacing, self.dpi)
-                || self.render_normalization.table_text_reflowed(table)
-                    && table.edited_row_height_sum(&[]) <= table.common.height.saturating_add(10));
         let table_height = if stored_rows.is_some()
-            || grown_by_edit
             || stale_recomposed_rows.iter().any(|changed| *changed)
         {
             // The source table's declared height predates a verified new line.
@@ -7589,15 +7413,6 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         }
         let (row_block_start, row_block_end) =
             compute_row_blocks_with_storage(table, row_heights.len(), storage)?;
-        let baseline_declared_row_heights =
-            declared_and_object_row_heights(table, row_heights.len(), self.dpi, true, storage)?;
-        let fitted_object_height = if table.common.treat_as_char {
-            baseline_declared_row_heights.iter().sum()
-        } else {
-            declared_and_object_row_heights(table, row_heights.len(), self.dpi, false, storage)?
-                .iter()
-                .sum()
-        };
         if std::env::var("RHWP_DIAG_MEASURED_TABLE").is_ok_and(|filter| {
             filter == "all"
                 || filter
@@ -7611,13 +7426,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             control_index,
             total_height,
             row_heights,
-            baseline_row_heights: None,
-            fitted_object_height,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: self.session_edited,
-            baseline_declared_row_heights,
             row_frame_heights,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -7638,217 +7447,9 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         })
     }
 
-    /// [편집 세션] 재측정 행 높이에 로드 시점 배분을 행별 하한으로 적용한다.
-    ///
-    /// 편집기의 행 배분은 선언 높이 비례 팽창이라, 한 셀이 자라면 다른 행의
-    /// 몫을 잠식해 행 경계가 위로 밀린다. 한글은 편집한 행만 키우고 나머지
-    /// 행의 저장 배분을 보존한다.
-    pub(crate) fn floor_rows_to_prev(
-        mt: &mut MeasuredTable,
-        prev: &MeasuredTable,
-        cell_spacing: f64,
-    ) {
-        match Self::floor_rows_to_prev_with_storage(
-            mt,
-            prev,
-            cell_spacing,
-            true,
-            &crate::storage::Unbounded,
-        ) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
-
-    pub(crate) fn floor_rows_to_prev_with_storage<S: crate::storage::Storage>(
-        mt: &mut MeasuredTable,
-        prev: &MeasuredTable,
-        cell_spacing: f64,
-        floor: bool,
-        storage: &S,
-    ) -> Result<(), S::Error> {
-        // 하한 기준은 직전 측정이 아니라 **로드 시점 배분**이다 — 직전 측정을
-        // 기준으로 삼으면 편집으로 커진 행이 undo/삭제 뒤에도 하한에 걸려
-        // 되돌아오지 못한다(셀 끝 Enter 4회 → 역병합 4회: 표가 커진 채 잔존,
-        // 하단 문구·개체가 페이지 밖으로 밀려 소실). baseline 체인은 최초
-        // (비편집) 측정의 배분을 편집 내내 보존한다.
-        let baseline = prev
-            .baseline_row_heights
-            .as_ref()
-            .unwrap_or(&prev.row_heights);
-        if baseline.len() != mt.row_heights.len() {
-            return Ok(());
-        }
-        mt.fitted_object_height = prev.fitted_object_height;
-        let mut kept = crate::storage::try_clone(baseline, storage)?;
-        // 서식·속성 명령이 내용을 줄였을 때만 하한을 낮춘다. 글을 쳐서 커진 행의 지금 높이는 하한으로 삼지
-        // 않아야 글을 지웠을 때 불러온 높이로 돌아온다. 이 측정은 옛 표 높이로 늘어나 있을 수 있어
-        // `fit_table_height`가 내용 높이까지 마저 낮춘다.
-        let mut commanded = prev.commanded_content_rows();
-        let mut lowered = false;
-        if prev.row_floor_released {
-            lowered = mt.content_shrank_from(&commanded.floor);
-            commanded.last = mt.content_row_heights();
-            for (floor, height) in commanded.floor.iter_mut().zip(&commanded.last) {
-                *floor = floor.min(*height);
-            }
-        }
-        mt.commanded_content_rows = Some(CommandedRows {
-            last: storage.collect(commanded.last)?,
-            floor: storage.collect(commanded.floor)?,
-        });
-        mt.session_edited = prev.session_edited;
-        if lowered {
-            for (floor, height) in kept.iter_mut().zip(&mt.row_heights) {
-                *floor = floor.min(*height);
-            }
-            mt.baseline_row_heights = Some(kept);
-            return Ok(());
-        }
-        mt.baseline_row_heights = Some(kept);
-        // 하한은 편집하지 않은 행의 로드 배분을 지키는 값이다. 편집으로 행 선언을 줄인 행은
-        // 줄인 만큼 하한도 낮춰야 화면이 새 선언을 따른다. 낮추지 않으면 로드 높이에 묶여
-        // 다시 열기 전까지 줄어들지 않는다.
-        let declared_now = std::mem::replace(
-            &mut mt.baseline_declared_row_heights,
-            crate::storage::try_clone(&prev.baseline_declared_row_heights, storage)?,
-        );
-        // 저장 조판을 따르는 문서(HWPX, 편집을 되돌려 불러온 그대로가 된 HWP5)는 행을 누르지 않고
-        // 로드 배분만 잇는다. 표 높이를 다시 정할 때(`fit_table_height`) 이 배분이 하한이다.
-        if !floor {
-            return Ok(());
-        }
-        let declared_shrink = |row: usize| match (
-            prev.baseline_declared_row_heights.get(row),
-            declared_now.get(row),
-        ) {
-            (Some(before), Some(now)) => (before - now).max(0.0),
-            _ => 0.0,
-        };
-        let mut changed = false;
-        for (row, (h, b)) in mt.row_heights.iter_mut().zip(baseline.iter()).enumerate() {
-            let floor = b - declared_shrink(row);
-            if *h + 0.05 < floor {
-                *h = floor;
-                changed = true;
-            }
-        }
-        if !changed {
-            return Ok(());
-        }
-        let row_count = mt.row_heights.len();
-        let mut cumulative = storage.filled(row_count + 1, 0.0f64)?;
-        for (i, &h) in mt.row_heights.iter().enumerate() {
-            let cs_i = if i > 0 { cell_spacing } else { 0.0 };
-            cumulative[i + 1] = cumulative[i] + h + cs_i;
-        }
-        let new_rows_total = cumulative[row_count];
-        let old_rows_total = mt
-            .cumulative_heights
-            .last()
-            .copied()
-            .unwrap_or(mt.total_height);
-        mt.total_height += new_rows_total - old_rows_total;
-        mt.cumulative_heights = cumulative;
-
-        Ok(())
-    }
-
-    /// Re-measure a section whose paragraph invalidation scope is unavailable.
-    ///
-    /// Table validity belongs to the section/paragraph measurement owner, not
-    /// to source `Table`. A full-dirty section therefore measures every table.
-    pub fn measure_section_incremental(
-        &self,
-        paragraphs: &[Paragraph],
-        composed: &[ComposedParagraph],
-        styles: &ResolvedStyleSet,
-        prev_measured: &MeasuredSection,
-        column_width_px: Option<f64>,
-    ) -> MeasuredSection {
-        match self.measure_section_incremental_with_storage(
-            paragraphs,
-            composed,
-            styles,
-            prev_measured,
-            column_width_px,
-            &crate::storage::Unbounded,
-        ) {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
-    }
-
-    pub(crate) fn measure_section_incremental_with_storage<S: crate::storage::Storage>(
-        &self,
-        paragraphs: &[Paragraph],
-        composed: &[ComposedParagraph],
-        styles: &ResolvedStyleSet,
-        prev_measured: &MeasuredSection,
-        column_width_px: Option<f64>,
-        storage: &S,
-    ) -> Result<MeasuredSection, S::Error> {
-        let mut measured_paras = storage.vec(paragraphs.len())?;
-        let mut measured_tables = Vec::new();
-
-        for (para_idx, para) in paragraphs.iter().enumerate() {
-            let comp = composed.get(para_idx);
-
-            // 블록 표 컨트롤 감지 (일반 표 + treat_as_char 블록형)
-            let seg_width_r = para.line_segs.first().map(|s| s.segment_width).unwrap_or(0);
-            let has_table = para.controls.iter().any(|c| {
-                matches!(c, Control::Table(t) if !t.common.treat_as_char
-                    || (t.common.treat_as_char && !is_tac_table_inline_in_styled_para(t, seg_width_r, para, Some(styles))))
-            });
-            let measured = self.measure_paragraph_with_storage(
-                para,
-                comp,
-                styles,
-                para_idx,
-                has_table,
-                column_width_px,
-                storage,
-            )?;
-            storage.push(&mut measured_paras, measured)?;
-
-            for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
-                if let Control::Table(table) = ctrl {
-                    let mut measured_table = self
-                        .measure_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
-                    if self.is_native_hwp5 && !self.session_edited {
-                        restore_declared_rows_for_stored_continuation(
-                            para,
-                            paragraphs.get(para_idx + 1),
-                            table,
-                            &mut measured_table,
-                            self.dpi,
-                        );
-                    }
-                    // 편집 세션 재측정: 로드 시점 행 배분을 하한으로 유지한다.
-                    if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
-                        let cs = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
-                        Self::floor_rows_to_prev_with_storage(
-                            &mut measured_table,
-                            prev,
-                            cs,
-                            self.session_edited,
-                            storage,
-                        )?;
-                    }
-                    storage.push(&mut measured_tables, measured_table)?;
-                }
-            }
-        }
-        Ok(MeasuredSection {
-            fallback_paragraphs: measured_paras,
-            tables: measured_tables,
-            gained_tables: false,
-        })
-    }
-
     /// 구역의 콘텐츠 높이를 문단 수준 증분 측정한다.
     /// dirty_paras가 Some(bits)이면 dirty 문단만 재측정하고,
-    /// None이면 전체 재측정한다 (measure_section_incremental 폴백).
+    /// None이면 전체 재측정한다 (`measure_section`).
     pub fn measure_section_selective(
         &self,
         paragraphs: &[Paragraph],
@@ -7886,11 +7487,10 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             Some(bits) => bits,
             None => {
                 // 전체 dirty: 모든 문단과 표를 다시 측정한다.
-                return self.measure_section_incremental_with_storage(
+                return self.measure_section_with_storage(
                     paragraphs,
                     composed,
                     styles,
-                    prev_measured,
                     column_width_px,
                     storage,
                 );
@@ -7944,12 +7544,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
 
             // dirty 문단: 재측정
             let comp = composed.get(para_idx);
-            // 블록 표 컨트롤 감지 (일반 표 + treat_as_char 블록형)
-            let seg_width_r = para.line_segs.first().map(|s| s.segment_width).unwrap_or(0);
-            let has_table = para.controls.iter().any(|c| {
-                matches!(c, Control::Table(t) if !t.common.treat_as_char
-                    || (t.common.treat_as_char && !is_tac_table_inline_in_styled_para(t, seg_width_r, para, Some(styles))))
-            });
+            let has_table = holds_block_table(para, styles);
             let measured = self.measure_paragraph_with_storage(
                 para,
                 comp,
@@ -7973,17 +7568,6 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                             &mut mt,
                             self.dpi,
                         );
-                    }
-                    // 편집 세션 재측정: 로드 시점 행 배분을 하한으로 유지한다.
-                    if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
-                        let cs = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
-                        Self::floor_rows_to_prev_with_storage(
-                            &mut mt,
-                            prev,
-                            cs,
-                            self.session_edited,
-                            storage,
-                        )?;
                     }
                     storage.push(&mut measured_tables, mt)?;
                 }
@@ -8988,13 +8572,7 @@ mod tests {
             control_index: 0,
             total_height: 100.0,
             row_heights: vec![20.0, 30.0, 25.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9021,13 +8599,7 @@ mod tests {
             control_index: 0,
             total_height: 100.0,
             row_heights: vec![20.0, 30.0, 25.0, 40.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9061,13 +8633,7 @@ mod tests {
             control_index: 0,
             total_height: 100.0,
             row_heights: vec![50.0, 30.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9093,13 +8659,7 @@ mod tests {
             control_index: 0,
             total_height: 100.0,
             row_heights: vec![20.0, 30.0, 25.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9136,13 +8696,7 @@ mod tests {
             control_index: 0,
             total_height: 100.0,
             row_heights: vec![50.0, 30.0, 25.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9174,13 +8728,7 @@ mod tests {
             control_index: 0,
             total_height: 0.0,
             row_heights: vec![],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9206,13 +8754,7 @@ mod tests {
             control_index: 0,
             total_height: 50.0,
             row_heights: vec![50.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9340,13 +8882,7 @@ mod tests {
             control_index: 0,
             total_height: 100.0,
             row_heights: vec![20.0, 30.0, 25.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9383,13 +8919,7 @@ mod tests {
             control_index: 0,
             total_height: 50.0,
             row_heights: vec![20.0, 30.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9420,13 +8950,7 @@ mod tests {
             control_index: 0,
             total_height: 100.0,
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9463,13 +8987,7 @@ mod tests {
             control_index: 0,
             total_height: 100.0,
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9498,13 +9016,7 @@ mod tests {
             control_index: 0,
             total_height: 0.0,
             row_heights: vec![],
-            baseline_row_heights: None,
-            commanded_content_rows: None,
             owner: None,
-            row_floor_released: false,
-            session_edited: false,
-            baseline_declared_row_heights: Vec::new(),
-            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),

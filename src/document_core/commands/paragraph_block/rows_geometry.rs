@@ -10,7 +10,6 @@ pub(super) struct Geometry {
     pub zones: Vec<usize>,
     pub added: u16,
     pub rows: u16,
-    pub height: u32,
     pub grid_bytes: usize,
 }
 
@@ -58,7 +57,6 @@ pub(super) fn inspect(t: &Table, r: &RepeatTableRowsRequest) -> Result<Geometry,
         zones: vec![],
         added,
         rows,
-        height: t.common.height,
         grid_bytes,
     };
     // Empty records still validate the address/limits but do not inspect source content.
@@ -144,21 +142,5 @@ pub(super) fn inspect(t: &Table, r: &RepeatTableRowsRequest) -> Result<Geometry,
     if zones.is_none_or(|v| v > usize::from(u16::MAX)) {
         return Err(invalid("rows/zone count overflow"));
     }
-    // Preserve the existing displayed height of stretched rows, as insert_row does.
-    let heights = t
-        .stretched_row_heights()
-        .unwrap_or_else(|| t.get_row_heights());
-    let source_height = heights[usize::from(r.start_row)..usize::from(r.end_row)]
-        .iter()
-        .try_fold(0u32, |sum, h| sum.checked_add(*h))
-        .ok_or_else(|| invalid("rows/height overflow"))?;
-    let base_height = heights
-        .iter()
-        .try_fold(0u32, |sum, h| sum.checked_add(*h))
-        .ok_or_else(|| invalid("rows/height overflow"))?;
-    result.height = source_height
-        .checked_mul(n as u32)
-        .and_then(|h| base_height.checked_add(h))
-        .ok_or_else(|| invalid("rows/height overflow"))?;
     Ok(result)
 }

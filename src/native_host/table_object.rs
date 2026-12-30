@@ -318,17 +318,10 @@ impl NativeEditor {
             columns
         };
         let rows = if height_changed {
-            // A new table starts with padding-only cells. Its estimated text
-            // height belongs to the rows, not to an extra outer allowance.
-            let allowance = gap(rows.len())
-                + if crate::renderer::float_placement::is_new_table_laid_out_by_rows(table) {
-                    0
-                } else {
-                    i64::from(table.row_height_surplus(&[]))
-                };
-            let content_height = u32::try_from(i64::from(height) - allowance).map_err(|_| {
-                invalid("requested height is smaller than the table's outer height allowance")
-            })?;
+            let content_height =
+                u32::try_from(i64::from(height) - gap(rows.len())).map_err(|_| {
+                    invalid("requested height is smaller than the table's cell spacing")
+                })?;
             scaled_sizes(&rows, content_height)?
         } else {
             rows
@@ -355,13 +348,7 @@ impl NativeEditor {
         let (section, paragraph, control) = address.indices();
         let selection = self.selection().clone();
         self.edit_explicit_ranges_transaction(revision, |core| {
-            core.resize_top_level_table_cells(
-                section,
-                paragraph,
-                control,
-                &json,
-                height_changed.then_some(height),
-            )?;
+            core.resize_top_level_table_cells(section, paragraph, control, &json)?;
             let changed = address.resolve(core)?;
             if changed.common.width != width || changed.common.height != height {
                 return Err(invalid(

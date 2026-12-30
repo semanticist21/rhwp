@@ -1063,7 +1063,6 @@ fn sweep_cell(base: &str, a: &Cell, b: &Cell, out: &mut DivergenceCollector) {
         field_name,
         dirty_flag,
         meta_tag,
-        loaded_frame: _,
     } = a;
 
     macro_rules! f {

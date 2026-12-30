@@ -65,7 +65,7 @@ mod table_ops;
 // 칸 안 표·머리말/꼬리말 표의 셀 경로 구조 편집.
 mod table_path_ops;
 mod table_scale;
-mod text_editing;
+pub(super) mod text_editing;
 mod textbox_link;
 // [#5769] Stage 4 — 구역 raw 저널. SectionRawCapture 타입이 DocumentCore 필드로
 // 쓰이므로 pub(crate).
