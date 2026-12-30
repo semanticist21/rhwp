@@ -7326,6 +7326,28 @@ cell_y + pad_top + match cell.vertical_align {
                                     .is_some_and(|before| {
                                         before.iter().any(crate::renderer::para_is_unstored_text)
                                     });
+                                // 다음 문단의 저장 줄이 제 표 아래의 공백 줄이면 문단은 그 표만큼 위에서
+                                // 시작한다. 칸 유닛(`cell_units`)도 같은 몫을 뺀다. 빼지 않으면 쪽나눔보다
+                                // 표 하나만큼 내려가 조각의 마지막 줄이 상자 밖에서 잘린다.
+                                let next_index = wrap_successor.unwrap_or(cp_idx + 1);
+                                let next_table_above_line =
+                                    if crate::renderer::float_placement::whitespace_line_follows_block_table(
+                                        &cell.paragraphs,
+                                        next_index,
+                                    ) {
+                                        next_para
+                                            .controls
+                                            .iter()
+                                            .filter_map(|control| match control {
+                                                Control::Table(child) => {
+                                                    Some(self.calc_nested_table_height(child, styles))
+                                                }
+                                                _ => None,
+                                            })
+                                            .sum::<f64>()
+                                    } else {
+                                        0.0
+                                    };
                                 let next_vpos_y = if ladder_is_stale {
                                     let host_origin_hu = cell
                                         .paragraphs
@@ -7349,7 +7371,8 @@ cell_y + pad_top + match cell.vertical_align {
                                             (next_seg.vertical_pos - frag_vpos_origin).max(0),
                                             self.dpi,
                                         )
-                                } - next_spacing_before;
+                                } - next_spacing_before
+                                    - next_table_above_line;
                                 let cell_content_bottom =
                                     cell_content_bottom(cell_y, cell_h, pad_bottom);
                                 para_y = para_y.max(next_vpos_y.min(cell_content_bottom));

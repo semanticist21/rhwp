@@ -30637,6 +30637,11 @@ content_cell_y + pad_top + match cell.vertical_align {
         ) || table.common.treat_as_char
             || *j <= start + 1
             || units[start..*j].iter().all(|unit| unit.empty_spacer)
+            // 앞 조각이 저장 쪽 중간에서 끝났으면 뒤의 저장 쪽 경계는 이 쪽의 끝을 뜻하지 않는다
+            // (`row_start_owns_stored_frame`과 같은 구분). 남은 공간을 비워 둘 까닭이 없다.
+            || start > 0
+                && !units[start].hard_break_before
+                && !units[start].page_frame_reset_before
         {
             return false;
         }

@@ -142,8 +142,9 @@ impl DocumentCore {
                     }),
                 );
             } else if edited
-                && path.len() == 1
-                && self.table_text_reflowed_path_exists(host.0, host.1, path[0].0)
+                && (path.len() == 1
+                    && self.table_text_reflowed_path_exists(host.0, host.1, path[0].0)
+                    || path.len() > 1 && table.row_count == 1)
                 && cell
                     .paragraphs
                     .iter()
@@ -151,8 +152,8 @@ impl DocumentCore {
             {
                 // 줄을 넣어 쪽이 밀린 본문 표 글 칸의 옛 되감김은 쪽 가운데에 온다. 남겨 두면 다시 열 때 그 줄에서 쪽을
                 // 끊는다. 한/글처럼 새 쪽의 첫 줄도 적는다. 칸 나누기처럼 화면이 저장 쪽 자리를 그대로 따르는 표는
-                // 고치지 않는다. 고치지 않은 표 안의 한 행 표는 바깥 칸의 쪽 자리와 함께 저장된 그대로 둔다. 안쪽
-                // 되감김만 풀면 바깥 칸이 쪽 끝이라고 적은 자리에 그 행이 통째로 남아 마지막 줄이 잘린다.
+                // 고치지 않는다. 앞 내용에 밀려 이제 한 쪽에 놓인 한 행 표도 옛 되감김을 푼다. 바깥 칸에서 그 표
+                // 뒤를 새 쪽으로 적은 자리는 `rejoin_child_host`가 함께 잇는다.
                 let rewound = rewound_lines(&cell.paragraphs);
                 let mut kept = Vec::new();
                 if !rewound.is_empty()
@@ -274,12 +275,59 @@ impl DocumentCore {
         Some(())
     }
 
+    /// 이제 한 쪽에 놓인 자식 표의 높이를 온전한 글 높이로 되돌리고, 본문 표 칸에서 그 표 바로 뒤를 새 쪽으로
+    /// 되감은 줄을 표 아래에 잇는다. 한/글 2024도 앞 표에 줄을 넣어 밀린 한 행 표를 이렇게 적는다.
+    fn rejoin_child_host(
+        document: &mut Document,
+        section_idx: usize,
+        para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) {
+        let (host, control) = (path[0].2, path[1].0);
+        let Some(paragraphs) = cell_paragraphs_mut(document, section_idx, para_idx, &path[..1])
+        else {
+            return;
+        };
+        let Some(Control::Table(child)) = paragraphs[host].controls.get_mut(control) else {
+            return;
+        };
+        let mut bottom = fit_one_row_height(child);
+        // 글이 있는 문단의 줄은 표 아래에 있어 표 높이를 이미 지났다.
+        if !paragraphs[host].text.is_empty() {
+            bottom = (paragraphs[host].line_segs.first())
+                .map_or(0, |line| line.line_height + line.line_spacing);
+        }
+        let top = |paragraph: &Paragraph| paragraph.line_segs.first().map(|line| line.vertical_pos);
+        let Some(host_top) = top(&paragraphs[host]) else {
+            return;
+        };
+        let Some(delta) = (paragraphs.get(host + 1).and_then(top))
+            .filter(|&next| next < host_top)
+            .map(|next| host_top + bottom - next)
+        else {
+            return;
+        };
+        let mut previous = 0;
+        for line in paragraphs[host + 1..]
+            .iter_mut()
+            .flat_map(|paragraph| &mut paragraph.line_segs)
+        {
+            let stored = line.vertical_pos;
+            if stored < previous {
+                break;
+            }
+            previous = stored;
+            line.vertical_pos += delta;
+        }
+    }
+
     /// 저장 사본에서 쪽마다 그 쪽 첫 칸 줄을 원점(0)으로 두고 다음 쪽 첫 줄 앞까지 같은 만큼 올린다.
     pub(crate) fn write_nested_row_page_starts(
         document: &mut Document,
         starts: &[NestedRowPageStart],
     ) {
         let mut index = 0;
+        let mut hosts = Vec::new();
         while index < starts.len() {
             let (section_idx, para_idx, path, _, _) = &starts[index];
             let same_cell = starts[index..]
@@ -292,12 +340,14 @@ impl DocumentCore {
                 .iter()
                 .map(|&(_, _, _, cell_para, line)| (cell_para, line))
                 .collect();
+            let mut rejoined = false;
             if let Some(paragraphs) = cell_paragraphs_mut(document, *section_idx, *para_idx, path) {
                 let mut delta = 0;
                 let mut end = 0;
                 for (cell_para_idx, paragraph) in paragraphs.iter_mut().enumerate() {
                     for (line_idx, line) in paragraph.line_segs.iter_mut().enumerate() {
                         if cell_starts.contains(&(cell_para_idx, line_idx)) {
+                            rejoined |= line.vertical_pos == 0;
                             delta = match line.vertical_pos {
                                 0 => -end,
                                 stored => stored,
@@ -310,9 +360,45 @@ impl DocumentCore {
                     }
                 }
             }
+            if path.len() > 1 && rejoined {
+                hosts.push((*section_idx, *para_idx, path));
+            }
             index += same_cell;
         }
+        // 한 행의 칸마다 되감김이 있으므로 모든 칸을 이은 뒤에 표 높이를 잰다.
+        for (section_idx, para_idx, path) in hosts {
+            Self::rejoin_child_host(document, section_idx, para_idx, path);
+        }
     }
+}
+
+/// 한 행 표와 그 안의 표 높이를 가장 긴 칸의 글에 맞추고, 바깥 여백까지 든 높이를 돌려준다.
+fn fit_one_row_height(table: &mut Table) -> i32 {
+    let margins = i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom);
+    if table.row_count != 1 {
+        return table.common.height as i32 + margins;
+    }
+    let padding = table.padding;
+    let content = (table.cells.iter_mut())
+        .map(|cell| {
+            let pad = cell.effective_padding(&padding);
+            let children = (cell.paragraphs.iter_mut())
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .filter_map(|control| match control {
+                    Control::Table(child) => Some(fit_one_row_height(child)),
+                    _ => None,
+                })
+                .sum::<i32>();
+            let lines = (cell.paragraphs.last())
+                .and_then(|paragraph| paragraph.line_segs.last())
+                .map_or(0, |line| line.vertical_pos + line.line_height);
+            (children.max(lines) + i32::from(pad.top) + i32::from(pad.bottom))
+                .max(cell.height as i32)
+        })
+        .max()
+        .unwrap_or(0);
+    table.common.height = content.max(0) as u32;
+    content + margins
 }
 
 fn cell_paragraphs_mut<'a>(
