@@ -172,7 +172,7 @@ fn path_query_stays_in_its_section() {
     core.split_section_native(0, last, 0).unwrap();
     let last = core.document().sections[1].paragraphs.len() - 1;
     for _ in last..host {
-        core.split_paragraph_native(1, 0, 0).unwrap();
+        core.split_paragraph_native(1, 0, 0, None).unwrap();
     }
     core.create_table_native(1, host, 0, 1, 1).unwrap();
     let cells = |section: usize| -> Vec<u64> {
