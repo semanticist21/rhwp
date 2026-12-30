@@ -1818,7 +1818,7 @@ fn parse_document_inner_unsealed(
 ) -> Result<ParsedDocument, ParseError> {
     let scope = partial_read::Scope::enter();
     let mut parsed = parse_detected_document(data, password, recover_legacy_hwpx_alpha)?;
-    crate::model::table_row_grid::settle_document(&mut parsed.document);
+    crate::model::table_row_grid::drop_old_rows(&mut parsed.document);
     parsed.partially_read = scope.partially_read();
     Ok(parsed)
 }

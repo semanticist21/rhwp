@@ -126,10 +126,12 @@ fn any_table(section: &Section, mut found: impl FnMut(&Table) -> bool) -> bool {
     any
 }
 
-fn unsettled(section: &Section) -> bool {
-    any_table(section, |table| {
-        (table.has_row_without_cells() && table.cells_fill_grid()) || !table.zones_settled()
-    })
+fn has_old_rows(table: &Table) -> bool {
+    table.has_row_without_cells() && table.cells_fill_grid()
+}
+
+fn unsettled(table: &Table) -> bool {
+    has_old_rows(table) || !table.zones_settled()
 }
 
 /// 문서의 뜻과 보이는 값을 지키며 셀이 없는 행을 지운다. 표 밖에 그린 테두리를 다시 이을 값은 `moved`에 모은다.
@@ -183,17 +185,20 @@ pub(crate) fn drop_rows_in(paragraphs: &mut [Paragraph]) {
     }
 }
 
-/// 셀이 없는 행을 지우고 표 밖으로 나간 영역을 자른다. 고친 구역은 원본 바이트를 버린다.
-/// 이전 판이 남긴 행을 문서를 열 때 지우면 그 뒤의 편집은 제가 만든 빈 행만 지우므로, 편집마다 옛 행의 계산식
-/// 주소를 따로 옮기지 않아도 된다.
-pub(crate) fn settle_document(doc: &mut Document) {
+/// 연 문서에서 이전 판이 남긴, 셀이 없는 행을 지운다. 그 뒤의 편집은 제가 만든 빈 행만 지우므로 편집마다 옛 행의
+/// 계산식 주소를 따로 옮기지 않아도 된다. 주소가 잘못된 영역은 저장할 때까지 그대로 둔다.
+pub(crate) fn drop_old_rows(doc: &mut Document) {
+    settle_tables(doc, has_old_rows);
+}
+
+/// `wrong`인 표마다 셀이 없는 행을 지우고 표 밖으로 나간 영역을 자른다. 고친 구역은 원본 바이트를 버린다.
+fn settle_tables(doc: &mut Document, wrong: fn(&Table) -> bool) {
     let mut moved = Vec::new();
-    for section in doc.sections.iter_mut().filter(|section| unsettled(section)) {
+    for section in (doc.sections.iter_mut()).filter(|section| any_table(section, wrong)) {
         section.raw_stream = None;
-        each_control(section, |control| {
-            if let Control::Table(table) = control {
-                settle(table, &mut moved);
-            }
+        each_control(section, |control| match control {
+            Control::Table(table) if wrong(table) => settle(table, &mut moved),
+            _ => {}
         });
     }
     if !moved.is_empty() {
@@ -206,11 +211,11 @@ pub(crate) fn settle_document(doc: &mut Document) {
 /// 셀이 없는 행을 지우고 표 밖으로 나간 영역을 자른, 저장할 문서. 고칠 표가 없으면 그대로 빌린다.
 // ponytail: 고칠 표가 있는 드문 문서만 통째로 복제하고 저장 예산(storage)에 세지 않는다.
 pub(crate) fn for_save(doc: &Document) -> Cow<'_, Document> {
-    if !doc.sections.iter().any(unsettled) {
+    if !(doc.sections.iter()).any(|section| any_table(section, unsettled)) {
         return Cow::Borrowed(doc);
     }
     let mut doc = doc.clone();
-    settle_document(&mut doc);
+    settle_tables(&mut doc, unsettled);
     Cow::Owned(doc)
 }
 
@@ -264,7 +269,7 @@ fn old_fingerprint(table: &Table) -> [u8; 32] {
 }
 
 /// 기록이 맞는 표를 이전 판이 편집하던 행 번호로 되돌린다. 따로 저장한 값을 그 번호로 다 읽은 뒤
-/// `settle_document`가 다시 지운다. 다른 앱이 고쳐 기록이 맞지 않는 표는 그대로 둔다.
+/// `drop_old_rows`가 다시 지운다. 다른 앱이 고쳐 기록이 맞지 않는 표는 그대로 둔다.
 pub(crate) fn restore_old_rows(doc: &mut Document, bytes: &[u8]) {
     let Ok(old) = serde_json::from_slice::<OldRecords>(bytes) else {
         return;
