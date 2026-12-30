@@ -3494,12 +3494,13 @@ impl DocumentCore {
             return;
         }
         self.reflow_paragraph(section_idx, para_idx);
+        let hwp3 = self.document.layout_profile().hwp3_layout();
         crate::renderer::composer::place_unlined_paragraph(
             &mut self.document.sections[section_idx].paragraphs,
             para_idx,
             &self.styles,
             self.dpi,
-            self.document.layout_profile().hwp3_layout(),
+            hwp3,
         );
     }
 
