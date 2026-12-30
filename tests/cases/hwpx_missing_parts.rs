@@ -5,6 +5,7 @@ use std::io::{Cursor, Read, Write};
 
 use rhwp::document_core::DocumentCore;
 use rhwp::parser::{detect_format, parse_document_with_metadata, FileFormat, ParsedDocument};
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::serializer::hwpx::package_check::check_package;
 use zip::write::SimpleFileOptions;
 
@@ -20,12 +21,8 @@ const PIXELS: &[u8] = b"\x89PNG\r\n\x1a\n-pixels";
 struct Package(Vec<(String, Vec<u8>)>);
 
 impl Package {
-    /// 구역 둘("첫 구역", "둘째 구역"), 둘째 구역의 바탕쪽("바탕"), 그림 하나가 든 문서.
-    fn new() -> Self {
-        let mut core = DocumentCore::new_empty();
-        core.create_blank_document_native().unwrap();
-        let mut zip =
-            zip::ZipArchive::new(Cursor::new(core.export_hwpx_native().unwrap())).unwrap();
+    fn read(bytes: Vec<u8>) -> Self {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut package = Self(Vec::new());
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index).unwrap();
@@ -34,6 +31,14 @@ impl Package {
             entry.read_to_end(&mut data).unwrap();
             package.0.push((name, data));
         }
+        package
+    }
+
+    /// 구역 둘("첫 구역", "둘째 구역"), 둘째 구역의 바탕쪽("바탕"), 그림 하나가 든 문서.
+    fn new() -> Self {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let mut package = Self::read(core.export_hwpx_native().unwrap());
         let blank = package.text(S0);
         let with = |text: &str| blank.replace("</hs:sec>", &format!("{}</hs:sec>", p(text)));
         let second = with("둘째 구역")
@@ -479,6 +484,68 @@ fn absent_picture_is_named_and_an_external_link_is_not() {
     assert!(!parsed.partially_read);
 }
 
+/// 쪽마다 그린 그림의 바이트. 빈 그림은 뺀다.
+fn drawn(bytes: &[u8]) -> Vec<Vec<Vec<u8>>> {
+    fn walk(node: &RenderNode, out: &mut Vec<Vec<u8>>) {
+        if let RenderNodeType::Image(image) = &node.node_type {
+            let data = image.data.as_ref().map(|data| data.to_vec());
+            out.extend(data.filter(|data| !data.is_empty()));
+        }
+        node.children.iter().for_each(|child| walk(child, out));
+    }
+    let core = DocumentCore::from_bytes(bytes).unwrap();
+    (0..core.page_count())
+        .map(|page| {
+            let mut out = Vec::new();
+            walk(&core.build_page_render_tree(page).unwrap().root, &mut out);
+            out
+        })
+        .collect()
+}
+
+#[test]
+fn a_picture_the_list_lost_is_never_replaced_by_another() {
+    let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/samples/hwp3-sample-hwpx.hwpx");
+    let base = Package::read(std::fs::read(sample).unwrap());
+    let first = "BinData/image1.JPG";
+    let (_, lost) = base.0.iter().find(|(name, _)| name == first).unwrap();
+    let whole = drawn(&base.bytes());
+    assert!(whole.iter().any(|page| page.contains(lost)));
+    let mut others = whole.clone();
+    for page in &mut others {
+        page.retain(|data| data != lost);
+    }
+    let mut unlisted = base.clone();
+    unlist(&mut unlisted, "image1");
+    for (name, package, pictures, missing) in [
+        ("목록만 잃음", unlisted.clone(), &whole, None),
+        (
+            "목록과 그림을 잃음",
+            unlisted.without(&[first]),
+            &others,
+            Some("BinData/image1"),
+        ),
+        (
+            "content.hpf와 그림을 잃음",
+            base.clone().without(&[HPF, first]),
+            &others,
+            Some("BinData/image1"),
+        ),
+    ] {
+        let parsed = package.open(name);
+        assert_eq!(parsed.missing_parts, Vec::from_iter(missing), "{name}");
+        assert_eq!(parsed.partially_read, missing.is_some(), "{name}");
+        assert!(&drawn(&package.bytes()) == pictures, "{name}");
+        let core = DocumentCore::from_bytes(&package.bytes()).unwrap();
+        for saved in [
+            core.export_hwpx_native().unwrap(),
+            core.export_hwp_native().unwrap(),
+        ] {
+            assert!(&drawn(&saved) == pictures, "{name}: 저장");
+        }
+    }
+}
+
 #[test]
 fn picture_names_match_in_every_written_form() {
     let base = Package::new();
@@ -500,6 +567,14 @@ fn unlisted_master_page_is_opened_or_named() {
     let mut package = Package::new();
     unlist(&mut package, "masterpage0");
     assert_whole(&package, "목록에 없는 바탕쪽");
+    // 같은 바탕쪽을 두 번 가리켜도 한 번만 붙인다.
+    let mut twice = package.clone();
+    twice.edit(S1, |xml| {
+        let reference = r#"<hp:masterPage idRef="masterpage0"/>"#;
+        xml.replace(reference, &reference.repeat(2))
+            .replace(r#"masterPageCnt="1""#, r#"masterPageCnt="2""#)
+    });
+    assert_eq!(masters(&twice.open("두 번 가리킴")), ["바탕"]);
     let parsed = package.without(&[MASTER]).open("어디에도 없는 바탕쪽");
     assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
     assert_eq!(parsed.missing_parts, [MASTER]);
@@ -516,6 +591,23 @@ fn far_shape_numbers_without_a_header_still_save_a_file_that_opens() {
     });
     assert_eq!(package.open("65534").missing_parts, [HEADER]);
     assert_saves(&package, "65534");
+}
+
+#[test]
+fn two_spellings_of_one_path_open_it_once() {
+    let mut package = Package::new();
+    package.edit(HPF, |xml| {
+        xml.replace(
+            "</opf:manifest>",
+            r#"<opf:item id="again" href="/Contents/section0.xml" media-type="application/xml"/></opf:manifest>"#,
+        )
+        .replace("</opf:spine>", r#"<opf:itemref idref="again"/></opf:spine>"#)
+    });
+    package.edit(HEADER, |xml| xml.replace(r#"secCnt="2""#, r#"secCnt="3""#));
+    let parsed = package.open("두 표기");
+    assert_eq!(body(&parsed), ["첫 구역", "둘째 구역"]);
+    package.edit(HEADER, |xml| xml.replace(r#" secCnt="3""#, ""));
+    assert_whole(&package, "두 표기");
 }
 
 #[test]
@@ -547,14 +639,9 @@ fn a_huge_section_number_does_not_invent_missing_parts() {
 fn encrypted_package_inside_a_folder_does_not_ask_for_a_password() {
     let locked =
         rhwp::password_crypto::encrypt_hwpx_package(&Package::new().bytes(), b"1234").unwrap();
-    let mut zip = zip::ZipArchive::new(Cursor::new(locked)).unwrap();
-    let mut folder = Package(Vec::new());
-    for index in 0..zip.len() {
-        let mut entry = zip.by_index(index).unwrap();
-        let name = format!("문서/{}", entry.name().unwrap());
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).unwrap();
-        folder.0.push((name, data));
+    let mut folder = Package::read(locked);
+    for (name, _) in &mut folder.0 {
+        name.insert_str(0, "문서/");
     }
     let error = parse_document_with_metadata(&folder.bytes()).err().unwrap();
     let error = error.to_string();

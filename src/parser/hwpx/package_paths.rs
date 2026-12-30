@@ -121,12 +121,15 @@ pub(super) struct Entries {
     exact: HashSet<String>,
     by_path: HashMap<String, Option<String>>,
     by_file: HashMap<String, Option<String>>,
+    /// `BinData/` 파일의 확장자를 뺀 이름.
+    by_stem: HashMap<String, Option<String>>,
 }
 
 impl Entries {
     pub(super) fn new(names: Vec<String>) -> Self {
         let mut by_path = HashMap::new();
         let mut by_file = HashMap::new();
+        let mut by_stem = HashMap::new();
         let mut add = |map: &mut HashMap<String, Option<String>>, key: &str, name: &String| {
             map.entry(key.to_owned())
                 .and_modify(|found| *found = None)
@@ -138,13 +141,27 @@ impl Entries {
             if FILE_FOLDERS.contains(&folder) {
                 add(&mut by_file, file, name);
             }
+            if folder == "bindata" {
+                let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+                add(&mut by_stem, stem, name);
+            }
             add(&mut by_path, &path, name);
         }
         Self {
             exact: names.into_iter().filter(|name| !name.is_empty()).collect(),
             by_path,
             by_file,
+            by_stem,
         }
+    }
+
+    pub(super) fn contains(&self, path: &str) -> bool {
+        self.by_path.contains_key(&key(path))
+    }
+
+    /// 목록에 없는 그림·개체 참조 `id`와 이름이 같은 `BinData/` 파일.
+    pub(super) fn bin_data(&self, id: &str) -> Option<String> {
+        self.by_stem.get(&key(id)).cloned().flatten()
     }
 
     /// 목록의 경로가 가리키는 엔트리 이름. 적힌 그대로, 표기 차이, `Contents/` 기준, 파일 이름 차례로 찾는다.
@@ -235,6 +252,17 @@ impl Entries {
         let found: Vec<Option<String>> = (listed.iter())
             .map(|href| resolved.get(href).cloned().flatten())
             .collect();
+        // 표기만 다른 두 경로가 한 엔트리를 가리키면 한 번만 연다. 똑같이 두 번 적은 구역은 적힌 대로 둔다.
+        let mut spelled = HashMap::new();
+        let ((listed, found), groups): ((Vec<String>, Vec<Option<String>>), Vec<Vec<String>>) =
+            (listed.into_iter().zip(found).zip(groups))
+                .filter(|((href, entry), _)| match entry {
+                    Some(entry) => {
+                        spelled.entry(entry.clone()).or_insert_with(|| href.clone()) == href
+                    }
+                    None => true,
+                })
+                .unzip();
         let loaded = declared.map_or(listed.len(), |count| count.min(listed.len()));
 
         let used: HashSet<&str> = found.iter().flatten().map(String::as_str).collect();
@@ -280,13 +308,19 @@ impl Entries {
             let mut spare_groups = spare_groups.into_iter();
             let candidates = unlisted.iter().filter_map(|(&n, name)| Some((n, (*name)?)));
             let surplus = candidates.clone().count() > wanted;
-            for (number, name) in candidates.take(wanted) {
-                let at = files
-                    .iter()
-                    .position(|(file, _)| section_number(file) > Some(number))
-                    .unwrap_or(files.len());
-                files.insert(at, (name, spare_groups.next().unwrap_or_default()));
+            // 적힌 차례를 지키며, 번호가 더 큰 첫 구역 앞에 끼운다.
+            let mut added = candidates
+                .take(wanted)
+                .map(|(number, name)| (number, (name, spare_groups.next().unwrap_or_default())))
+                .peekable();
+            for file in std::mem::take(&mut files) {
+                let number = section_number(file.0);
+                while let Some((_, part)) = added.next_if(|(n, _)| number > Some(*n)) {
+                    files.push(part);
+                }
+                files.push(file);
             }
+            files.extend(added.map(|(_, part)| part));
             // 남는 본문 파일이 있으면 적힌 구역이 그 가운데 어느 것인지 알 수 없으므로 없다고 알린다.
             if files.len() >= expected && !surplus {
                 missing.clear();
@@ -295,8 +329,9 @@ impl Entries {
         let lost = expected.saturating_sub(files.len()).min(MOST_MISSING);
         if lost > 0 {
             let part = |number: u32| format!("Contents/section{number}.xml");
+            let mut named: HashSet<String> = missing.iter().cloned().collect();
             for (&number, name) in &unlisted {
-                if name.is_none() && !missing.contains(&part(number)) {
+                if name.is_none() && named.insert(part(number)) {
                     missing.push(part(number));
                 }
             }
@@ -306,7 +341,7 @@ impl Entries {
                 if missing.len() >= lost {
                     break;
                 }
-                if !missing.contains(&part(number)) {
+                if named.insert(part(number)) {
                     missing.push(part(number));
                 }
             }

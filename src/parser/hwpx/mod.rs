@@ -546,18 +546,38 @@ fn fill_referenced_shapes(doc_info: &mut crate::model::document::DocInfo, xml: &
 /// 이름 번호와 위치가 어긋난 문서(156532835: `image15, image14, image4, …`)에서
 /// 참조 19개 중 12개가 다른 BinData 로 착지해 그림이 통째로 뒤바뀌었다
 /// (10k HWPX 2,283건 중 34건 오배선 실측). id → 위치+1 맵을 먼저 만들고 각
-/// `binaryItemIDRef` 값을 정확히 한 번만 다시 쓴다. 맵에 없는 참조(BinData
-/// 항목이 아닌 것)는 그대로 둔다.
-fn canonicalize_bin_item_refs(xml: &str, bin_data_items: &[content::PackageItem]) -> String {
-    canonicalize_bin_item_refs_where(xml, bin_data_items, |_| true)
+/// `binaryItemIDRef` 값을 정확히 한 번만 다시 쓴다.
+///
+/// 목록에 없는 참조를 그대로 두면 같은 번호 자리에 놓인 다른 그림을 가리킨다. `BinData/`에 이름이 같은
+/// 파일이 있으면 목록 끝에 더해 잇고, 없으면 빈 참조로 바꾸고 빠진 파일로 알린다.
+fn canonicalize_bin_item_refs(
+    xml: &str,
+    bin_data_items: &mut Vec<content::PackageItem>,
+    entries: &package_paths::Entries,
+) -> String {
+    let mut xml = canonicalize_bin_item_refs_where(xml, bin_data_items, entries, |_| true);
+    if xml.contains("chartIDRef=") {
+        // 차트는 번호가 아니라 경로로 찾으므로 다른 차트와 바뀌지 않는다. 없는 것만 알린다.
+        xml = canonicalize_ref_attr(&xml, "chartIDRef=\"", |_| true, &mut |path| {
+            if !path.is_empty() && !entries.contains(path) {
+                super::partial_read::mark_missing(path, &"파일 안에 없다");
+            }
+            path.to_owned()
+        });
+    }
+    xml
 }
 
 /// header.xml 은 그림 참조(`img`/`image`: 테두리·배경의 그림 채우기, 그림 글머리표)만 정규화한다.
 /// 이 참조도 숫자만 뽑아 쓰므로 매니페스트 이름 번호가 위치와 어긋나면(rhwp 가 내보낸
 /// `image2`…`image12` 처럼 구멍이 있는 이름 포함) 다른 그림을 가리키거나 사라진다.
 /// 글꼴 참조는 매니페스트 ID 를 그대로 찾으므로(`resolve_embedded_font_references`) 두지 않는다.
-fn canonicalize_header_image_refs(xml: &str, bin_data_items: &[content::PackageItem]) -> String {
-    canonicalize_bin_item_refs_where(xml, bin_data_items, |tag| {
+fn canonicalize_header_image_refs(
+    xml: &str,
+    bin_data_items: &mut Vec<content::PackageItem>,
+    entries: &package_paths::Entries,
+) -> String {
+    canonicalize_bin_item_refs_where(xml, bin_data_items, entries, |tag| {
         matches!(tag.rsplit(':').next(), Some("img" | "image"))
     })
 }
@@ -565,38 +585,66 @@ fn canonicalize_header_image_refs(xml: &str, bin_data_items: &[content::PackageI
 /// `binaryItemIDRef` 를 담은 요소 이름이 `rewrite_tag` 를 만족할 때만 다시 쓴다.
 fn canonicalize_bin_item_refs_where(
     xml: &str,
-    bin_data_items: &[content::PackageItem],
+    bin_data_items: &mut Vec<content::PackageItem>,
+    entries: &package_paths::Entries,
     rewrite_tag: impl Fn(&str) -> bool,
 ) -> String {
-    let canonical: HashMap<&str, String> = bin_data_items
+    let name = |index: usize| format!("image{}", index + 1);
+    let mut canonical: HashMap<String, String> = bin_data_items
         .iter()
         .enumerate()
-        .map(|(i, item)| (item.id.as_str(), format!("image{}", i + 1)))
+        .map(|(i, item)| (item.id.clone(), name(i)))
         .collect();
-    if canonical.is_empty() {
-        return xml.to_string();
-    }
-    let mut out = canonicalize_ref_attr(xml, &canonical, "binaryItemIDRef=\"", rewrite_tag);
+    let mut resolve = |id: &str| {
+        if id.is_empty() {
+            return String::new();
+        }
+        if let Some(name) = canonical.get(id) {
+            return name.clone();
+        }
+        let found = match entries.bin_data(id) {
+            Some(href) => {
+                let listed = bin_data_items.iter().position(|item| item.href == href);
+                name(listed.unwrap_or_else(|| {
+                    bin_data_items.push(content::PackageItem {
+                        id: id.to_owned(),
+                        href,
+                        media_type: String::new(),
+                        is_embedded: true,
+                    });
+                    bin_data_items.len() - 1
+                }))
+            }
+            None => {
+                super::partial_read::mark_missing(
+                    &format!("BinData/{id}"),
+                    &"목록에도 파일 안에도 없다",
+                );
+                String::new()
+            }
+        };
+        canonical.insert(id.to_owned(), found.clone());
+        found
+    };
+    let mut out = canonicalize_ref_attr(xml, "binaryItemIDRef=\"", rewrite_tag, &mut resolve);
     if out.contains("imageIDRef=") || out.contains("fileIDRef=") {
         for key in ["fileIDRef=\"", "imageIDRef=\""] {
-            out = canonicalize_ref_attr(&out, &canonical, key, |tag| {
-                tag.rsplit(':').next() == Some("video")
-            });
+            let video = |tag: &str| tag.rsplit(':').next() == Some("video");
+            out = canonicalize_ref_attr(&out, key, video, &mut resolve);
         }
     }
     if out.contains("soundIDRef=") {
-        out = canonicalize_ref_attr(&out, &canonical, "soundIDRef=\"", |tag| {
-            tag.rsplit(':').next() == Some("presentation")
-        });
+        let presentation = |tag: &str| tag.rsplit(':').next() == Some("presentation");
+        out = canonicalize_ref_attr(&out, "soundIDRef=\"", presentation, &mut resolve);
     }
     out
 }
 
 fn canonicalize_ref_attr(
     xml: &str,
-    canonical: &HashMap<&str, String>,
     key: &str,
     rewrite_tag: impl Fn(&str) -> bool,
+    resolve: &mut impl FnMut(&str) -> String,
 ) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
@@ -614,9 +662,10 @@ fn canonicalize_ref_attr(
                 .next()
                 .unwrap_or("")
         });
-        match canonical.get(value).filter(|_| rewrite_tag(tag)) {
-            Some(canon) => out.push_str(canon),
-            None => out.push_str(value),
+        if rewrite_tag(tag) {
+            out.push_str(&resolve(value));
+        } else {
+            out.push_str(value);
         }
         rest = &rest[end..]; // 닫는 따옴표부터 이어 붙인다.
     }
@@ -628,13 +677,17 @@ fn attach_hwpx_master_page(
     reader: &mut reader::HwpxReader,
     section: &mut Section,
     master_page_href: &str,
-    bin_data_items: &[content::PackageItem],
+    bin_data_items: &mut Vec<content::PackageItem>,
+    entries: &package_paths::Entries,
     visibility: &tracked_changes::Visibility,
 ) -> Result<bool, HwpxError> {
     match reader.read_file(master_page_href) {
         Ok(master_page_xml) => {
-            let (xml, projected) =
-                visibility.apply(canonicalize_bin_item_refs(&master_page_xml, bin_data_items));
+            let (xml, projected) = visibility.apply(canonicalize_bin_item_refs(
+                &master_page_xml,
+                bin_data_items,
+                entries,
+            ));
             match section::parse_hwpx_master_page(projected.as_deref().unwrap_or(&xml)) {
                 Ok(master_page) => {
                     section.section_def.master_pages.push(master_page);
@@ -830,7 +883,7 @@ fn parse_hwpx_package(
         .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
         .is_some_and(physical_para_margin_units_from_version);
     let (mut doc_info, doc_properties) = header::parse_hwpx_header_with_plain_margin_units(
-        &canonicalize_header_image_refs(&header_xml, &package_info.bin_data_items),
+        &canonicalize_header_image_refs(&header_xml, &mut package_info.bin_data_items, &entries),
         physical_plain_margin,
     )?;
     use crate::model::document_compatibility::DocumentCompatibility;
@@ -917,28 +970,6 @@ fn parse_hwpx_package(
             });
     }
 
-    // BinData 목록을 DocInfo에 등록
-    // [Task #873] isEmbeded="0" 인 외부 file 참조 (예: HWP3 → HWPX 변환본 의 절대 경로)
-    // 는 BinDataType::Link + abs_path 로 등록. 이후 populate_link_image_paths (parser/mod.rs)
-    // 가 Picture.external_path 설정 → Task #741 fallback 로 같은 dir 영역 image load.
-    for (i, item) in package_info.bin_data_items.iter().enumerate() {
-        let ext = hwpx_bin_data_extension(item);
-        let (data_type, abs_path) = if is_internal_ole_package_item(item) {
-            (BinDataType::Storage, None)
-        } else if item.is_embedded {
-            (BinDataType::Embedding, None)
-        } else {
-            (BinDataType::Link, Some(item.href.clone()))
-        };
-        doc_info.bin_data_list.push(BinData {
-            data_type,
-            storage_id: (i + 1) as u16,
-            extension: Some(ext),
-            abs_path,
-            ..Default::default()
-        });
-    }
-
     // 4. section*.xml → Section 변환
     //
     // [#4916 계열] rhwp 자기 산출 HWPX(HWP5-origin 마커)는 각주·미주 subList
@@ -1015,7 +1046,8 @@ fn parse_hwpx_package(
             .map(|_| crate::model::hwp3_page_ownership::digest(section_xml.as_bytes()));
         let (section_xml, projected_xml) = tracking_visibility.apply(canonicalize_bin_item_refs(
             &section_xml,
-            &package_info.bin_data_items,
+            &mut package_info.bin_data_items,
+            &entries,
         ));
         let can_restore_page_ownership = projected_xml.is_none();
         let section_xml = projected_xml.unwrap_or(section_xml);
@@ -1043,9 +1075,14 @@ fn parse_hwpx_package(
                     resolve_master_page_hrefs(&master_page_refs, &package_info.master_page_items);
                 let section_master_pages = package_info.section_master_page_files.get(section_idx);
                 let mut unlisted_master_pages = Vec::new();
+                let mut master_page_seen: HashSet<String> = master_page_hrefs
+                    .iter()
+                    .map(|href| href.to_string())
+                    .collect();
                 for missing_ref in missing_master_page_refs {
                     let part = format!("Contents/{missing_ref}.xml");
                     match entries.resolve(&part) {
+                        Some(name) if !master_page_seen.insert(name.clone()) => {}
                         Some(name) => unlisted_master_pages.push(name),
                         // 아래에서 구역과 함께 적힌 바탕쪽을 대신 붙인다.
                         None if section_master_pages.is_some_and(|files| !files.is_empty()) => {}
@@ -1063,7 +1100,8 @@ fn parse_hwpx_package(
                         &mut reader,
                         &mut section,
                         master_page_href,
-                        &package_info.bin_data_items,
+                        &mut package_info.bin_data_items,
+                        &entries,
                         &tracking_visibility,
                     )? {
                         attached_master_page_count += 1;
@@ -1079,7 +1117,8 @@ fn parse_hwpx_package(
                                     &mut reader,
                                     &mut section,
                                     master_page_href,
-                                    &package_info.bin_data_items,
+                                    &mut package_info.bin_data_items,
+                                    &entries,
                                     &tracking_visibility,
                                 )?;
                             }
@@ -1118,6 +1157,28 @@ fn parse_hwpx_package(
     // [Task #1608] (제거) 과거 Task #554 의 HWP3-origin tolerance 부여는
     // head version == "1.4" 오탐지로 네이티브 HWPX 전반에 부당 적용되어 삭제했다.
     // 상세 사유는 위 hwpml_version 파싱부 주석 참조.
+
+    // BinData 목록을 DocInfo에 등록. 구역을 읽으며 목록에 없던 그림이 더해지므로 그 뒤에 한다.
+    // [Task #873] isEmbeded="0" 인 외부 file 참조 (예: HWP3 → HWPX 변환본 의 절대 경로)
+    // 는 BinDataType::Link + abs_path 로 등록. 이후 populate_link_image_paths (parser/mod.rs)
+    // 가 Picture.external_path 설정 → Task #741 fallback 로 같은 dir 영역 image load.
+    for (i, item) in package_info.bin_data_items.iter().enumerate() {
+        let ext = hwpx_bin_data_extension(item);
+        let (data_type, abs_path) = if is_internal_ole_package_item(item) {
+            (BinDataType::Storage, None)
+        } else if item.is_embedded {
+            (BinDataType::Embedding, None)
+        } else {
+            (BinDataType::Link, Some(item.href.clone()))
+        };
+        doc_info.bin_data_list.push(BinData {
+            data_type,
+            storage_id: (i + 1) as u16,
+            extension: Some(ext),
+            abs_path,
+            ..Default::default()
+        });
+    }
 
     // 5. BinData 이미지 등록 (지연 로딩)
     //
@@ -1424,16 +1485,55 @@ mod tests {
 
     #[test]
     fn presentation_and_video_references_use_full_manifest_ids_in_package_order() {
-        let items = ["audio2", "video1", "image1"].map(|id| content::PackageItem {
-            id: id.into(),
-            href: format!("BinData/{id}"),
-            media_type: String::new(),
-            is_embedded: true,
-        });
+        let mut items = ["audio2", "video1", "image1"]
+            .map(|id| content::PackageItem {
+                id: id.into(),
+                href: format!("BinData/{id}"),
+                media_type: String::new(),
+                is_embedded: true,
+            })
+            .to_vec();
         let xml = r#"<hp:presentation soundIDRef="audio2"/><hp:video fileIDRef="video1" imageIDRef="image1"/><hp:other soundIDRef="audio2"/>"#;
         assert_eq!(
-            canonicalize_bin_item_refs(xml, &items),
+            canonicalize_bin_item_refs(xml, &mut items, &package_paths::Entries::new(Vec::new())),
             r#"<hp:presentation soundIDRef="image1"/><hp:video fileIDRef="image2" imageIDRef="image3"/><hp:other soundIDRef="audio2"/>"#
+        );
+    }
+
+    #[test]
+    fn unlisted_references_find_their_file_or_point_at_nothing() {
+        let mut items = vec![content::PackageItem {
+            id: "image7".into(),
+            href: "BinData/image7.png".into(),
+            media_type: String::new(),
+            is_embedded: true,
+        }];
+        let names = ["BinData/image7.png", "BinData/ole2.ole", "Chart/chart1.xml"];
+        let entries = package_paths::Entries::new(names.map(String::from).to_vec());
+        let scope = super::super::partial_read::Scope::enter();
+        let xml = r#"<hc:img binaryItemIDRef="image1"/><hc:img binaryItemIDRef=""/><hp:ole binaryItemIDRef="ole2"/><hp:video fileIDRef="video1" imageIDRef="image7"/><hp:presentation soundIDRef="sound1"/><hp:chart chartIDRef="Chart/chart1.xml"/><hp:chart chartIDRef="Chart/chart2.xml"/>"#;
+        assert_eq!(
+            canonicalize_bin_item_refs(xml, &mut items, &entries),
+            r#"<hc:img binaryItemIDRef=""/><hc:img binaryItemIDRef=""/><hp:ole binaryItemIDRef="image2"/><hp:video fileIDRef="" imageIDRef="image1"/><hp:presentation soundIDRef=""/><hp:chart chartIDRef="Chart/chart1.xml"/><hp:chart chartIDRef="Chart/chart2.xml"/>"#
+        );
+        assert_eq!(items[1].href, "BinData/ole2.ole");
+        assert_eq!(
+            scope.missing_parts(),
+            [
+                "BinData/image1",
+                "BinData/video1",
+                "BinData/sound1",
+                "Chart/chart2.xml"
+            ]
+        );
+        // 머리 정보는 그림만 바꾸고 글꼴은 그대로 둔다.
+        assert_eq!(
+            canonicalize_header_image_refs(
+                r#"<hc:img binaryItemIDRef="image1"/><hh:font binaryItemIDRef="font1"/>"#,
+                &mut items,
+                &entries,
+            ),
+            r#"<hc:img binaryItemIDRef=""/><hh:font binaryItemIDRef="font1"/>"#
         );
     }
 
