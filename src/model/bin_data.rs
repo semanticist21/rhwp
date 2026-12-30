@@ -524,6 +524,28 @@ pub(crate) fn link_slot() -> BinDataContent {
     }
 }
 
+/// 스트림이 없거나 읽지 못한 자료의 자리. 자리를 비우면 뒤 그림이 한 칸씩 밀려 다른 그림을 보이고, 새로 넣은 그림이
+/// 이 그림에도 나타난다.
+pub(crate) fn missing_slot(id: u16, extension: &str) -> BinDataContent {
+    BinDataContent {
+        id,
+        data: BinDataBytes::Loaded(Vec::new()),
+        extension: extension.to_string(),
+    }
+}
+
+/// 레코드만 있고 자료가 없는 자리([`missing_slot`])인가.
+fn is_missing_slot(content: &BinDataContent, list: &[BinData]) -> bool {
+    content.id != 0
+        && matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+        && list.iter().any(|record| record.storage_id == content.id)
+}
+
+/// 저장할 스트림(HWP)·ZIP 항목(HWPX)이 없는 콘텐츠인가. 연결 그림과 자료가 없는 자리다.
+pub(crate) fn has_no_stream(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
+    is_missing_slot(content, list) || is_link_content(content, index, list)
+}
+
 /// 저장 ID가 없는 빈 외부 링크는 삭제할 때 레코드 순번으로 구분한다.
 pub(crate) fn is_link_slot(content: &BinDataContent, record: Option<&BinData>) -> bool {
     content.id == 0
@@ -553,7 +575,7 @@ pub(crate) fn link_content_matches_record(
 /// 없어 0 이고, HWP3 연결 레코드는 그림 번호를 저장 id 로 갖지만 자리 항목은 id 0 이다(devel
 /// `296ae9446`). HWP5 연결 레코드 자리에 순번 id 로 읽어 둔 바이트, 저장 id 로 연결 레코드를
 /// 가리키는 콘텐츠도 연결에 딸린다.
-pub(crate) fn is_link_content(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
+fn is_link_content(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
     let same_slot = list
         .get(index)
         .is_some_and(|record| link_content_matches_record(content, index, record));
@@ -600,19 +622,33 @@ pub(crate) fn append_index(contents: &[BinDataContent], records: &[BinData]) -> 
     contents.len() - contents.iter().rev().take_while(is_chart_part).count()
 }
 
-/// 새 자료 `count`개가 실릴 자리를 가리키던 참조를 비운다. 차트 파트 앞에 실으면 그 자리는 차트 파트의 것이었다.
-/// 자료가 없는 그림의 번호가 그 자리와 겹치면 새 그림이 그 그림에도 나타난다.
+/// 새 자료 `count`개가 실릴 자리를 가리키던 참조를 비운다. 자료가 없는 그림의 번호가 그 자리와 겹치면 새 그림이 그
+/// 그림에도 나타나고 그대로 저장된다. 차트 파트 앞에 실으면 그 자리는 차트 파트의 것이었다.
 pub(crate) fn release_append_slots(document: &mut super::document::Document, count: usize) {
-    let at = append_index(&document.bin_data_content, &document.doc_info.bin_data_list);
-    if count == 0 || at == document.bin_data_content.len() {
-        return;
+    use crate::document_core::{visit_bin_data_refs, DocumentCore, RawRecord};
+    let contents = &document.bin_data_content;
+    let at = append_index(contents, &document.doc_info.bin_data_list);
+    // 순번이 목록을 벗어나면 저장 번호로 찾는다. 그렇게 찾던 자료는 제 순번으로 옮긴다.
+    let released: std::collections::BTreeMap<u16, u16> = (at + 1..=at + count)
+        .filter_map(|id| u16::try_from(id).ok())
+        .map(|id| {
+            let own = content_index(contents, id).filter(|&index| index < at);
+            (id, own.map_or(0, |index| index as u16 + 1))
+        })
+        .collect();
+    let mut raw_masters = std::collections::BTreeSet::new();
+    visit_bin_data_refs(document, &mut |id, raw| {
+        if let (RawRecord::MasterPages(section), true) = (raw, released.contains_key(id)) {
+            raw_masters.insert(section);
+        }
+    });
+    // 원본 레코드로 저장하는 바탕쪽은 모델로 저장해야 바꾼 번호가 실린다.
+    for section in raw_masters {
+        let _ = DocumentCore::release_raw_master_pages_in_document(document, section);
     }
-    let taken = at + 1..=at + count;
-    crate::document_core::converters::hwpx_to_hwp::remap_bin_refs_in_doc(document, &|id| {
-        if taken.contains(&usize::from(id)) {
-            0
-        } else {
-            id
+    visit_bin_data_refs(document, &mut |id, _| {
+        if let Some(own) = released.get(id) {
+            *id = *own;
         }
     });
 }

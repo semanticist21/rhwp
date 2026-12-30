@@ -97,10 +97,15 @@ impl Pool<'_> {
         Ok(value)
     }
 
-    fn load(&mut self, content: &BinDataContent) -> Result<Arc<[u8]>, HwpError> {
+    fn read(&mut self, content: &BinDataContent) -> Result<Arc<[u8]>, HwpError> {
         let bytes = content.data.load_limited_shared(self.remaining)
             .ok_or_else(|| invalid(format!("storage {}: binary byte budget exceeded, unavailable bytes, or resolver lacks bounded reads", content.id)))?;
         self.remaining -= bytes.len();
+        Ok(bytes)
+    }
+
+    fn load(&mut self, content: &BinDataContent) -> Result<Arc<[u8]>, HwpError> {
+        let bytes = self.read(content)?;
         if bytes.is_empty() {
             return Err(invalid(format!(
                 "storage {} has empty binary payload",
@@ -224,7 +229,8 @@ impl Pool<'_> {
             let existing = if let Some(existing) = self.target_bytes.get(&i) {
                 existing.clone()
             } else {
-                let existing = self.load(target_content)?;
+                // 자료가 없는 자리는 비어 있어 들일 그림과 같지 않다.
+                let existing = self.read(target_content)?;
                 self.target_bytes.insert(i, existing.clone());
                 existing
             };

@@ -240,69 +240,135 @@ fn pictures_are_pasted_into_a_document_with_charts() {
     }
 }
 
-/// 자료가 없는 그림의 번호가 차트 파트의 순번과 겹쳐도, 새로 넣거나 붙인 그림이 그 그림에 나타나지 않는다.
+/// 그림 하나를 첫 문단 앞에 넣는다.
+fn insert(doc: &mut HwpDocument, image: &[u8], size: u32) {
+    doc.insert_picture_native(
+        0,
+        0,
+        0,
+        &[],
+        image,
+        size,
+        size,
+        32,
+        32,
+        "png",
+        "",
+        None,
+        None,
+    )
+    .unwrap();
+}
+
+/// 그림 하나를 새 그림으로 들이는 세 길. 넣기, 앱 안의 붙이기, 다른 문서 내용 붙이기.
+fn add(doc: &mut HwpDocument, way: usize, image: &[u8], size: u32) {
+    if way == 0 {
+        return insert(doc, image, size);
+    }
+    let mut source = blank();
+    insert(&mut source, image, size);
+    if way == 2 {
+        let foreign = source.document().clone();
+        doc.paste_foreign_document_native(0, 0, 0, foreign).unwrap();
+        return;
+    }
+    source.copy_selection_native(0, 0, 0, 0, 1).unwrap();
+    let fragment = HwpDocument::from_bytes(&source.export_clipboard_native().unwrap()).unwrap();
+    doc.import_clipboard_native(fragment.document()).unwrap();
+    doc.paste_internal_native(0, 0, 0).unwrap();
+}
+
+/// 폭마다 그 그림이 보이는 바이트. 자료가 없으면 `None`이다.
+fn shown(doc: &HwpDocument) -> Vec<(u32, Option<Vec<u8>>)> {
+    let mut shown: Vec<_> = pictures(doc)
+        .into_iter()
+        .map(|(_, _, picture)| {
+            let bytes = doc.get_bin_data_image_data_native(picture.image_attr.bin_data_id);
+            let bytes = bytes.ok().filter(|bytes| !bytes.is_empty());
+            (picture.common.width, bytes)
+        })
+        .collect();
+    shown.sort();
+    shown
+}
+
+/// 문서와 두 형식으로 저장해 다시 연 문서.
+fn with_saved(doc: &HwpDocument) -> Vec<(&'static str, Vec<(u32, Option<Vec<u8>>)>)> {
+    let hwp = doc.export_hwp_with_adapter_snapshot().unwrap();
+    let hwpx = doc.export_hwpx_native().unwrap();
+    vec![
+        ("문서", shown(doc)),
+        ("HWP", shown(&HwpDocument::from_bytes(&hwp).unwrap())),
+        ("HWPX", shown(&HwpDocument::from_bytes(&hwpx).unwrap())),
+    ]
+}
+
+/// 자료가 없는 그림의 번호가 다음에 실릴 자리나 차트 파트의 순번과 겹쳐도, 새로 넣거나 붙인 그림이 그 그림에
+/// 나타나지 않는다.
 #[test]
 fn a_picture_without_data_does_not_take_the_next_picture() {
     const CHART: &[u8] = include_bytes!("../fixtures/chart_blank_value/filled.hwpx");
     const OTHER: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
     const NEW: u32 = 3000;
-    let insert = |doc: &mut HwpDocument, image: &[u8], size: u32| {
-        let out = doc.insert_picture_native(
-            0,
-            0,
-            0,
-            &[],
-            image,
-            size,
-            size,
-            32,
-            32,
-            "png",
-            "",
-            None,
-            None,
-        );
-        out.unwrap();
-    };
-    // 새 그림만 제 바이트를 보이고, 차트 문서에 있던 것까지 나머지 둘은 비어 있다.
-    let assert_only_new = |doc: &HwpDocument, name: &str| {
-        let found = pictures(doc);
-        assert_eq!(found.len(), 3, "{name}");
-        for (_, _, picture) in found {
-            let bytes = doc.get_bin_data_image_data_native(picture.image_attr.bin_data_id);
-            let shown = bytes.is_ok_and(|bytes| bytes == PNG);
-            assert_eq!(shown, picture.common.width == NEW, "{name}");
-        }
-    };
-    let mut fragment = blank();
-    insert(&mut fragment, PNG, NEW);
-    fragment.copy_selection_native(0, 0, 0, 0, 1).unwrap();
-    let fragment = HwpDocument::from_bytes(&fragment.export_clipboard_native().unwrap()).unwrap();
-    for paste in [false, true] {
-        let mut target = HwpDocument::from_bytes(CHART).unwrap();
-        insert(&mut target, OTHER, 2400);
-        let next = target.document().doc_info.bin_data_list.len() as u16 + 1;
-        for paragraph in &mut target.document_mut().sections[0].paragraphs {
-            for control in &mut paragraph.controls {
-                if let Control::Picture(picture) = control {
-                    picture.image_attr.bin_data_id = next;
+    let own = blank();
+    for (kind, bytes) in [
+        ("차트", CHART.to_vec()),
+        ("HWP", own.export_hwp_with_adapter_snapshot().unwrap()),
+        ("HWPX", own.export_hwpx_native().unwrap()),
+    ] {
+        for way in 0..3 {
+            let mut target = HwpDocument::from_bytes(&bytes).unwrap();
+            insert(&mut target, OTHER, 2400);
+            let next = target.document().doc_info.bin_data_list.len() as u16 + 1;
+            for paragraph in &mut target.document_mut().sections[0].paragraphs {
+                for control in &mut paragraph.controls {
+                    if let Control::Picture(picture) = control {
+                        picture.image_attr.bin_data_id = next;
+                    }
                 }
             }
+            let mut want: Vec<_> = pictures(&target)
+                .iter()
+                .map(|(_, _, picture)| (picture.common.width, None))
+                .collect();
+            add(&mut target, way, PNG, NEW);
+            want.push((NEW, Some(PNG.to_vec())));
+            want.sort();
+            for (step, found) in with_saved(&target) {
+                assert_eq!(found, want, "{kind} 길 {way} {step}");
+            }
         }
-        if paste {
-            target.import_clipboard_native(fragment.document()).unwrap();
-            target.paste_internal_native(0, 0, 0).unwrap();
-        } else {
-            insert(&mut target, PNG, NEW);
+    }
+}
+
+/// 스트림이 빠진 HWP에서도 그림은 제 번호의 자료를 보인다. 빠진 그림은 비어 있고, 뒤 그림과 새로 넣은 그림은 제 것을
+/// 보이며 저장해도 같다.
+#[test]
+fn a_missing_picture_stream_keeps_its_place() {
+    const OTHER: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
+    let mut source = blank();
+    insert(&mut source, OTHER, 2400);
+    insert(&mut source, PNG, 2700);
+    for (missing, first, second) in [(1, None, Some(PNG)), (2, Some(OTHER), None)] {
+        let saved = source.export_hwp_with_adapter_snapshot().unwrap();
+        let mut container = cfb::CompoundFile::open(std::io::Cursor::new(saved)).unwrap();
+        container
+            .remove_stream(format!("/BinData/BIN{missing:04X}.png"))
+            .unwrap();
+        let broken = container.into_inner().into_inner();
+        let own = |bytes: Option<&[u8]>| bytes.map(<[u8]>::to_vec);
+        let mut want = vec![(2400, own(first)), (2700, own(second))];
+        let opened = HwpDocument::from_bytes(&broken).unwrap();
+        for (step, found) in with_saved(&opened) {
+            assert_eq!(found, want, "{missing}번 {step}");
         }
-        let name = format!("붙이기 {paste}");
-        assert_only_new(&target, &name);
-        for saved in [
-            target.export_hwp_with_adapter_snapshot().unwrap(),
-            target.export_hwpx_native().unwrap(),
-        ] {
-            let reopened = HwpDocument::from_bytes(&saved).unwrap();
-            assert_only_new(&reopened, &format!("{name} 저장"));
+        want.push((3000, own(Some(OTHER))));
+        for way in 0..3 {
+            let mut target = HwpDocument::from_bytes(&broken).unwrap();
+            add(&mut target, way, OTHER, 3000);
+            for (step, found) in with_saved(&target) {
+                assert_eq!(found, want, "{missing}번 길 {way} {step}");
+            }
         }
     }
 }

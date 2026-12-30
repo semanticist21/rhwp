@@ -359,9 +359,9 @@ impl SerializeContext {
         // 매니페스트 이름은 종류와 storage_id로 정한다. 다시 읽을 때는 이 이름 전체를
         // 매니페스트에서 찾아 순번으로 바꾼다. 연결 파일 때문에 저장 번호에 빈자리가 있어도 같다.
         for (index, bd) in doc.bin_data_content.iter().enumerate() {
-            // 연결 레코드 자리 항목은 BinData 가 아니다 — 아래 bin_data_list 루프가
+            // 연결 그림과 자료가 없는 자리는 ZIP 항목이 없다 — 아래 bin_data_list 루프가
             // 외부 참조로 처리한다.
-            if crate::model::bin_data::is_link_content(bd, index, &doc.doc_info.bin_data_list) {
+            if crate::model::bin_data::has_no_stream(bd, index, &doc.doc_info.bin_data_list) {
                 continue;
             }
             // [#3546] OOXML 차트 파트(HWPX 파서가 60000+N 으로 주입)는 BinData 가
