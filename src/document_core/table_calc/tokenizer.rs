@@ -1,6 +1,6 @@
 //! 계산식 토크나이저: 문자열 → 토큰 스트림
 
-use super::evaluator::{formula_references, TableContext};
+use super::evaluator::{formula_references, is_list_function, only_cell_is_missing, TableContext};
 use std::ops::Range;
 
 /// 와일드카드 행을 나타내는 내부 센티널 값. 실제 행 번호(1부터 시작)와
@@ -239,6 +239,14 @@ pub(crate) fn formula_after_row_removal(
         let column = text.iter().take_while(|ch| !ch.is_ascii_digit());
         format!("{}{}", column.collect::<String>(), row + 1)
     };
+    // 없어진 셀 하나만 받은 함수는 한컴처럼 오류여야 한다. 표 바로 아래의 없는 행을 가리키게 한다.
+    if !refers_back && only_cell_is_missing(formula, ctx, &|_, row| above[row] < above[row + 1]) {
+        let at = (tokens.iter()).position(|(token, _)| matches!(token, Token::CellRef(..)))?;
+        let past_end = rewritten(at, above[ctx.row_count]);
+        let mut moved = chars.clone();
+        moved.splice(tokens[at].1.clone(), past_end.chars());
+        return (moved != chars).then(|| moved.into_iter().collect());
+    }
     let span =
         |tokens_in: &Range<usize>| tokens[tokens_in.start].1.start..tokens[tokens_in.end - 1].1.end;
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
@@ -376,10 +384,7 @@ fn skipping_call(
     let Some(Token::Function(function)) = token(name) else {
         return None;
     };
-    if !matches!(
-        function.as_str(),
-        "SUM" | "AVERAGE" | "AVG" | "PRODUCT" | "MIN" | "MAX" | "COUNT"
-    ) {
+    if !is_list_function(function) {
         return None;
     }
     let mut args = Vec::new();
@@ -520,6 +525,11 @@ mod tests {
             ("=SUM(A2:A2,B3)", Some("=SUM(B2)")),
             ("=SUM(A2,A5:C5)", Some("=0")),
             ("=MIN(A2, A5)+MAX(A2)", Some("=MIN()+MAX()")),
+            // 없어진 셀 하나만 받은 식은 표 아래의 없는 행을 가리켜 오류가 된다.
+            ("=SUM(A2)", Some("=SUM(A5)")),
+            ("=+count((a5))", Some("=+count((a5))")),
+            ("=PRODUCT(+B2)", Some("=PRODUCT(+B5)")),
+            ("=MAX(A3)", Some("=MAX(A2)")),
             ("=COUNT(A2)+AVG(A2:C2)+PRODUCT(A5,A2)", Some("=0+0+1")),
         ] {
             let ctx = TableContext {
@@ -537,9 +547,12 @@ mod tests {
             // 지운 행의 셀에는 값이 없다. 고친 식의 값이나 오류가 고치기 전과 같다.
             let value = |col: usize, row: usize| Some((row * 10 + col + 2) as f64);
             let kept = [0, 2, 3, 5];
+            let missing = only_cell_is_missing(formula, &ctx, &|_, row| kept.contains(&row));
             let before = evaluate_formula(formula, &ctx, &|col, row| {
                 kept.contains(&row).then(|| value(col, row)).flatten()
-            });
+            })
+            .ok()
+            .filter(|_| !missing);
             let after_ctx = TableContext {
                 row_count: 4,
                 current_row: 3,
@@ -550,7 +563,7 @@ mod tests {
                 &after_ctx,
                 &|col, row| value(col, kept[row]),
             );
-            assert_eq!(before.ok(), after.ok(), "{formula} 값");
+            assert_eq!(before, after.ok(), "{formula} 값");
         }
         // 값을 내지 않는 식은 지운 행의 자리를 덮던 윗행의 병합 셀을 계속 참조한다. 식은 0부터 0·3행에 있다.
         for (current_row, formula, want) in [

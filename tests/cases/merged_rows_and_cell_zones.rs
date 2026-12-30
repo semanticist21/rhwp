@@ -302,6 +302,47 @@ fn a_zone_around_a_merged_cell_keeps_or_goes_like_hancom() {
     }
 }
 
+/// 영역의 가장자리를 가로질러 합치면 행이 없어지지 않아도 영역이 없어지고, 영역 안에서 합치거나 영역의 행을 지우면
+/// 남은 자리에 남는다.
+#[test]
+fn a_merge_across_the_edge_of_a_zone_drops_it_like_hancom() {
+    let low = (2, 0, 3, 1);
+    let cases: [(&str, Area, &[Area]); 7] = [
+        ("zp-after", low, &[(1, 0, 2, 0), (1, 1, 2, 1), (1, 2, 2, 2)]),
+        (
+            "zq-after",
+            (3, 0, 4, 1),
+            &[(1, 0, 3, 0), (1, 1, 3, 1), (1, 2, 3, 2)],
+        ),
+        ("zw-after", low, &[(1, 0, 2, 2)]),
+        ("zr1", low, &[(1, 0, 2, 0)]),
+        ("zr2", low, &[(1, 0, 2, 0), (1, 1, 2, 1)]),
+        ("zr3", low, &[(3, 0, 4, 0), (3, 1, 4, 1), (3, 2, 4, 2)]),
+        (
+            "zr4",
+            (1, 0, 3, 1),
+            &[(1, 0, 2, 0), (1, 1, 2, 1), (1, 2, 2, 2)],
+        ),
+    ];
+    for (after, painted, merged) in cases {
+        let (mut core, para, path) = new_table(5, 3);
+        zone(&mut core, para, &path, painted, RED);
+        for &area in merged {
+            merge(&mut core, para, &path, area);
+        }
+        assert_eq!(spans(&core), spans(&hancom(after).0), "{after}");
+        assert_saves(&core, after);
+    }
+    for (after, row) in [("zd1", 2), ("zd2", 3)] {
+        let (mut core, para, path) = new_table(5, 3);
+        zone(&mut core, para, &path, low, RED);
+        core.delete_table_row_native(0, para, path[0].0, row)
+            .unwrap();
+        assert_eq!(spans(&core), spans(&hancom(after).0), "{after}");
+        assert_saves(&core, after);
+    }
+}
+
 #[test]
 fn splitting_a_merged_cell_grows_a_surviving_zone_like_hancom() {
     for (before, after) in [("c1-0", "c5-split"), ("c5-wundo", "c5-wsplit")] {
@@ -932,7 +973,7 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
     };
     let want = [
         ("=MIN(A4)+COUNT(B4)", "11"),
-        ("=MAX()", "잘못된 계산식"),
+        ("=MAX(A7)", "잘못된 계산식"),
         ("=A4+B4", "30"),
         ("=PRODUCT(B4)", "20"),
     ]
@@ -987,6 +1028,69 @@ fn formulas_of_an_old_hwp_that_refer_back_get_no_number() {
         .collect();
     let wrong = "잘못된 계산식";
     assert_eq!(texts, [wrong, wrong, wrong, wrong, "50", "51", "712"]);
+}
+
+/// 한글 2024는 A4만 받은 여섯 함수가 가리키던 셀이 없으면(행을 지움, 윗셀에 합침, 표 밖 주소) 식의 글은 두고 다시
+/// 계산할 때 "잘못된 계산식"을 쓴다. 표본은 한글에서 그렇게 고쳐 저장한 파일이다.
+#[test]
+fn a_function_whose_only_cell_is_gone_is_an_error_like_hancom() {
+    const NAMES: [&str; 6] = ["SUM", "AVG", "COUNT", "PRODUCT", "MIN", "MAX"];
+    let check = |core: &mut DocumentCore, para: usize, control: usize, label: &str| {
+        core.recalculate_table_formulas(0, para, control, None, true)
+            .unwrap();
+        let bytes = core.export_hwp_native().unwrap();
+        for core in [&*core, &DocumentCore::from_bytes(&bytes).unwrap()] {
+            let mut found = Vec::new();
+            tables(&core.document().sections[0].paragraphs, &mut found);
+            for cell in &found[0].cells[1..7] {
+                assert_eq!(cell.paragraphs[0].text, "잘못된 계산식", "{label}");
+            }
+        }
+    };
+    for name in ["f-del", "f-mrg", "f-never"] {
+        for ext in ["hwp", "hwpx"] {
+            let file = format!("{name}.{ext}");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/formula_missing_cell_hancom2024")
+                .join(&file);
+            let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+            let (para, control) = (core.document().sections[0].paragraphs.iter().enumerate())
+                .find_map(|(para, p)| {
+                    let table = |c: &Control| matches!(c, Control::Table(_));
+                    Some((para, p.controls.iter().position(table)?))
+                })
+                .unwrap();
+            check(&mut core, para, control, &file);
+        }
+    }
+    // 같은 편집을 앱에서 한 표. 합친 셀이 두 줄에 걸쳐 A4 행이 남아도 A4에서 시작하는 셀은 없다.
+    type Edit = fn(&mut DocumentCore, usize, &Path);
+    let edits: [(&str, Edit); 3] = [
+        ("행 지우기", |core, para, path| {
+            core.delete_table_row_native(0, para, path[0].0, 3).unwrap();
+        }),
+        ("줄마다 합치기", |core, para, path| {
+            for col in 0..7 {
+                merge(core, para, path, (2, col, 3, col));
+            }
+        }),
+        ("A칸만 합치기", |core, para, path| {
+            merge(core, para, path, (2, 0, 3, 0));
+        }),
+    ];
+    for (label, edit) in edits {
+        let (mut core, para, path) = new_table(4, 7);
+        let control = path[0].0;
+        core.insert_text_in_cell_native(0, para, control, 21, 0, 0, "5")
+            .unwrap();
+        for (index, name) in NAMES.iter().enumerate() {
+            let formula = format!("={name}(A4)");
+            core.set_table_cell_formula(0, para, control, index + 1, &formula, "%g")
+                .unwrap();
+        }
+        edit(&mut core, para, &path);
+        check(&mut core, para, control, label);
+    }
 }
 
 /// 칸을 지워 좁아진 병합 셀의 글은 새 너비로 다시 짠다. 옛 너비의 줄이 남으면 글이 셀을 넘친다.

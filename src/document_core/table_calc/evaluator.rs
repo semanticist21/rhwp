@@ -18,10 +18,41 @@ pub(crate) const DIVIDE_BY_ZERO: &str = "0으로 나눌 수 없음";
 /// 결과가 유한한 숫자가 아닌 계산식(SQRT(-1)·LN(0) 등)의 오류.
 pub(crate) const NOT_FINITE: &str = "계산 결과가 유한한 숫자가 아닙니다";
 
+/// 없는 셀 하나만 받은 목록 함수의 오류(`only_cell_is_missing`).
+pub(crate) const MISSING_CELL: &str = "계산식이 가리키는 셀이 없습니다";
+
 /// 구문·참조는 맞지만 값을 낼 수 없는 계산식인가. 한/글 12.30은 1/0·MOD(5,0)·SQRT(-1)·LN(0)·
 /// ASIN(2)를 모두 셀에 "잘못된 계산식"으로 쓴다.
 pub(crate) fn is_invalid_result_error(error: &str) -> bool {
-    error == DIVIDE_BY_ZERO || error == NOT_FINITE
+    error == DIVIDE_BY_ZERO || error == NOT_FINITE || error == MISSING_CELL
+}
+
+/// 셀 주소를 여럿 받고 빈 셀을 건너뛰는 함수인가.
+pub(crate) fn is_list_function(name: &str) -> bool {
+    matches!(
+        name,
+        "SUM" | "AVERAGE" | "AVG" | "PRODUCT" | "MIN" | "MAX" | "COUNT"
+    )
+}
+
+/// 식 전체가 셀 주소 하나만 받은 목록 함수이고, 그 자리에서 시작하는 셀이 없는가(`exists`는 0부터 센 (열, 행)).
+/// 한글 2024는 `=SUM(A4)`의 A4 행을 지웠거나, A4를 윗셀에 합쳤거나, A4가 표 밖이면 다시 계산할 때 여섯 함수 모두
+/// "잘못된 계산식"을 쓴다. 범위·여러 인수·다른 식 안의 함수는 재지 않아 넣지 않는다.
+pub(crate) fn only_cell_is_missing(
+    formula: &str,
+    ctx: &TableContext,
+    exists: &dyn Fn(usize, usize) -> bool,
+) -> bool {
+    let Some(FormulaNode::FuncCall { name, args }) = parse_formula(formula) else {
+        return false;
+    };
+    match args.as_slice() {
+        // 0행은 표 밖의 셀이 아니라 잘못 쓴 주소다.
+        [FormulaNode::CellRef { col, row }] if is_list_function(&name) && *row != 0 => {
+            !resolve_cell_ref(col, *row, ctx).is_ok_and(|(col, row)| exists(col, row))
+        }
+        _ => false,
+    }
 }
 
 /// 평가 중 셀을 읽는 두 함수와 함수 결과 반올림 여부.
@@ -458,7 +489,7 @@ fn eval_function(
 
 fn validate_function_args(name: &str, count: usize) -> Result<(), String> {
     let expected = match name {
-        "SUM" | "AVERAGE" | "AVG" | "PRODUCT" | "MIN" | "MAX" | "COUNT" => None,
+        name if is_list_function(name) => None,
         "ABS" | "SQRT" | "EXP" | "LN" | "LOG" | "LOG10" | "SIN" | "COS" | "TAN" | "ASIN"
         | "ACOS" | "ATAN" | "DEGTORAD" | "RADIAN" | "RADTODEG" | "SIGN" | "INT" | "CEILING"
         | "FLOOR" | "TRUNC" => Some(1),

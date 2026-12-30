@@ -16,8 +16,9 @@ use crate::document_core::queries::field_query::{
 };
 use crate::document_core::table_calc::{
     evaluate_formula_in_table, format_formula_result, formula_after_row_removal, formula_command,
-    formula_references, is_invalid_result_error, normalize_formula, split_formula_command,
-    tokenize, DirectionKind, TableContext, Token, FORMULA_FIELD_PROP, INVALID_RESULT_TEXT,
+    formula_references, is_invalid_result_error, normalize_formula, only_cell_is_missing,
+    split_formula_command, tokenize, DirectionKind, TableContext, Token, FORMULA_FIELD_PROP,
+    INVALID_RESULT_TEXT, MISSING_CELL,
 };
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType, Parameter, ParameterList};
@@ -99,6 +100,13 @@ impl<'a> TableCells<'a> {
             Some((_, text)) => parse_cell_number(text),
             None => parse_cell_number(&para.text),
         }
+    }
+
+    /// 식이 없는 셀 하나만 받아 오류인가.
+    fn only_cell_is_missing(&self, formula: &str, row: usize, col: usize) -> bool {
+        only_cell_is_missing(formula, &self.context(row, col), &|col, row| {
+            self.by_position.contains_key(&(row, col))
+        })
     }
 
     fn same_direction(&self, col: usize, row: usize, dir: DirectionKind) -> bool {
@@ -501,6 +509,9 @@ impl DocumentCore {
         let formulas = table_formulas(table);
         let cells = TableCells::new(table, &formulas);
         let results: Vec<String> = formulas.iter().map(|f| f.text.clone()).collect();
+        if cells.only_cell_is_missing(formula, row, col) {
+            return Err(MISSING_CELL.into());
+        }
         evaluate_formula_in_table(
             formula,
             &cells.context(row, col),
@@ -1122,27 +1133,33 @@ impl DocumentCore {
             return Ok(r#"{"ok":true,"changed":[],"cellFlowChanged":false}"#.to_string());
         }
         let cyclic = cyclic_formulas(table, &formulas);
-        let self_ref: Vec<bool> = formulas
+        let cells = TableCells::new(table, &formulas);
+        // 값을 낼 수 없어 "잘못된 계산식"을 쓸 식.
+        let invalid: Vec<bool> = formulas
             .iter()
-            .map(|formula| refers_to_itself(table, formula))
+            .zip(&cyclic)
+            .map(|(f, &cycle)| {
+                refers_to_itself(table, f)
+                    || !cycle && cells.only_cell_is_missing(&f.formula, f.row, f.col)
+            })
             .collect();
         let active: Vec<bool> = formulas
             .iter()
             .zip(&cyclic)
-            .zip(&self_ref)
-            .map(|((f, &cycle), &self_ref)| {
+            .zip(&invalid)
+            .map(|((f, &cycle), &invalid)| {
+                if invalid {
+                    return true;
+                }
                 let Some(refs) = f.refs.as_deref() else {
                     return false;
                 };
-                self_ref
-                    || !cycle
-                        && (f.text == f.last_result
-                            || edited_cell.is_none_or(|edited| {
-                                refs.iter().any(|&r| covers(table, edited, r))
-                            }))
+                !cycle
+                    && (f.text == f.last_result
+                        || edited_cell
+                            .is_none_or(|edited| refs.iter().any(|&r| covers(table, edited, r))))
             })
             .collect();
-        let cells = TableCells::new(table, &formulas);
         let mut results: Vec<String> = formulas.iter().map(|f| f.text.clone()).collect();
         // 앞 셀이 뒤 셀의 계산식을 참조해도 바뀐 값을 쓰도록 바뀌지 않을 때까지 되풀이한다. 순환은
         // 위에서 뺐으므로 참조 깊이만큼 돈다.
@@ -1152,7 +1169,7 @@ impl DocumentCore {
                 if !active[i] {
                     continue;
                 }
-                if self_ref[i] {
+                if invalid[i] {
                     results[i] = INVALID_RESULT_TEXT.to_string();
                     continue;
                 }
