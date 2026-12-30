@@ -46,6 +46,7 @@ mod print_job;
 pub use print_job::PrintJobContext;
 mod loaded_frame_restore;
 mod table_reflow_owners;
+pub mod table_height;
 mod tac_host_rows;
 pub use canvas_metric_requests::{CanvasMetricBatch, CanvasMetricReply, CanvasMetricRequest};
 pub use host_font_environment::{
