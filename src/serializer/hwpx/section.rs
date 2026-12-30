@@ -2448,6 +2448,7 @@ where
     // [#6871] 우리가 접은 슬롯(중복 쪽번호)의 위치 — 출처와 무관하게 축에서 뺀다.
     let mut collapsed_slot_positions: Vec<u32> = Vec::new();
     let mut slots = slots.into_iter().peekable();
+    let mut in_section_head = false;
     let mut chars = para.text.chars();
     for idx in 0..=para.text.chars().count() {
         let mut owned = false;
@@ -2534,6 +2535,18 @@ where
                 StreamSlot::FieldEnd(_) | StreamSlot::TitleMark(_) => {}
             }
             expected_utf16_pos = serialized.saturating_add(8);
+            // 한컴은 구역 정의와 이웃한 단 정의를 한 run 에 담고, 모양이 같아도 뒤 내용은 새 run 에 쓴다.
+            let is = |slot, wanted: fn(&Control) -> bool| matches!(slot, StreamSlot::Control(ci) if wanted(&para.controls[ci]));
+            in_section_head |= is(entry.slot, |c| matches!(c, Control::SectionDef(_)));
+            if in_section_head
+                && !(slots.peek())
+                    .is_some_and(|e| is(e.slot, |c| matches!(c, Control::ColumnDef(_))))
+            {
+                in_section_head = false;
+                if !splitter.content.is_empty() && !splitter.needs_cut(entry.pos + 8) {
+                    splitter.close_run_with_storage(storage)?;
+                }
+            }
         }
         let Some(c) = chars.next() else { break };
         if owned {
