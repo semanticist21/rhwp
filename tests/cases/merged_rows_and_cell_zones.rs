@@ -562,8 +562,8 @@ fn documents_that_already_have_empty_rows_are_saved_without_them() {
         assert_eq!(size, (4, 3));
         let merged = cells.iter().find(|c| c.0 == 1).unwrap();
         assert_eq!((merged.2, merged.3, merged.5), (1, 3, height * 3));
-        // 지운 행에서 끝나던 두 범위는 합친 셀 전체로 번지므로 없앤다.
-        assert_eq!(zones, [(1, 0, 2, 2)]);
+        // 지운 행에서 끝나던 두 범위는 합친 셀 전체로 번지고, 셀이 없는 행에서 시작한 범위는 한글 2024도 지우므로 없앤다.
+        assert_eq!(zones, []);
         let mut found = Vec::new();
         tables(&saved.document().sections[0].paragraphs, &mut found);
         let text: String = (found[0].cells[3].paragraphs.iter())
@@ -1259,14 +1259,19 @@ fn a_column_edit_rewraps_the_merged_cell_it_resizes() {
             (table.common.height, table.cells[0].width, lines)
         };
         // 병합 셀의 가운데에 칸을 넣으면 글이 넓어진 셀에 맞고 표가 낮아진다.
-        let before = shape(core);
         core.insert_table_column_by_path_native(0, para, path, 0, true)
             .unwrap();
         let wide = shape(core);
+        core.delete_table_column_by_path_native(0, para, path, 1)
+            .unwrap();
+        let narrow = shape(core);
         assert!(
-            wide.0 < before.0 && wide.2[0] > before.2[0],
-            "{wide:?} {before:?}"
+            wide.0 < narrow.0 && wide.2.len() < narrow.2.len(),
+            "{wide:?} {narrow:?}"
         );
+        core.insert_table_column_by_path_native(0, para, path, 0, true)
+            .unwrap();
+        assert_eq!(shape(core), wide);
         for _ in 0..2 {
             core.delete_table_column_by_path_native(0, para, path, 1)
                 .unwrap();
