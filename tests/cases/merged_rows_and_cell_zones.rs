@@ -409,7 +409,7 @@ fn deleting_a_column_removes_rows_left_without_cells_like_hancom() {
     }
 }
 
-/// 세로로만 합쳐도 마지막 셀이 사라진 행을 지운다. 셀이 없는 열은 그대로 둔다.
+/// 세로로만 합쳐도 마지막 셀이 사라진 행을 지운다. 셀이 없는 열은 모든 행이 한 셀일 때만 하나로 줄인다.
 #[test]
 fn only_rows_that_lost_every_cell_are_removed() {
     let (mut core, para, path) = new_table(4, 2);
@@ -427,7 +427,16 @@ fn only_rows_that_lost_every_cell_are_removed() {
     merge(&mut core, para, &path, (0, 0, 0, 1));
     merge(&mut core, para, &path, (1, 0, 1, 1));
     merge(&mut core, para, &path, (2, 0, 2, 1));
-    assert_eq!(grid(&core).0, (3, 2), "셀이 없는 열은 두고 연다");
+    assert_eq!(grid(&core).0, (3, 1), "한컴처럼 한 칸짜리 표가 된다");
+    assert_saves(&core, "한 칸짜리 표");
+    let (mut core, para, path) = new_table(2, 3);
+    merge(&mut core, para, &path, (0, 0, 0, 1));
+    merge(&mut core, para, &path, (1, 0, 1, 1));
+    assert_eq!(
+        grid(&core).0,
+        (2, 3),
+        "다른 칸이 있으면 셀이 없는 열은 둔다"
+    );
     assert_saves(&core, "셀 없는 열");
 }
 
@@ -1302,7 +1311,7 @@ fn random_merges(seed: u64) {
     }
 }
 
-/// 홀로 선 셀이 없는 열을 합쳐도 표 너비가 그대로다.
+/// 모든 행을 가로로 합쳐 한 칸이 된 표의 행을 다시 합쳐도 표 너비가 그대로다.
 #[test]
 fn merging_full_width_rows_keeps_the_table_width() {
     let (mut core, para, path) = new_table(3, 3);
@@ -1316,7 +1325,7 @@ fn merging_full_width_rows_keeps_the_table_width() {
     for row in 0..3 {
         merge(&mut core, para, &path, (row, 0, row, 2));
     }
-    merge(&mut core, para, &path, (1, 0, 2, 2));
+    merge(&mut core, para, &path, (1, 0, 2, 0));
     assert_eq!([width(&core, 0), width(&core, 1)], [whole; 2]);
 }
 
