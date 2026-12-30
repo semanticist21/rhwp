@@ -2531,6 +2531,8 @@ impl Paragraph {
         let actual_count = count.min(text_len - char_offset);
         let del_end = char_offset + actual_count;
 
+        self.delete_nb_space_origin_range(char_offset, del_end);
+
         // 자동 번호의 공백 자리표시자처럼 컨트롤이 차지한 글자. 지우면 그 컨트롤도 함께 지운다. 컨트롤을 남기는
         // 쪽에서는 글자만 빼고 8유닛 자리는 컨트롤이 그대로 쓴다.
         let owners: Vec<StreamEntry> = (self.stream_slots(&mut Vec::new()).into_iter())
@@ -2540,8 +2542,6 @@ impl Paragraph {
             (self.char_offsets.get(at).zip(self.char_offsets.get(at + 1)))
                 .is_some_and(|(start, next)| next - start == 1)
         };
-
-        self.delete_nb_space_origin_range(char_offset, del_end);
 
         // 바이트 범위 계산
         let byte_start: usize = text_chars[..char_offset].iter().map(|c| c.len_utf8()).sum();
