@@ -3400,7 +3400,6 @@ impl DocumentCore {
             });
             // 편집 시 raw 스트림 무효화 (재직렬화 유도)
             self.document.sections[section_idx].raw_stream = None;
-            self.line_unlined_paragraph(section_idx, para_idx);
             apply(&mut self.document.sections[section_idx].paragraphs[para_idx]);
 
             // line_segs 재계산 (리플로우) → 재구성 → 재페이지네이션
@@ -3485,23 +3484,6 @@ impl DocumentCore {
 
         self.set_caret_position_native(section_idx, para_idx, caret_char_offset);
         Ok(None)
-    }
-
-    /// 저장 줄이 없는 본문 문단은 고치기 전에 줄을 낸다. 고치기 전 높이를 알아야 아래 문단을 바뀐 만큼만 옮긴다.
-    fn line_unlined_paragraph(&mut self, section_idx: usize, para_idx: usize) {
-        let paragraph = &self.document.sections[section_idx].paragraphs[para_idx];
-        if !paragraph.line_segs.is_empty() {
-            return;
-        }
-        self.reflow_paragraph(section_idx, para_idx);
-        let hwp3 = self.document.layout_profile().hwp3_layout();
-        crate::renderer::composer::place_unlined_paragraph(
-            &mut self.document.sections[section_idx].paragraphs,
-            para_idx,
-            &self.styles,
-            self.dpi,
-            hwp3,
-        );
     }
 
     /// 갓 나누었거나 머리 모양을 바꾼 번호 문단은 아직 번호 문자열이 없다. batch에서 쪽 나누기가
@@ -6916,7 +6898,6 @@ impl DocumentCore {
 
         // 편집 시 raw 스트림 무효화 (재직렬화 유도)
         self.document.sections[section_idx].raw_stream = None;
-        self.line_unlined_paragraph(section_idx, para_idx);
 
         // 문단 분리
         let mut new_para = self.document.sections[section_idx].paragraphs[para_idx]
@@ -7452,8 +7433,6 @@ impl DocumentCore {
 
         // 편집 시 raw 스트림 무효화 (재직렬화 유도)
         self.document.sections[section_idx].raw_stream = None;
-        self.line_unlined_paragraph(section_idx, para_idx - 1);
-        self.line_unlined_paragraph(section_idx, para_idx);
 
         let preserve_square_ole_wrap_line = {
             let paragraphs = &self.document.sections[section_idx].paragraphs;
