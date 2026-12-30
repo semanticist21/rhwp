@@ -211,6 +211,21 @@ fn splitting_a_cell_saves_the_page_starts_the_screen_follows() {
     assert!(live == hwp && live == hwpx);
 }
 
+#[test]
+fn an_edit_that_moves_no_line_keeps_the_page_starts() {
+    // 한컴 2024는 칸을 넣어도 39쪽이다. 화면은 첫 쪽의 가장 짧은 칸에 맞춰 옆 칸의 끝 줄을 넘겨, 뒤 쪽이 모두
+    // 어긋나 칸을 넣으면 42쪽, 글자 하나만 넣어도 40쪽이었다.
+    let path = "samples/issue10187/pps_design_eval_guideline_comparison.hwp";
+    let mut core = open(path);
+    let at = first_table(&core);
+    core.insert_table_column_native(at.0, at.1, at.2, 0, true)
+        .unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [39; 3], "칸");
+    let mut core = open(path);
+    core.insert_text_native(0, 1, 0, "가").unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [39; 3], "글자");
+}
+
 /// 표 안의 글마다 (글, 글의 아랫변, 가장 바깥 칸의 아랫변).
 fn texts_with_outer_cell_bottom(node: &RenderNode, cell: Option<f64>) -> Vec<(String, f64, f64)> {
     let bottom = node.bbox.y + node.bbox.height;

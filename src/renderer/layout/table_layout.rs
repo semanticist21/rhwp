@@ -23979,9 +23979,21 @@ content_cell_y + pad_top + match cell.vertical_align {
         end_cut: &[usize],
         styles: &ResolvedStyleSet,
     ) -> bool {
+        !self.profile.get().session_edited()
+            && self.row_cut_meets_stored_page_reset(table, row, start_cut, end_cut, styles)
+    }
+
+    /// 컷이 저장 쪽 되감김에서 끝나는가. 다른 곳을 고친 문서도 이 표의 저장 줄이 그대로면 같은 답을 준다.
+    pub(crate) fn row_cut_meets_stored_page_reset(
+        &self,
+        table: &crate::model::table::Table,
+        row: usize,
+        start_cut: &[usize],
+        end_cut: &[usize],
+        styles: &ResolvedStyleSet,
+    ) -> bool {
         if !(self.profile.get().hwp5_stored_pagination_layout()
             || self.profile.get().hwpx_stored_layout())
-            || self.profile.get().session_edited()
             || self
                 .render_normalization
                 .borrow()

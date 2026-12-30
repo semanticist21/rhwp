@@ -76,8 +76,9 @@ impl SourceTailQuery<'_> {
         // 프레임의 끝이다. 꼬리 확장이 되감김을 넘어 다음 프레임 내용을 이 쪽에 당겨 오면
         // 한/글이 다음 쪽에 둔 문단이 앞 쪽에 실린다(2025 행정업무운영 편람 hwp 291쪽 표
         // 칸 (4,2): 문단 2 는 저장 vpos 0 의 새 쪽 첫 문단, 정본도 292쪽 머리).
+        // 고친 문서도 같다. 막지 않으면 가장 짧은 칸의 저장 프레임이 옆 칸의 끝 줄을 다음 쪽으로 민다.
         let ordinary_cut_ends_at_stored_page_reset = res.consumed_height > 0.5
-            && layout_engine.row_cut_ends_at_stored_page_reset(
+            && layout_engine.row_cut_meets_stored_page_reset(
                 table,
                 r,
                 row_start_cut,
