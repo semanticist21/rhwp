@@ -898,9 +898,6 @@ impl DocumentCore {
                         }
                     }
                 }
-                if self.html_paste_in_body {
-                    mark_nested_lines_as_built(cp_para);
-                }
             }
 
             if pc.is_header {
@@ -1877,22 +1874,9 @@ fn parse_floating_outer_margin(
     })
 }
 
-/// 칸 안 표의 글줄에 붙이며 지은 줄이라고 표시한다. 표시가 없으면 이 줄을 한컴이 한 쪽에 둔 행으로 읽어
-/// 쪽 경계에서 나누지 않는다. 본문 표의 칸은 표시하지 않는다. 표시하면 쪽 끝에 두는 여유(100)가 빠진다.
-fn mark_nested_lines_as_built(paragraph: &mut Paragraph) {
-    for control in &mut paragraph.controls {
-        if let crate::model::control::Control::Table(child) = control {
-            for paragraph in child.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs) {
-                for line in &mut paragraph.line_segs {
-                    line.tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-                }
-            }
-        }
-    }
-}
-
 /// 붙인 표의 칸에 든 표를 셀 단위로 나눈다. 글줄까지 나누면 줄 수의 제곱만큼 걸려, 300줄이면 글자 하나에 몇 초씩
-/// 멈춘다. 쪽을 넘길 만큼 높은 줄(100mm)이 있으면 글줄에서 나누게 둔다.
+/// 멈춘다. 쪽을 넘길 만큼 높은 줄(100mm)이 있으면 글줄에서 나누게 두고, 그 글줄에 붙이며 지은 줄이라고 표시한다.
+/// 표시가 없으면 한컴이 한 쪽에 둔 행으로 읽어 쪽 경계에서 나누지 않는다.
 fn split_short_children_at_cells(table: &mut crate::model::table::Table) {
     let children = table
         .cells
@@ -1906,8 +1890,17 @@ fn split_short_children_at_cells(table: &mut crate::model::table::Table) {
         let short = (child.cells.iter())
             .filter(|cell| cell.row_span == 1)
             .all(|cell| cell.height < 28_346);
-        if !child.common.treat_as_char && short {
+        if child.common.treat_as_char {
+            continue;
+        }
+        if short {
             child.page_break = crate::model::table::TablePageBreak::CellBreak;
+            continue;
+        }
+        for paragraph in (child.cells.iter_mut()).flat_map(|cell| &mut cell.paragraphs) {
+            for line in &mut paragraph.line_segs {
+                line.tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+            }
         }
     }
 }
