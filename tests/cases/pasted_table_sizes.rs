@@ -95,6 +95,11 @@ fn web_table_rows_are_as_high_as_in_hancom() {
             [2200, 1150],
             [1200, 600, 300, 900],
         ),
+        (
+            table("", "").replacen(">b<", r#"><span style="font-size:11pt">b</span><"#, 1),
+            [1250, 1150],
+            [75; 4],
+        ),
         (table("", r#"height="60""#), [4500, 1150], [75; 4]),
         (table("", r#"style="height:60px""#), [4500, 1150], [75; 4]),
         (table(r#"height="200""#, ""), [7500, 7500], [75; 4]),
@@ -110,7 +115,7 @@ fn web_table_rows_are_as_high_as_in_hancom() {
             [75; 4],
         ),
         (
-            table("", "").replacen("b", r#"<span style="font-size:20pt">b</span>"#, 1),
+            table("", "").replacen(">b<", r#"><span style="font-size:20pt">b</span><"#, 1),
             [2150, 1150],
             [75; 4],
         ),
@@ -330,5 +335,23 @@ fn a_table_does_not_split_the_paragraph_it_is_pasted_into() {
         for saved in reopened(&core) {
             assert_eq!(lines(&saved), expected, "{at}: {html}");
         }
+    }
+}
+
+/// 빈 문단에 붙이면 표와 함께 온 첫 문단의 모양도 받는다.
+#[test]
+fn an_empty_paragraph_takes_the_shape_of_the_first_pasted_one() {
+    for html in [
+        format!(r#"<p style="text-align:center">제목</p>{SMALL}<p>끝</p>"#),
+        format!(r#"<p style="text-align:center">제목</p>{SMALL}"#),
+    ] {
+        let mut core = with_text("");
+        core.paste_html_native(0, 0, 0, &html).expect("paste");
+        let shape = usize::from(paragraphs(&core)[0].para_shape_id);
+        assert_eq!(paragraphs(&core)[0].text, "제목");
+        assert_eq!(
+            core.document().doc_info.para_shapes[shape].alignment,
+            Alignment::Center
+        );
     }
 }

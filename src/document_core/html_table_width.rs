@@ -245,7 +245,9 @@ pub(super) fn reserve_content_heights(
                 .max()
                 .filter(|_| office_rows.get(row) == Some(&true))
                 .unwrap_or(OFFICE_ROW_PADDING);
-            (px_to_hwpunit(*height, dpi).max(0) as u32 + OFFICE_ROW_PADDING.saturating_sub(padding))
+            // 버리면 11pt 글의 줄이 1250이 아니라 1249가 된다.
+            let content = (height * 7200.0 / dpi).round().max(0.0) as u32;
+            (content + OFFICE_ROW_PADDING.saturating_sub(padding))
                 .max(minimum_heights.get(row).copied().unwrap_or(0))
         })
         .collect();
