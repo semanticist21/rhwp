@@ -3596,6 +3596,8 @@ impl TypesetEngine {
                 // 내용 컷이 계속 이어받기를 소유한다(113424 3쪽:
                 // 선언 잔여 1271.7px > 본문 956.2px이며, 한컴 2024 PDF는
                 // 내용에 따라 행을 3·4쪽으로 이어 배치한다).
+                // 글이 모두 끝난 행은 나눌 내용이 없으므로 남은 높이를 그대로 넘기고, 쪽보다 크면
+                // 다음 스캔이 쪽마다 나눈다.
                 let repeated_header: f64 = if table.repeat_header {
                     table
                         .leading_header_rows()
@@ -3606,7 +3608,8 @@ impl TypesetEngine {
                     0.0
                 };
                 (remaining > content + 0.5
-                    && remaining + repeated_header <= st.available_height() + 0.5)
+                    && (complete_physical_end_cut
+                        || remaining + repeated_header <= st.available_height() + 0.5))
                     .then_some(remaining)
                 })
             })
