@@ -1758,6 +1758,37 @@ pub struct OleShape {
     pub hwpx_ole_id: Option<u32>,
 }
 
+impl OleShape {
+    /// 차트 파트가 없거나 담을 수 없을 때 `<hp:chart>`를 `<hp:default>`의 대체 OLE로 접는다. 대체 OLE가
+    /// 없으면 참조를 비운 개체로 남기고 `false`를 돌려준다.
+    pub(crate) fn fold_chart_into_fallback(&mut self) -> bool {
+        let Some(fallback) = self.chart_switch_fallback.take() else {
+            self.bin_data_id = 0;
+            self.chart_id_ref = None;
+            return false;
+        };
+        // 편집은 바깥 차트(`<hp:chart>`)에만 닿는다. 대체 OLE 에서는 HWP5 저장소
+        // 참조(bin_data_id·instance_id·rotate_image·drawing_aspect)와 첫 글자 장식만 가져오고,
+        // 배치·크기·설명·선·캡션은 바깥 차트 값을 쓴다. 대체 OLE 를 통째로 쓰면
+        // 앱에서 바꾼 설명·선·위치가 HWP 저장에서 사라진다.
+        let chart = std::mem::replace(self, *fallback);
+        let instance_id = self.common.instance_id;
+        // 첫 글자 장식은 HWP에 쓰는 대체 OLE 자신의 값을 둔다(devel #10052).
+        let drop_cap_style = self.common.drop_cap_style;
+        self.common = chart.common;
+        self.common.instance_id = instance_id;
+        self.common.drop_cap_style = drop_cap_style;
+        self.drawing.border_line = chart.drawing.border_line;
+        // [#4319] 파서가 양쪽 `<hp:caption>` 을 읽는다. 원본 대체 OLE 캡션은 그대로 두고
+        // (화면에서 고친 캡션은 저장 전에 앱이 대체 OLE 에도 적는다), 대체 OLE 에 캡션이
+        // 없을 때만 바깥 캡션을 이월한다.
+        if self.caption.is_none() {
+            self.caption = chart.caption;
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

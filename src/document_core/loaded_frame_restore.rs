@@ -243,6 +243,16 @@ fn capture_table_frames(paragraphs: &mut [Paragraph]) {
 }
 
 impl DocumentCore {
+    /// 모든 표를 불러온 그대로로 적는다. 쪽을 나누기 전에 적어야 저장된 높이를 다시 정하지 않는다.
+    pub(crate) fn capture_loaded_table_frames(&mut self) {
+        for section in &mut self.document.sections {
+            capture_table_frames(&mut section.paragraphs);
+            for master in &mut section.section_def.master_pages {
+                capture_table_frames(&mut master.paragraphs);
+            }
+        }
+    }
+
     /// 로드 픽스업·첫 페이지 구성 또는 명시적인 문서 교체를 완료한 지점만 호출한다.
     pub(crate) fn capture_loaded_source_frames(&mut self) {
         match self.capture_loaded_source_frames_with_storage(&crate::storage::Unbounded) {
@@ -254,12 +264,7 @@ impl DocumentCore {
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
-        for section in &mut self.document.sections {
-            capture_table_frames(&mut section.paragraphs);
-            for master in &mut section.section_def.master_pages {
-                capture_table_frames(&mut master.paragraphs);
-            }
-        }
+        self.capture_loaded_table_frames();
         self.render_normalization.loaded_frames =
             Some(LoadedFrames::capture_with_storage(&self.document, storage)?);
         // [#8941] 같은 "불러온 원본" 시점에 참조 없는 BinData 도 기록한다.

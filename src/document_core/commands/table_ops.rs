@@ -3419,7 +3419,19 @@ impl DocumentCore {
         let original_width = table.common.width;
         let columns_before = table.column_line_positions();
         let mut applied_width_delta: i64 = 0;
-        for update in updates {
+        // 늘리는 양은 화면 높이에 더한다. 내용이 적힌 높이보다 큰 칸은 내용 높이에서 늘어난다.
+        let shown: Vec<i64> = (updates.iter())
+            .map(|update| {
+                (table
+                    .cells
+                    .get(update.cell_idx)
+                    .filter(|_| update.height_delta > 0))
+                .map_or(0, |cell| {
+                    crate::document_core::table_height::cell_height(table, cell)
+                })
+            })
+            .collect();
+        for (update, shown) in updates.iter().zip(shown) {
             let Some(cell) = table.cells.get_mut(update.cell_idx) else {
                 continue;
             };
@@ -3437,7 +3449,10 @@ impl DocumentCore {
                 if update.height != Some(old_height) {
                     cell.height = update
                         .height
-                        .unwrap_or_else(|| (old_height as i32 + update.height_delta).max(0) as u32)
+                        .unwrap_or_else(|| {
+                            let base = i64::from(old_height).max(shown);
+                            (base + i64::from(update.height_delta)).max(0) as u32
+                        })
                         .max(MIN_RESIZED_CELL_SIZE);
                 }
             }
@@ -7215,6 +7230,8 @@ mod neighbor_border_raw_data_tests {
             section.paragraphs.push(para);
             let mut core = DocumentCore::new_empty();
             core.document.sections.push(section);
+            core.composed = vec![Vec::new()];
+            core.recompose_section(0);
             core
         }
 

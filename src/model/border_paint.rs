@@ -160,7 +160,12 @@ fn hash_json(value: &mut Sha256, source: &impl Serialize) {
     }
     serde_json::to_writer(DigestWriter(value), source).expect("serializable paint fingerprint");
 }
+/// 표 높이는 셀 높이와 글로 정해지는 값이라, 글이 줄보다 커져도 달라지지 않게 셀 높이의 합으로 센다.
 fn table_fingerprint(t: &super::table::Table) -> [u8; 32] {
+    fingerprint_with_height(t, t.get_row_heights().iter().sum())
+}
+
+fn fingerprint_with_height(t: &super::table::Table, height: u32) -> [u8; 32] {
     let a = &t.common;
     let mut h = Sha256::new();
     for v in [
@@ -168,7 +173,7 @@ fn table_fingerprint(t: &super::table::Table) -> [u8; 32] {
         a.horizontal_offset,
         a.vertical_offset,
         a.width,
-        a.height,
+        height,
     ] {
         h.update(v.to_le_bytes());
     }
@@ -1170,6 +1175,8 @@ pub fn decode(doc: &mut Document, bytes: &[u8]) {
                 t.common.instance_id,
                 (
                     table_fingerprint(t),
+                    // 앞 판은 저장된 표 높이로 적었다.
+                    fingerprint_with_height(t, t.common.height),
                     t.cells
                         .iter()
                         .map(|c| Owner::new(t.common.instance_id, c))
@@ -1190,17 +1197,21 @@ pub fn decode(doc: &mut Document, bytes: &[u8]) {
             return;
         }
         if let Some(frame) = record.outside {
+            let mut table = frame;
             if owner.is_none()
                 && tables
                     .get(&record.owner.table)
-                    .is_some_and(|(hash, cells)| *hash == frame && cells.contains(&record.owner))
+                    .is_some_and(|(hash, old, cells)| {
+                        table = *hash;
+                        (*hash == frame || *old == frame) && cells.contains(&record.owner)
+                    })
                 && outside_fingerprint(r.as_ref(), &mut resources) == Some(record.fingerprint)
             {
                 r.seal(record.fingerprint);
                 r.common().outside_cell_border_paint = Some(OutsideCellBorderPaint {
                     owner: record.owner,
                     paint: record.paint,
-                    table_fingerprint: frame,
+                    table_fingerprint: table,
                     fingerprint: record.fingerprint,
                 });
             }

@@ -1053,8 +1053,7 @@ impl TypesetEngine {
             && split_end_cut.is_empty()
             && split_end_limit <= 0.0
             && end_row > cursor_row
-            // 첫 쪽 조각만 적은 표는 마지막 행도 그 조각 뒤의 물리 잔여를 다음 쪽에 잇는다.
-            && (end_row < row_count || table.spaced_first_page_height())
+            && end_row < row_count
         {
             if let Some(height) = end_row_height_override {
                 if let Some(cut) = layout_engine.stored_complete_row_physical_tail_cut(

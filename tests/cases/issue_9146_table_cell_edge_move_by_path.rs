@@ -252,7 +252,9 @@ fn grids(doc: &DocumentCore) -> Vec<Grid> {
 fn assert_matches_hancom(doc: &DocumentCore, c: &Case, why: &str) {
     let mut expected = grids(&hancom(c.sample, c.start, c.op));
     let (rows, cells) = (expected[0].0, &expected[0].4);
-    let bare = |row: u16| !cells.iter().any(|cell| cell.0 == row && cell.2 == 1);
+    // `nested`의 가운데 행은 걸친 칸이 283을 요구해 2022도 100을 더하지 않았다.
+    let bare =
+        |row: u16| c.sample == "merged" && !cells.iter().any(|cell| cell.0 == row && cell.2 == 1);
     expected[0].3 -= 100 * (0..rows).filter(|&row| bare(row)).count() as u32;
     assert_eq!(
         grids(doc),

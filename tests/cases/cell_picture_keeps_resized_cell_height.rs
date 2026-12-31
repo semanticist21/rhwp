@@ -729,7 +729,7 @@ fn resizing_a_row_of_a_table_stored_taller_than_its_rows_sets_that_row() {
     else {
         panic!("표");
     };
-    // 다시 연 표는 저장 줄이 있는 칸의 행만 표 높이로 늘리므로 칸 줄을 저장 줄로 둔다.
+    // 한컴이 저장한 표처럼 칸 줄을 저장 줄로 둔다.
     for line in table
         .cells
         .iter_mut()
@@ -741,11 +741,11 @@ fn resizing_a_row_of_a_table_stored_taller_than_its_rows_sets_that_row() {
     table.common.height = 20000;
     let mut doc =
         DocumentCore::from_bytes(&doc.export_hwpx_native().expect("저장")).expect("다시 열기");
-    assert_eq!(declared(&doc).2, 20000, "늘린 표");
+    assert_eq!(declared(&doc).2, 20000, "적힌 높이");
     let px = |hu: u32| f64::from(hu) * 96.0 / 7200.0;
     assert!(
-        (drawn_height(&doc) - px(20000)).abs() <= 1.0,
-        "행을 표 높이로 늘려 그린다: {:.1}",
+        (drawn_height(&doc) - px(3 * 1282)).abs() <= 1.0,
+        "열어도 행을 표 높이로 늘리지 않는다: {:.1}",
         drawn_height(&doc)
     );
 

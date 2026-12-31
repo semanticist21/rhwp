@@ -240,14 +240,13 @@ pub fn detect_format(data: &[u8]) -> FileFormat {
             return FileFormat::Hwp;
         }
         // ZIP 시그니처는 HWPX 후보일 뿐이다. XLSX/DOCX 등 OOXML도 같은 매직을
-        // 사용하므로 중앙 디렉터리의 HWPX 필수 엔트리까지 확인해 최종 확정한다.
+        // 사용하므로 중앙 디렉터리의 HWPX 엔트리까지 확인해 최종 확정한다.
         // 끝이 잘려 중앙 디렉터리가 없으면 남은 로컬 헤더에서 확인한다.
         if data[0] == 0x50
             && data[1] == 0x4B
             && data[2] == 0x03
             && data[3] == 0x04
-            && (hwpx::reader::has_required_package_entries(data)
-                || hwpx::zip_repair::repair(data).is_some())
+            && (hwpx::reader::is_package(data) || hwpx::zip_repair::repair(data).is_some())
         {
             return FileFormat::Hwpx;
         }
@@ -396,7 +395,7 @@ impl UnreadSections {
         error: ParseError,
         sections: &mut Vec<crate::model::document::Section>,
     ) {
-        partial_read::mark(format_args!("Section{index}: {error}"));
+        partial_read::mark_missing(&format!("BodyText/Section{index}"), &error);
         sections.push(crate::model::document::Section::default());
         self.0.get_or_insert(error);
     }
@@ -1542,6 +1541,7 @@ fn load_bin_data_content_lenient(
                                 "경고: BinData '{}' 복호화 실패 (lenient): {}",
                                 storage_name, e
                             );
+                            contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
                             continue;
                         }
                     }
@@ -1571,6 +1571,7 @@ fn load_bin_data_content_lenient(
                     "경고: BinData '{}' 로드 실패 (lenient): {}",
                     storage_name, e
                 );
+                contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
             }
         }
     }
@@ -1673,6 +1674,9 @@ pub struct ParsedDocument {
     pub document: Document,
     /// 손상된 곳을 빼고 읽을 수 있는 부분만 열었다. 원본에 덮어쓰면 빠진 내용을 잃는다.
     pub partially_read: bool,
+    /// 내용을 하나도 읽지 못한 패키지 파일의 이름(예: `Contents/section1.xml`). 비어 있지 않으면 `partially_read`다.
+    /// `Contents/header.xml`이면 본문은 있고 서식만 기본값이다.
+    pub missing_parts: Vec<String>,
     pub hml_metadata: Option<HmlImportMetadata>,
     #[cfg(feature = "pdf-import")]
     pub pdf_metadata: Option<pdf::PdfImportMetadata>,
@@ -1711,6 +1715,7 @@ pub(crate) fn parse_pdf_with_metadata_and_request(
         .map_err(ParseError::PdfError)?;
     Ok(seal_parsed_document(ParsedDocument {
         partially_read: false,
+        missing_parts: Vec::new(),
         document: result.document,
         hml_metadata: None,
         pdf_metadata: Some(result.metadata),
@@ -1734,6 +1739,7 @@ fn parse_pdf_unsealed_with_policy(
     let result = pdf::parse_pdf_with_policy(data, options, policy).map_err(ParseError::PdfError)?;
     Ok(ParsedDocument {
         partially_read: false,
+        missing_parts: Vec::new(),
         document: result.document,
         hml_metadata: None,
         pdf_metadata: Some(result.metadata),
@@ -1820,6 +1826,7 @@ fn parse_document_inner_unsealed(
     let mut parsed = parse_detected_document(data, password, recover_legacy_hwpx_alpha)?;
     crate::model::table_row_grid::drop_old_rows(&mut parsed.document);
     parsed.partially_read = scope.partially_read();
+    parsed.missing_parts = scope.missing_parts();
     Ok(parsed)
 }
 
@@ -1852,6 +1859,7 @@ fn parse_detected_document(
             let result = hml::parse_hml(data).map_err(ParseError::from)?;
             Ok(ParsedDocument {
                 partially_read: false,
+                missing_parts: Vec::new(),
                 document: result.document,
                 hml_metadata: Some(HmlImportMetadata {
                     hwpml_version: result.metadata.hwpml_version,
@@ -1898,6 +1906,7 @@ fn parse_detected_document(
 fn without_hml_metadata(document: Document) -> ParsedDocument {
     ParsedDocument {
         partially_read: false,
+        missing_parts: Vec::new(),
         document,
         hml_metadata: None,
         #[cfg(feature = "pdf-import")]
@@ -2111,7 +2120,10 @@ fn collect_extra_streams(
     // 확장자 `JPG` 와 저장 스트림 `BIN0001.jpg` 는 같은 항목이므로 대문자로 맞춰 비교한다.
     let emitted_bin_paths: std::collections::HashSet<String> = bin_data_content
         .iter()
-        .map(|c| {
+        .enumerate()
+        // 읽지 못한 스트림은 직렬화기가 만들지 않으므로 원본 바이트를 지킨다.
+        .filter(|(index, c)| !crate::model::bin_data::has_no_stream(c, *index, bin_data_list))
+        .map(|(_, c)| {
             let (storage_id, ext) = serialized_bin_name(bin_data_list, c);
             format!("/BinData/BIN{:04X}.{}", storage_id, ext).to_uppercase()
         })
@@ -2522,12 +2534,12 @@ fn load_bin_data_content(
 
         // [Task #2263] 스트림 존재만 확인하고(압축 해제 없이) 지연 등록한다.
         //
-        // 기존 동작은 읽기 실패 시 항목을 배열에 넣지 않고 건너뛴다. 이 의미를
-        // 보존해야 위치 기반 조회(`find_bin_data` 의 `get(id-1)`)와 왕복 길이
-        // 비교가 깨지지 않으므로, `has_stream` 으로 존재 여부만 미리 확인한다.
+        // 스트림이 없는 항목도 빈 자리를 지킨다. 본문은 레코드 순번으로 그림을 찾으므로
+        // (`find_bin_data` 의 `get(id-1)`) 건너뛰면 뒤 그림이 모두 다른 그림을 가리킨다.
         if let Some(resolver) = resolver.as_ref() {
             if !cfb.has_stream(&format!("/BinData/{}", storage_name)) {
                 eprintln!("경고: BinData '{}' 스트림 없음", storage_name);
+                contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
                 continue;
             }
             contents.push(BinDataContent {
@@ -2558,6 +2570,7 @@ fn load_bin_data_content(
                                 "경고: BinData '{}' 복호화 실패 (비밀번호 불일치?): {}",
                                 storage_name, e
                             );
+                            contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
                             continue;
                         }
                     }
@@ -2586,6 +2599,7 @@ fn load_bin_data_content(
             }
             Err(e) => {
                 eprintln!("경고: BinData '{}' 로드 실패: {}", storage_name, e);
+                contents.push(crate::model::bin_data::missing_slot(bd.storage_id, ext));
             }
         }
     }

@@ -1787,7 +1787,6 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     if fitted.row_heights.is_empty()
         || table.common.height == 0
         || table.stored_size_includes_hidden_guide()
-        || table.spaced_first_page_height()
     {
         return Ok((fitted, false));
     }
@@ -1797,9 +1796,8 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     let target_body_height = declared_table_body_height(table, dpi);
     let target_row_sum = (target_body_height - cell_spacing_total).max(0.0);
     let current_row_sum = fitted.row_heights.iter().sum::<f64>();
-    if crate::renderer::float_placement::reflow_table_uses_row_height_constraints(table)
-        && target_row_sum > current_row_sum + 0.5
-    {
+    // 한컴 2024는 적힌 표 높이가 행보다 커도 행을 늘리지 않는다(8000 행에 12000을 적은 표는 8000으로 열린다).
+    if target_row_sum >= current_row_sum {
         return Ok((fitted, false));
     }
 
@@ -1826,6 +1824,13 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     {
         return Ok((fitted, false));
     }
+    // 행을 쪽에서 자르는 표는 행 중간에서 끊긴 첫 조각의 높이도 적는다. 위 둘째 보기의 차이(1088HU)도 쪽 끝에서
+    // 버린 몫이다. 어느 쪽인지는 쪽을 나눌 때 정한다(한컴 2024의 126경우).
+    if table.layout_page_break() == TablePageBreak::RowBreak
+        && measured_rows_match_declared(&fitted, table, dpi)
+    {
+        return Ok((fitted, false));
+    }
     // 첫 조각의 마지막 행만 내용으로 자란 표도 같다. 그 행은 선언 높이만큼 첫 쪽에 놓이고
     // 나머지 줄은 다음 쪽으로 이어진다(1613000 185쪽 29×3 표: 개체 58227HU = 행 0–26 선언 합,
     // 행 26 은 두 줄로 38.4px 까지 자라지만 한/글 2020 정본은 첫 줄만 185쪽에 두고 둘째 줄을
@@ -1838,8 +1843,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     // 적용한다. 콘텐츠가 선언 높이보다 훨씬 큰 표를 강제로 압축하면 행/중첩 표 분할
     // 페이지가 앞당겨진다(#1073).
     let min_reasonable = current_row_sum * 0.75;
-    let max_reasonable = current_row_sum * 1.35;
-    if target_row_sum < min_reasonable || target_row_sum > max_reasonable {
+    if target_row_sum < min_reasonable {
         return Ok((fitted, false));
     }
 
@@ -1857,52 +1861,43 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     // `decl=37.3 req=41.1 content=37.3 pad=3.8` 처럼 선언 높이가 패딩을 안 담아
     // 줄어드는 몫이 정확히 패딩이면 글자는 하나도 안 잘린다. 반면 #5879 는
     // `decl=541.0 req=589.2 content=585.5` 로 내용 자체가 선언보다 크다.
-    // 늘리는 방향(scale >= 1)과 내용을 안 자르는 축소는 종전 그대로다.
-    if target_row_sum > 0.0 && current_row_sum > 0.0 {
+    // 내용을 안 자르는 축소는 종전 그대로다.
+    if target_row_sum > 0.0 {
         let scale = target_row_sum / current_row_sum;
-        if scale < 1.0 {
-            let cuts_content = (0..row_count).any(|row| {
-                let floor = fitted
-                    .cells
-                    .iter()
-                    .filter(|cell| cell.row == row && cell.row_span == 1)
-                    .map(|cell| {
-                        // 저장 줄 없는 그림 전용 칸은 개체 선언이 닫힌 행 프레임을
-                        // 증명하지 않는다. 그림이 차지한 높이에 안 여백을 더한 물리
-                        // 상자까지 보존해야 예약과 paint가 같은 행 경계를 소비한다.
-                        // 저장 표의 패딩 회수(#1510)는 기존 내용 하한을 유지한다.
-                        let owns_picture_padding = table.cells.iter().any(|source| {
-                            usize::from(source.row) == cell.row
-                                && usize::from(source.col) == cell.col
-                                && unstored_square_picture_cell_owns_padding(source)
-                        });
-                        cell.total_content_height
-                            + if owns_picture_padding {
-                                cell.padding_top.max(0.0) + cell.padding_bottom.max(0.0)
-                            } else {
-                                0.0
-                            }
-                    })
-                    .fold(0.0f64, f64::max);
-                floor > 0.0 && fitted.row_heights[row] * scale < floor - 0.5
-            });
-            if cuts_content {
-                return Ok((fitted, true));
-            }
+        let cuts_content = (0..row_count).any(|row| {
+            let floor = fitted
+                .cells
+                .iter()
+                .filter(|cell| cell.row == row && cell.row_span == 1)
+                .map(|cell| {
+                    // 저장 줄 없는 그림 전용 칸은 개체 선언이 닫힌 행 프레임을
+                    // 증명하지 않는다. 그림이 차지한 높이에 안 여백을 더한 물리
+                    // 상자까지 보존해야 예약과 paint가 같은 행 경계를 소비한다.
+                    // 저장 표의 패딩 회수(#1510)는 기존 내용 하한을 유지한다.
+                    let owns_picture_padding = table.cells.iter().any(|source| {
+                        usize::from(source.row) == cell.row
+                            && usize::from(source.col) == cell.col
+                            && unstored_square_picture_cell_owns_padding(source)
+                    });
+                    cell.total_content_height
+                        + if owns_picture_padding {
+                            cell.padding_top.max(0.0) + cell.padding_bottom.max(0.0)
+                        } else {
+                            0.0
+                        }
+                })
+                .fold(0.0f64, f64::max);
+            floor > 0.0 && fitted.row_heights[row] * scale < floor - 0.5
+        });
+        if cuts_content {
+            return Ok((fitted, true));
         }
     }
 
     if target_row_sum > 0.0 && (current_row_sum - target_row_sum).abs() > 0.5 {
-        if current_row_sum > 0.0 {
-            let scale = target_row_sum / current_row_sum;
-            for row_height in &mut fitted.row_heights {
-                *row_height *= scale;
-            }
-        } else {
-            let per_row = target_row_sum / row_count as f64;
-            for row_height in &mut fitted.row_heights {
-                *row_height = per_row;
-            }
+        let scale = target_row_sum / current_row_sum;
+        for row_height in &mut fitted.row_heights {
+            *row_height *= scale;
         }
     }
 
@@ -2102,10 +2097,7 @@ pub(crate) fn fit_measured_table_nested_tail_to_declared_height_with_storage<
 /// 잡히고 그 안에 여유가 남을 때**, 앞 행 경계는 그대로 두고 마지막 행에서만
 /// 측정−선언 드리프트를 회수한다.
 ///
-/// 페인트 경로의 `fit_row_heights_to_common_height` 는 이미 같은 일을 **키우는
-/// 방향으로만** 한다 — 측정 합이 표 선언높이(hp:sz)보다 작으면 남는 몫을 마지막
-/// 행에 몰아준다. 줄어드는 방향은 그대로 버려져서, 측정이 선언을 몇 px 넘긴 표는
-/// 그 초과분 때문에 본문 바닥을 넘겨 쪽이 갈린다.
+/// 측정이 선언을 몇 px 넘긴 표를 그대로 두면 그 초과분 때문에 본문 바닥을 넘겨 쪽이 갈린다.
 ///
 /// `samples/float-stack-defer.hwp` 의 두 번째 12행 표가 그 경우다. 한글 2022 정본은
 /// 2쪽 한 장에 12행을 모두 담고(괘선 실측 90.86pt→770.64pt = 679.78pt ≒ 선언
@@ -2952,18 +2944,9 @@ impl HeightMeasurer {
                 // 표 높이 측정
                 for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                     if let Control::Table(table) = ctrl {
-                        let mut measured_table = self.measure_table_with_storage(
+                        let measured_table = self.measure_table_with_storage(
                             table, para_idx, ctrl_idx, styles, storage,
                         )?;
-                        if self.is_native_hwp5 && !self.session_edited {
-                            restore_declared_rows_for_stored_continuation(
-                                para,
-                                paragraphs.get(para_idx + 1),
-                                table,
-                                &mut measured_table,
-                                self.dpi,
-                            );
-                        }
                         storage.push(&mut measured.tables, measured_table)?;
                     }
                 }
@@ -6830,10 +6813,9 @@ let body_height=match nested_body_heights
             // 경미 모순(≤5%)만 축소한다 — 쪽보다 큰 RowBreak 표(59043: raw/선언
             // 1.24)는 여러 쪽에 걸쳐야 하므로 단일쪽 선언 sz 가 권위일 수 없다.
             && raw_table_height <= common_h * 1.05
-            // 마지막 행을 쪽 경계에서 나눈 원본의 개체 높이는 첫 조각의 높이다. 행 선언과의
-            // 차이는 모순이 아니라 다음 쪽으로 넘어간 줄이다.
-            && !crate::renderer::stored_float_anchor::stored_last_row_split_inside_cell(table)
-            && !table.spaced_first_page_height()
+            // 행을 쪽에서 자르는 표의 높이는 첫 쪽 조각의 높이다. 행 높이와의 차이는 모순이 아니라 다음 쪽으로 넘어갔거나
+            // 쪽 끝에서 버린 몫이라, 쪽을 나눌 때 정한다(한컴 2024의 126경우).
+            && table.layout_page_break() != crate::model::table::TablePageBreak::RowBreak
             && {
                 // [#5757] 비-TAC 표의 **선언끼리 모순** 축소: Σ셀선언(cellSz)이 표
                 // 선언높이(hp:sz)를 넘는 문서에서 한글은 표 선언을 지킨다
@@ -6896,57 +6878,16 @@ let body_height=match nested_body_heights
             && !crate::renderer::float_placement::reflow_table_uses_row_height_constraints(table)
             // [#9005] 숨긴 안내문을 담아 잰 표 선언은 최소 높이가 아니다.
             && !table.stored_size_includes_hidden_guide()
-            && common_h > 0.0
             && raw_table_height > 0.0
             && common_h > raw_table_height + 0.5
-            && {
-                // stale-min 셀 판별: 셀 선언높이(cellSz) 합이 표 선언높이의 절반
-                // 미만인 생성계 문서에서만 발동 (정상 저장 문서는 Σ셀선언 ≈ 표선언
-                // 이라 무해 — 전역 발동 시 콘텐츠<선언 표가 광역 팽창, 163쪽 회귀).
-                let mut per_row = storage.filled(row_count, 0.0f64)?;
-                for cell in &table.cells {
-                    if cell.row_span == 1
-                        && (cell.row as usize) < row_count
-                        && cell.height < 0x80000000
-                    {
-                        let h = hwpunit_to_px(cell.height as i32, self.dpi);
-                        if h > per_row[cell.row as usize] {
-                            per_row[cell.row as usize] = h;
-                        }
-                    }
-                }
-                let declared_rows_sum: f64 = per_row.iter().sum::<f64>()
-                    + cell_spacing * (row_count.saturating_sub(1) as f64);
-                // [#2195] stale-min(x0.5) 한정을 일반 발동으로 완화 — 한글은 콘텐츠가
-                // 선언보다 작아도 표 선언높이를 유지한다 (80168 pi=419). #2070 당시 전면
-                // 발동의 163쪽 폭발은 타 축 미정합 상태의 결과.
-                //
-                // [#7418] 단, 칸 선언(cellSz)이 **모든 행을 이미 담고 있으면**(내용이 어느 행도
-                // 키우지 않았으면) 칸 선언이 권위다 — 표 선언은 낡은 값이다. `70833`(전기안전관리법
-                // 규제영향분석서) `pi=79` 는 칸 선언 행합 159.2px 가 내용을 담고 표 선언만 823.8px 인데,
-                // 한/글 2020 정본의 괘선은 34.8·31.2·31.0·31.0·31.0px(합 159px)로 칸 선언 그대로다.
-                // 80168 `pi=354` 는 칸 선언이 284HU 로 내용보다 작아(행이 내용으로 자람) 종전대로
-                // 표 선언을 따른다.
-                let content_grew_rows = raw_table_height > declared_rows_sum + 0.5;
-                content_grew_rows
-                    && (declared_rows_sum < common_h * 0.5 || raw_table_height + 0.5 < common_h)
-            }
-        {
-            // [#2070] 비-TAC 표는 선언 표높이(size.height)가 최소 높이다 — 한글은
-            // max(선언, 콘텐츠)로 배치한다 (80168 pi=354/357/362 조문 표 오라클:
-            // 콘텐츠 154.2px 인 세 표를 각각 선언 211.8/192.6, 콘텐츠 212.4 로 렌더).
-            // 셀 선언높이(cellSz=284HU)가 stale-min 인 생성계 문서에서 표 선언높이가
-            // 권위. 엇갈린 병합 칸 사이로 높이를 닫을 수 있으면 그 경계를 사용한다.
-            if !crate::renderer::table_row_frame::fit_staggered_rowspan_height(
+            // 한컴은 적힌 표 높이로 행을 늘리지 않는다. 엇갈린 병합 칸 사이의, 어떤 칸도 높이를 정하지 않은 행만 표
+            // 높이의 나머지로 정한다.
+            && crate::renderer::table_row_frame::fit_staggered_rowspan_height(
                 table,
                 &mut row_heights,
                 common_h - raw_table_height,
-            ) {
-                let scale = common_h / raw_table_height;
-                for h in &mut row_heights {
-                    *h *= scale;
-                }
-            }
+            )
+        {
             common_h
         } else {
             raw_table_height
@@ -7392,6 +7333,17 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                 }
             }
         }
+        if let Some(rows) = crate::document_core::table_height::rule_rows_px(table, self.dpi) {
+            total_height += rows.iter().sum::<f64>() - row_heights.iter().sum::<f64>();
+            row_heights = storage.collect(rows.iter().copied())?;
+            for (row, height) in rows.iter().enumerate() {
+                let spacing = if row > 0 { cell_spacing } else { 0.0 };
+                cumulative_heights[row + 1] = cumulative_heights[row] + spacing + height;
+            }
+            if let Some(frames) = &mut row_frame_heights {
+                *frames = storage.collect(rows.iter().copied())?;
+            }
+        }
         // 크기 고정 표는 내용이 넘쳐도 행이 선언 높이보다 자라지 않는다(한/글 12.30 라벨
         // 문서: 이름표 칸은 크기를 지키고 넘친 글을 감춘다).
         if table.common.size_protect {
@@ -7523,18 +7475,9 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                                 )?;
                                 continue;
                             }
-                            let mut mt = self.measure_table_with_storage(
+                            let mt = self.measure_table_with_storage(
                                 table, para_idx, ctrl_idx, styles, storage,
                             )?;
-                            if self.is_native_hwp5 && !self.session_edited {
-                                restore_declared_rows_for_stored_continuation(
-                                    para,
-                                    paragraphs.get(para_idx + 1),
-                                    table,
-                                    &mut mt,
-                                    self.dpi,
-                                );
-                            }
                             storage.push(&mut measured_tables, mt)?;
                         }
                     }
@@ -7558,17 +7501,8 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
 
             for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                 if let Control::Table(table) = ctrl {
-                    let mut mt = self
+                    let mt = self
                         .measure_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
-                    if self.is_native_hwp5 && !self.session_edited {
-                        restore_declared_rows_for_stored_continuation(
-                            para,
-                            paragraphs.get(para_idx + 1),
-                            table,
-                            &mut mt,
-                            self.dpi,
-                        );
-                    }
                     storage.push(&mut measured_tables, mt)?;
                 }
             }
@@ -8304,48 +8238,6 @@ pub(crate) fn stored_continuation_declared_rows(
             .map(|height| hwpunit_to_px(*height as i32, dpi))
             .collect(),
     )
-}
-
-fn restore_declared_rows_for_stored_continuation(
-    para: &Paragraph,
-    next: Option<&Paragraph>,
-    table: &Table,
-    measured: &mut MeasuredTable,
-    dpi: f64,
-) {
-    let row_count = usize::from(table.row_count);
-    if measured.row_heights.len() != row_count {
-        return;
-    }
-    let Some(declared_px) = stored_continuation_declared_rows(para, next, table, dpi) else {
-        return;
-    };
-    let unit = dpi / 7200.0;
-    // 측정이 칸 선언을 표 선언에 맞춰 줄이기만 한 경우로 한정한다. 마지막 행만 줄였든
-    // 모든 행을 비례로 줄였든 같은 저장 등식이 되돌린다. 내용이 선언보다 키운 행이 있으면
-    // 저장 등식이 그 행을 설명하지 못한다.
-    if measured
-        .row_heights
-        .iter()
-        .zip(&declared_px)
-        .any(|(measured_row, declared_row)| *measured_row > declared_row + unit)
-    {
-        return;
-    }
-    let previous_body: f64 = measured.row_heights.iter().sum();
-    measured.row_heights = declared_px;
-    let mut cumulative = vec![0.0; row_count + 1];
-    for (index, height) in measured.row_heights.iter().enumerate() {
-        let spacing = if index > 0 {
-            measured.cell_spacing
-        } else {
-            0.0
-        };
-        cumulative[index + 1] = cumulative[index] + height + spacing;
-    }
-    measured.cumulative_heights = cumulative;
-    let body: f64 = measured.row_heights.iter().sum();
-    measured.total_height += body - previous_body;
 }
 
 #[cfg(test)]

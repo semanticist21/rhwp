@@ -387,12 +387,13 @@ fn actual_labnote_data_row_round_trips_hwp_and_hwpx() {
 }
 
 #[test]
-fn title_prefix_and_displayed_height_survive_row_growth() {
+fn title_prefix_and_row_heights_survive_row_growth() {
     let mut c = core();
     let mut r = request();
     r.insert_before = 0;
     reject(&mut c, &r, "leading title block");
-    for (height, expected) in [(0, 6000), (8000, 12000)] {
+    // 한컴 2024: 행보다 크게 적힌 표 높이는 행을 늘이지 않는다. 줄을 넣은 뒤의 표 높이는 행의 합이다.
+    for (height, expected) in [(0, 6000), (8000, 6000)] {
         let mut c = core();
         table_mut(&mut c).common.height = height;
         c.repeat_and_fill_table_rows_native(&request()).unwrap();
@@ -406,7 +407,7 @@ fn row_and_dimension_overflow_are_rejected_before_any_clone_commit() {
     table_mut(&mut c).row_count = u16::MAX;
     reject(&mut c, &request(), "row count overflow");
     let mut c = core();
-    table_mut(&mut c).common.height = u32::MAX;
+    table_mut(&mut c).cells[2].height = u32::MAX;
     reject(&mut c, &request(), "height overflow");
 }
 

@@ -907,10 +907,12 @@ impl TypesetEngine {
         } else {
             ft.effective_height
         };
-        // 첫 쪽 조각의 높이는 언제나 이 쪽에 들어가므로 표 전체가 들어간다는 근거가 아니다.
-        let declares_first_page_only = table.spaced_first_page_height();
+        let whole_available = available
+            - hwpunit_to_px(
+                crate::renderer::float_placement::whole_table_bottom_inset_hu(table),
+                self.dpi,
+            );
         let near_measured_rowbreak_fits = !table.common.treat_as_char
-            && !declares_first_page_only
             && matches!(
                 table.layout_page_break(),
                 crate::model::table::TablePageBreak::RowBreak
@@ -924,7 +926,7 @@ impl TypesetEngine {
                 || declared_excess_has_source_frame
                 || has_leading_rowspan_band)
             && declared_object_total > host_spacing_total
-            && st.current_height + declared_object_total <= available
+            && st.current_height + declared_object_total <= whole_available
             && st.current_height + near_measured_occupied_height
                 <= available + NEAR_MEASURED_ROWBREAK_FIT_PX;
         // HWPX CELL(RowBreak) TAC 표는 일반적으로 선언 높이가 current fragment의
@@ -979,7 +981,7 @@ impl TypesetEngine {
                 && !ft.strict_following_plain_text_fit
                 && (!table.common.treat_as_char || hwpx_noninline_tac_measured_fit)
                 && declared_object_total > host_spacing_total
-                && st.current_height + declared_fit_height <= available);
+                && st.current_height + declared_fit_height <= whole_available);
         // 빈 host의 단일 inline 표에서 저장 LineSeg 높이와 table common 높이가
         // 정확히 같으면, 그 LineSeg는 표의 실제 physical frame이다. 누적 측정이
         // source top을 지나쳤더라도 frame 전체가 현재 body 안에 있으면 source
@@ -1026,7 +1028,6 @@ impl TypesetEngine {
             && ft.table_footnotes.is_empty()
             && signed_hwpunit(table.common.vertical_offset) <= 0
             && next_starts_new_page
-            && !declares_first_page_only
             // [#7336] 저장 object frame 은 **현재 쪽**의 소유권만 말한다. 선언
             // `common.height` 가 첫 조각만 뜻할 수 있다는 위 계약은 그대로 두되,
             // 실측 표가 본문 한 쪽에도 들어가지 않으면 그 표는 반드시 여러 조각으로

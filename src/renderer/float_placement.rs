@@ -818,8 +818,6 @@ pub(crate) fn stored_plain_object_row_frame_heights(table: &Table) -> Option<Vec
     if (row_count < 2 && !centered_single_cell)
         || table.common.treat_as_char
         || table.layout_page_break() != TablePageBreak::RowBreak
-        // 첫 쪽 조각의 높이는 마지막 행 안에서 끝나도 그 행의 끝이 아니다.
-        || table.spaced_first_page_height()
         || !(is_para_topbottom_float(&table.common) || plain_square)
         || table.common.height > i32::MAX as u32
         || table
@@ -845,7 +843,11 @@ pub(crate) fn stored_plain_object_row_frame_heights(table: &Table) -> Option<Vec
         + table.inner_cell_spacing_hu(row_count)
         + i64::from(table.outer_cell_spacing_hu());
     let closing = i32::try_from(i64::from(table.common.height) - prefix).ok()?;
-    if closing <= 0 || closing >= rows[row_count - 1] {
+    let lack = f64::from(rows[row_count - 1] - closing);
+    if closing <= 0
+        || lack <= 0.0
+        || super::table_row_frame::stored_height_is_first_piece(table, lack)
+    {
         return None;
     }
     rows[row_count - 1] = closing;
@@ -13315,11 +13317,14 @@ pub(crate) fn empty_host_cellbreak_fragment_repeats_outer_margin(
 /// 156060125 104HU · 30269 103HU(쪽 rect 척도), 위 가장자리 적합 척도로는 101HU.
 /// 156060125 한 필드 돌연변이 7종(바깥 아래 여백 · 표 안 여백 · 칸 테두리 · 쪽 위/아래 여백
 /// ±30000HU)에서 흔들리지 않는 상수라 이름 붙은 필드가 아니다.
-pub(crate) const SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU: i32 = 100;
+///
+/// 한컴이 저장한 표 높이로는 정확히 101이다: 견본 104개와 2024 저장본 212개가 쪽 크기·바깥 여백과 무관하게 본문
+/// 아래 − 바깥 아래 여백 − 101에서 닫힌다.
+pub(crate) const SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU: i32 = 101;
 
 /// [#8101] 이 표의 비끝 조각 상자 아래 안쪽 거리 (HU).
 ///
-/// `noAdjust`(표 속성 bit 3) 표는 이 inset 없이 본문 아래 − `outer_margin_bottom` 에서 닫는다.
+/// `noAdjust`(표 속성 bit 3) 표는 2만 남기고 닫는다(한컴이 저장한 표 높이).
 /// 한/글 2020 정본 1342000 의 쪽 끝 표 아래 괘선(쪽 척도를 걷은 값)은 `noAdjust` 표 121·170·
 /// 99·49쪽이 본문 아래 − 바깥 아래 여백 −0.15·−0.14·−0.14·−0.03px, 같은 문서의 `noAdjust` 아닌
 /// 표 157·213·108쪽은 그 선 − 100HU 에 ±0.12px 로 맞는다. inset 을 넣으면 `noAdjust` 표의
@@ -13327,9 +13332,19 @@ pub(crate) const SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU: i32 = 100;
 /// (126쪽 행 60 +490HU → 쪽 끝 한 줄이 밀려 127–145쪽 연쇄).
 pub(crate) fn rowbreak_fragment_bottom_inset_hu(table: &Table) -> i32 {
     if (table.attr | table.raw_table_record_attr) & 0x08 != 0 {
-        0
+        2
     } else {
         SINGLE_CELL_PAGE_FRAGMENT_BOTTOM_INSET_HU
+    }
+}
+
+/// 표가 통째로 들어가려면 쪽 끝에 남아야 하는 높이. 행을 자르는 표는 자를 때와 같은 자리에서 닫는다. 넘치면 글 없는
+/// 끝을 버리거나 다음 쪽으로 잇는다.
+pub(crate) fn whole_table_bottom_inset_hu(table: &Table) -> i32 {
+    if !table.common.treat_as_char && table.layout_page_break() == TablePageBreak::RowBreak {
+        rowbreak_fragment_bottom_inset_hu(table)
+    } else {
+        0
     }
 }
 

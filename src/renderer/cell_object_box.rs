@@ -11,6 +11,8 @@ pub(crate) struct ObjectBox {
     pub(crate) bottom: i64,
     /// 어울림. 글줄이 개체를 비켜 접힌다.
     pub(crate) square: bool,
+    /// 자리 차지. 다음 문단이 개체 아래에서 시작한다.
+    pub(crate) takes_place: bool,
     /// 앞서 놓인 같은 갈래의 개체와 겹치면 그 아래로 내려간다.
     pub(crate) stacks: bool,
 }
@@ -38,13 +40,15 @@ impl ObjectBox {
             _ => 0,
         };
         let square = common.text_wrap == TextWrap::Square;
+        let takes_place = common.text_wrap == TextWrap::TopAndBottom;
         Some(Self {
             left,
             right: left + box_width,
             top,
             bottom: top + margin_top + i64::from(common.height) + margin_bottom,
             square,
-            stacks: !common.allow_overlap && (square || common.text_wrap == TextWrap::TopAndBottom),
+            takes_place,
+            stacks: !common.allow_overlap && (square || takes_place),
         })
     }
 

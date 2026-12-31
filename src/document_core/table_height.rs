@@ -8,20 +8,25 @@
 //!
 //! 한컴 2024가 편집 뒤 저장한 표와 저장소 견본의 글자처럼 취급한 표가 이 값으로 닫힌다(2026-12-30 확인).
 
-use super::commands::text_editing::wrap_cell_around_objects;
-use super::tac_host_rows::{is_page_square, move_block_below, resize_host_line};
+use super::commands::text_editing::{next_cell_paragraph_top, wrap_cell_around_objects};
+use super::tac_host_rows::{
+    is_page_square, move_block_below, resize_host_line, shift_following, Flow,
+};
 use super::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{Caption, CaptionDirection, ShapeObject, TextWrap, VertRelTo};
-use crate::model::table::{Cell, Table};
+use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::cell_object_box::ObjectBox;
 use crate::renderer::composer::{
     caption_height_px_in_context, inline_control_occupied_size_hwp, paragraph_flow_end,
 };
 use crate::renderer::layout::control_line_seg_index;
 use crate::renderer::style_resolver::ResolvedStyleSet;
-use crate::renderer::{para_has_no_stored_line_segs, px_to_hwpunit};
+use crate::renderer::{
+    cell_reflowed_vpos_ladder_is_anchored, cell_vpos_ladder_is_intact,
+    para_has_no_stored_line_segs, px_to_hwpunit, HWPUNIT_PER_INCH,
+};
 
 /// 규칙으로 정한 행 높이(HWPUNIT).
 pub(crate) fn row_heights(table: &Table) -> Vec<i64> {
@@ -49,6 +54,37 @@ pub(crate) fn row_heights(table: &Table) -> Vec<i64> {
     rows
 }
 
+/// 측정과 그리기가 함께 쓰는 행 높이(px). 규칙이 표에 적힌 높이를 설명하는 표는 규칙의 행을 그대로 그린다. 편집한 표는
+/// 쪽을 나누기 앞에서 규칙으로 높이를 정하므로 늘 그렇다. 줄 자리를 모르는 칸이 있거나 높이가 맞지 않으면 None이다.
+pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
+    if table.common.size_protect || table.cells.iter().any(|cell| cell.height >= 0x8000_0000) {
+        return None;
+    }
+    let rows = row_heights(table);
+    let height =
+        rows.iter().sum::<i64>() + i64::from(table.cell_spacing) * (i64::from(table.row_count) + 1);
+    let lack = height - i64::from(table.common.height);
+    let mut text = (table.cells.iter())
+        .filter(|cell| cell.text_direction == 0)
+        .map(|cell| &cell.paragraphs);
+    // 행을 쪽에서 자른 표에 적힌 높이는 첫 쪽 조각의 높이다.
+    let first_piece = lack > 2
+        && !table.common.treat_as_char
+        && table.layout_page_break() == TablePageBreak::RowBreak
+        && (text.clone().flatten()).all(|para| !para_has_no_stored_line_segs(para));
+    let explained = lack.abs() <= 2 || first_piece;
+    let placed = text.all(|paragraphs| {
+        paragraphs.iter().all(|para| !para.line_segs.is_empty())
+            && (cell_vpos_ladder_is_intact(paragraphs)
+                || cell_reflowed_vpos_ladder_is_anchored(paragraphs))
+    });
+    (explained && placed && rows.iter().all(|&row| row > 0)).then(|| {
+        (rows.iter())
+            .map(|&row| row as f64 * dpi / HWPUNIT_PER_INCH)
+            .collect()
+    })
+}
+
 /// 규칙으로 정한 표 높이(HWPUNIT).
 #[doc(hidden)]
 pub fn table_height(table: &Table) -> i64 {
@@ -57,7 +93,7 @@ pub fn table_height(table: &Table) -> i64 {
 }
 
 /// 칸 높이(cellSz)와 내용에 필요한 높이 가운데 큰 값. 세로쓰기 칸의 글줄은 옆으로 늘어서므로 칸 높이만 센다.
-fn cell_height(table: &Table, cell: &Cell) -> i64 {
+pub(crate) fn cell_height(table: &Table, cell: &Cell) -> i64 {
     let declared = i64::from(cell.height);
     if cell.text_direction != 0 {
         return declared;
@@ -69,21 +105,33 @@ fn cell_height(table: &Table, cell: &Cell) -> i64 {
         &table.padding
     };
     let width = i64::from(cell.width) - i64::from(padding.left) - i64::from(padding.right);
-    let need = content_bottom(&cell.paragraphs, width)
+    let cut = !table.common.treat_as_char && table.layout_page_break() != TablePageBreak::None;
+    let need = content_bottom(&cell.paragraphs, width, cut)
         + i64::from(padding.top)
         + i64::from(padding.bottom);
     declared.max(need)
 }
 
-/// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자의 끝 가운데 가장 아래다.
-fn content_bottom(paragraphs: &[Paragraph], width: i64) -> i64 {
-    let (mut bottom, mut above) = (0, 0);
+/// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자의 끝 가운데 가장 아래다. 행을 쪽에서
+/// 자르는 표(`cut`)의 칸은 쪽마다 줄 자리를 0에서 다시 세므로 조각의 높이를 더한다.
+fn content_bottom(paragraphs: &[Paragraph], width: i64, cut: bool) -> i64 {
+    let (mut before, mut bottom, mut above) = (0, 0, 0);
+    let mut last: Option<&LineSeg> = None;
     let mut placed: Vec<ObjectBox> = Vec::new();
     for para in paragraphs {
-        let first = para.line_segs.first().map(|line| line.vertical_pos);
-        if first.is_some_and(|first| i64::from(first) < above) {
+        let first = para.line_segs.first();
+        if first.is_some_and(|first| i64::from(first.vertical_pos) < above) {
             // 줄 자리가 되감기면 다음 쪽에 놓인 조각이다. 앞 쪽 개체와는 겹치지 않는다.
             placed.clear();
+        }
+        let mut turn_page = |last: Option<&LineSeg>, line: &LineSeg, bottom: &mut i64| {
+            if let Some(last) = last.filter(|last| cut && line.vertical_pos < last.vertical_pos) {
+                before += line_end(last).max(*bottom);
+                *bottom = 0;
+            }
+        };
+        if let Some(first) = first {
+            turn_page(last, first, &mut bottom);
         }
         for (index, control) in para.controls.iter().enumerate() {
             let Some(mut object) = ObjectBox::new(control, width) else {
@@ -94,12 +142,29 @@ fn content_bottom(paragraphs: &[Paragraph], width: i64) -> i64 {
             bottom = bottom.max(object.bottom);
             placed.push(object);
         }
+        last = None;
         for line in &para.line_segs {
+            turn_page(last, line, &mut bottom);
             bottom = bottom.max(i64::from(line.vertical_pos) + i64::from(line.line_height));
+            last = Some(line);
         }
-        above = para.line_segs.last().map_or(above, line_end);
+        above = last.map_or(above, line_end);
     }
-    bottom
+    before + bottom
+}
+
+/// 문단의 자리 차지 개체가 끝나는 가장 아래. `above`는 앞 문단의 끝이다.
+pub(super) fn block_objects_bottom(para: &Paragraph, above: i64, width: i64) -> Option<i64> {
+    let mut placed: Vec<ObjectBox> = Vec::new();
+    for (index, control) in para.controls.iter().enumerate() {
+        let object = ObjectBox::new(control, width).filter(|object| object.takes_place);
+        if let Some(mut object) = object {
+            object.move_down(anchor_top(para, index, above, &object));
+            object.stack_below(&placed);
+            placed.push(object);
+        }
+    }
+    placed.iter().map(|object| object.bottom).max()
 }
 
 /// 개체 닻이 놓인 줄의 위 끝. 저장된 줄은 개체가 민 뒤의 자리라 앞 줄의 끝에서 잰다. 첫 줄은 문단 위 간격만큼도 아래에
@@ -150,10 +215,6 @@ impl DocumentCore {
     /// 안쪽 높이를 읽는다. 편집하지 않은 표는 저장된 높이를 둔다.
     #[doc(hidden)]
     pub fn settle_tables(&mut self) {
-        // 불러오는 동안에는 편집한 표가 없다.
-        if self.render_normalization.loaded_frames.is_none() {
-            return;
-        }
         let hwp3 = self.document.layout_profile().hwp3_layout();
         for section_idx in 0..self.document.sections.len() {
             if self.dirty_sections.get(section_idx) == Some(&false) {
@@ -166,10 +227,9 @@ impl DocumentCore {
                 hwp3,
             };
             let section = &mut self.document.sections[section_idx];
-            if dirty.is_none() {
-                for master in &mut section.section_def.master_pages {
-                    settle.list(&mut master.paragraphs);
-                }
+            let mut master_changed = false;
+            for master in &mut section.section_def.master_pages {
+                master_changed |= settle.list(&mut master.paragraphs);
             }
             let hosts: Vec<usize> = (0..section.paragraphs.len())
                 .filter(|&index| {
@@ -181,6 +241,9 @@ impl DocumentCore {
                 for control in &mut section.paragraphs[index].controls {
                     settle.inside(control);
                 }
+            }
+            if master_changed {
+                self.sync_section_def_controls_from_section(section_idx);
             }
             for index in hosts {
                 for control in 0..self.document.sections[section_idx].paragraphs[index]
@@ -355,13 +418,34 @@ impl Settle<'_> {
             return false;
         };
         let inline = table.common.treat_as_char;
+        // 다음 문단이 앞 줄에 이어지지 않으면(다음 쪽 조각, 자리를 정하지 않은 줄) 옮기지 않는다.
+        let follows = (paragraphs
+            .get(para + 1)
+            .and_then(|next| next.line_segs.first()))
+        .zip(paragraphs[para].line_segs.last())
+        .is_some_and(|(next, last)| next.vertical_pos >= last.vertical_pos + last.line_height);
+        let next_top = (follows.then(|| self.next_top(paragraphs, para))).flatten();
         set_height(&mut paragraphs[para], control, new);
-        let moved = if inline {
+        let mut moved = if inline {
             self.host_line(paragraphs, para, control)
         } else {
-            move_block_below(paragraphs, para, control, old.into(), new.into())
+            let host = &mut paragraphs[..=para];
+            move_block_below(host, para, control, old.into(), new.into())
         };
+        if let Some(old_top) = next_top.filter(|_| !inline) {
+            let delta = self.next_top(paragraphs, para).unwrap_or(old_top) - old_top;
+            if delta != 0 {
+                let next = (para + 1, 0);
+                moved.extend(shift_following(paragraphs, next, None, delta, Flow::Nested));
+            }
+        }
         old != new || !moved.is_empty()
+    }
+
+    /// `para` 다음 문단이 시작할 자리.
+    fn next_top(&self, paragraphs: &[Paragraph], para: usize) -> Option<i32> {
+        let pair = paragraphs.get(para..=para + 1)?;
+        next_cell_paragraph_top(pair, self.styles, self.dpi, self.hwp3)
     }
 
     /// 표가 놓인 줄을 그 줄의 가장 큰 개체에 맞추고 아래 줄을 옮긴다. 줄이 바뀐 문단들을 돌려준다.

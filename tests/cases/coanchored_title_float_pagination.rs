@@ -514,7 +514,7 @@ fn coanchored_same_line_edit_keeps_the_live_and_saved_physical_frame() {
         let mut core = DocumentCore::from_bytes(input).unwrap();
         let before = rendered_body(&core);
         let original_lines = count_lines(&before);
-        let original_height = source_body(core.document()).common.height;
+        let original_height = shown_body_height(&core);
         core.insert_text_in_cell_native(0, 0, 3, 0, 0, 4, "X")
             .unwrap();
         assert_edited_frame(&core, &before, original_lines, original_height);
@@ -540,11 +540,18 @@ fn coanchored_same_line_edit_keeps_the_live_and_saved_physical_frame() {
     }
 }
 
+fn shown_body_height(core: &DocumentCore) -> u32 {
+    let properties: serde_json::Value =
+        serde_json::from_str(&core.get_table_properties_native(0, 0, 3).unwrap()).unwrap();
+    properties["tableHeight"].as_u64().unwrap() as u32
+}
+
 fn assert_edited_frame(core: &DocumentCore, before: &RenderNode, lines: usize, height: u32) {
     // Independent Print: adding X to the first short line retains both table frames
     // and the explicit page break; it does not remove the 32 intentional empty lines.
     assert_eq!(core.page_count(), 2);
-    assert_eq!(source_body(core.document()).common.height, height);
+    // 세션 문서의 표 높이는 모든 행의 높이다. 속성과 저장본은 첫 쪽 조각의 높이를 적는다.
+    assert_eq!(shown_body_height(core), height);
     let first = core.build_page_render_tree(0).unwrap();
     let second = core.build_page_render_tree(1).unwrap();
     let mut tables = Vec::new();

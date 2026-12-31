@@ -6475,6 +6475,9 @@ impl LayoutEngine {
         relaxed_pad: bool,
         suppress_unused_padding: bool,
     ) -> Vec<f64> {
+        if let Some(rows) = crate::document_core::table_height::rule_rows_px(table, self.dpi) {
+            return rows;
+        }
         // 줄 구성, 중첩 본체 높이 조회와 실제 배치가 같은 재조판 측정을 소비한다.
         // layout_table 진입점에서만 공급하면 중간 높이 조회가 옛 선언으로 되돌린다.
         let inline_measured = measured_table
@@ -6628,12 +6631,6 @@ impl LayoutEngine {
             // 행경계 == cellSz [22.4,41.9,69.4], rhwp 측정 재분배 [19.8,44.8,
             // 69.1] 은 폰트 메트릭 차로 행 경계만 드리프트 — 총높이 동일.
             self.trust_declared_row_heights(table, row_count, &mut rh);
-            // 측정된 TAC 행은 셀 내용과 저장 프레임을 이미 반영한다.
-            // 여기서 개체 선언을 최소 높이로 다시 적용하면 회수한 낡은
-            // 프레임이 paint에서 부활하여 조판과 실제 표 높이가 달라진다.
-            if fit_common_height && !table.common.treat_as_char && stored_opening_frame.is_none() {
-                self.fit_row_heights_to_common_height(table, &mut rh, false);
-            }
             if let Some(frame) = &stored_opening_frame {
                 frame.apply_to(&mut rh, self.dpi);
             }
@@ -7005,12 +7002,9 @@ impl LayoutEngine {
                 row_heights = fitted;
             }
         }
-        if fit_common_height && stored_opening_frame.is_none() {
-            self.fit_row_heights_to_common_height(
-                table,
-                &mut row_heights,
-                self.declared_trust_allowed.get(),
-            );
+        if fit_common_height && stored_opening_frame.is_none() && self.declared_trust_allowed.get()
+        {
+            self.close_staggered_row(table, &mut row_heights);
         }
         if let Some(frame) = &stored_opening_frame {
             frame.apply_to(&mut row_heights, self.dpi);
@@ -7039,8 +7033,7 @@ impl LayoutEngine {
         table: &crate::model::table::Table,
         row_heights: &[f64],
     ) -> bool {
-        // 행이 하나면 배분할 행이 없다 — 선언 높이 맞춤
-        // (`fit_row_heights_to_common_height`)이 이미 다루는 형상이라 건드리지 않는다.
+        // 행이 하나면 견줄 다른 행이 없다.
         // #1921 59043 의 1행 표가 같은 배수(10.3)를 내지만 한글 실측 핀에 맞는 상태다.
         if table.common.height == 0 || row_heights.len() < 2 {
             return false;
@@ -7057,120 +7050,24 @@ impl LayoutEngine {
         declared > 0.0 && sum > declared * Self::UNUSED_PADDING_OVERFLOW_FACTOR
     }
 
-    fn fit_row_heights_to_common_height(
-        &self,
-        table: &crate::model::table::Table,
-        row_heights: &mut [f64],
-        resolve_unmeasured_rows: bool,
-    ) {
-        if row_heights.is_empty()
-            || crate::renderer::float_placement::reflow_table_uses_row_height_constraints(table)
+    /// 엇갈린 병합 칸 사이의, 어떤 칸도 높이를 정하지 않은 행을 표 높이의 나머지로 정한다. 한컴은 적힌 표 높이로 다른
+    /// 행을 늘리지 않는다.
+    fn close_staggered_row(&self, table: &crate::model::table::Table, row_heights: &mut [f64]) {
+        if crate::renderer::float_placement::reflow_table_uses_row_height_constraints(table)
             // [#9005] 숨긴 안내문을 담아 잰 저장 표 높이로 행을 다시 늘리지 않는다.
             || table.stored_size_includes_hidden_guide()
-            || (!self.profile.get().session_edited()
-                && crate::renderer::table_row_frame::stored_rows_own_body(
-                    table,
-                    row_heights,
-                    self.dpi,
-                ))
         {
             return;
         }
-        let target_height = if table.common.height > 0 {
-            hwpunit_to_px(table.common.height as i32, self.dpi)
-        } else {
-            0.0
-        };
-        if target_height > 0.0 {
-            // `common.height` is the stored outer table height: it already
-            // contains the gaps between adjacent rows.  `row_heights`, on the
-            // other hand, is consumed together with `cell_spacing` when row_y
-            // is built.  Giving the full common height to the row sum adds the
-            // same gaps a second time, making every multi-row stored table
-            // taller by `(row_count - 1) * cell_spacing` at paint time.
-            let cell_spacing = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
-            let target_row_sum =
-                (target_height - cell_spacing * (row_heights.len() + 1) as f64).max(0.0);
-            let current: f64 = row_heights.iter().sum();
-            let residual = target_row_sum - current;
-            if residual > 0.5 {
-                // [#7418] 측정 경로(`Some(mt)` 가지)는 글자처럼 취급(TAC) 표에 이 보정을 하지 않는다 —
-                // 측정된 TAC 행이 셀 내용과 저장 프레임을 이미 반영하기 때문이다. 미측정 경로(머리글/
-                // 꼬리글)의 TAC 표도 칸 선언(cellSz)이 모든 행을 이미 담고(내용이 어느 행도 키우지 않고)
-                // 표 선언(`common.height`)이 칸 선언 합의 `STALE_COMMON_HEIGHT_FACTOR` 배를 넘으면 표
-                // 선언을 낡은 값으로 보고 늘리지 않는다. 법제처 HWPX 머리글/꼬리글(1×1·1×3)은 cellSz
-                // 26.4px 인데 `hp:sz` 가 758.0px 로 남아 있어, 이 검사가 없으면 행이 758.0px 로 부풀고
-                // 꼬리글이 쪽 밖으로 밀린다.
-                // 배수 기준 미만의 격차(샘플 코퍼스에서 최대 9%)는 반올림·측정 오차 범위로 보고 종전대로
-                // 표 선언까지 늘린다. 떠 있는(비-TAC) 표도 대상이 아니다 — 쪽 아래 정렬 고정 틀은 표
-                // 선언이 바깥 높이를 정하고 배치가 그 높이를 쓴다(issue_1658 관악구: 선언 357.2px·칸 합
-                // 351.4px, 한글 실측으로 쪽 하단 배치를 고정한 시험). 비-TAC 에서 칸 선언을 권위로 삼을
-                // 근거는 이 변경에서 확보하지 못했다(코퍼스의 비-TAC 격차는 최대 1.09배).
-                if table.common.treat_as_char
-                    && self.table_height_is_stale_against_cell_rows(
-                        table,
-                        row_heights.len(),
-                        current,
-                        target_row_sum,
-                    )
-                {
-                    return;
-                }
-                if resolve_unmeasured_rows
-                    && crate::renderer::table_row_frame::fit_staggered_rowspan_height(
-                        table,
-                        row_heights,
-                        residual,
-                    )
-                {
-                    return;
-                }
-                if let Some(last) = row_heights.last_mut() {
-                    *last += residual;
-                }
-            }
+        let residual =
+            hwpunit_to_px(table.common.height as i32, self.dpi) - row_heights.iter().sum::<f64>();
+        if residual > 0.5 {
+            crate::renderer::table_row_frame::fit_staggered_rowspan_height(
+                table,
+                row_heights,
+                residual,
+            );
         }
-    }
-
-    /// [#7418] 표 선언 높이가 칸 선언 행합의 이 배수를 넘으면 반올림·측정 오차가 아니라 낡은 값으로 본다.
-    /// 샘플 코퍼스 전수 조사(시간 초과 8개·암호 문서 3개 제외)에서 칸 선언이 내용을 담고도 표 선언이 더 큰
-    /// 표 66건(31개 문서)의 (표 선언 ÷ 칸 선언 합)은 1.006~1.09배였고, 법제처 HWPX 머리글/꼬리글은 28.7배
-    /// (758.0px 대 26.4px)였다. 같은 파일의 `UNUSED_PADDING_OVERFLOW_FACTOR`(2.0)도 표 선언 대비 이상치를
-    /// 같은 배수로 가른다.
-    const STALE_COMMON_HEIGHT_FACTOR: f64 = 2.0;
-
-    /// [#7418] 표 선언(`common.height`)이 칸 선언(cellSz)에 비해 낡은 값인가.
-    ///
-    /// Why: `fit_row_heights_to_common_height` 가 낡은 표 선언으로 마지막 행을 부풀리지 않게 한다.
-    /// `HeightMeasurer::measure_table` 의 "칸 선언이 모든 행을 담으면 칸 선언이 권위" 원칙을 미측정 경로의
-    /// TAC 표에 적용하되, 표 선언이 칸 선언 합의 `STALE_COMMON_HEIGHT_FACTOR` 배를 넘는 경우로 한정한다.
-    /// 참 조건: 앞 `row_count` 행이 모두 유효한 선언(0 도 미설정 센티넬 0x8000_0000 이상도 아님)을 갖고,
-    /// 내용 반영 행합(`content_row_sum`)이 선언 합 + 0.5px 이내(내용이 행을 키우지 않음)이며,
-    /// 표 선언이 가리키는 행합(`target_row_sum`)이 선언 합의 배수 기준을 넘는다.
-    /// 시험: `tests/cases/header_footer_table_stale_common_height_contract.rs`.
-    fn table_height_is_stale_against_cell_rows(
-        &self,
-        table: &crate::model::table::Table,
-        row_count: usize,
-        content_row_sum: f64,
-        target_row_sum: f64,
-    ) -> bool {
-        let raw_rows = self.indexed_raw_row_heights(table);
-        let all_rows_declared = raw_rows.len() >= row_count
-            && raw_rows
-                .iter()
-                .take(row_count)
-                .all(|&height| height > 0 && height < 0x8000_0000);
-        if !all_rows_declared {
-            return false;
-        }
-        let declared_row_sum: f64 = raw_rows
-            .iter()
-            .take(row_count)
-            .map(|&height| hwpunit_to_px(height as i32, self.dpi))
-            .sum();
-        content_row_sum <= declared_row_sum + 0.5
-            && target_row_sum >= declared_row_sum * Self::STALE_COMMON_HEIGHT_FACTOR
     }
 
     /// 셀 문단들의 콘텐츠 높이 합산 (spacing + line_height + line_spacing)
@@ -27974,54 +27871,6 @@ content_cell_y + pad_top + match cell.vertical_align {
             })
     }
 
-    /// 재조판한 중첩 표의 마지막 본문과 뒤의 구조상 종료 줄은 함께 닫힌다.
-    /// 빈 종료 문단만 다음 쪽에 남겨 본문 없는 조각을 만들지 않는다.
-    /// 유닛·문단 소유는 합치지 않고 같은 수용 예산으로 두 높이를 확인한다.
-    fn nested_terminal_pair_height(
-        &self,
-        cell: &crate::model::table::Cell,
-        units: &[CellUnit],
-        index: usize,
-        styles: &ResolvedStyleSet,
-    ) -> Option<f64> {
-        if index.checked_add(2)? != units.len() {
-            return None;
-        }
-        let current = &units[index];
-        let closing = &units[index + 1];
-        if !current.mixed_nested_fragment
-            || !current.mixed_nested_recursive
-            || !closing.empty_spacer
-            || closing.para_idx != current.para_idx + 1
-        {
-            return None;
-        }
-        let host = cell.paragraphs.get(current.para_idx)?;
-        let tail = cell.paragraphs.get(closing.para_idx)?;
-        // 단일 단 정의는 셀 프레임의 메타데이터이며 별도 본문 개체가 아니다.
-        // 여러 단 정의와 표시 문자를 가진 다른 컨트롤은 같은 계약이 아니다.
-        let mut children = host.controls.iter().filter_map(|control| match control {
-            Control::Table(child) => Some(child.as_ref()),
-            _ => None,
-        });
-        let child = children.next()?;
-        if children.next().is_some()
-            || host.controls.iter().any(|control| {
-                !matches!(control, Control::Table(_))
-                    && !crate::renderer::cell_control_is_text_metadata(control)
-            })
-        {
-            return None;
-        }
-        (host.text.is_empty()
-            && tail.text.is_empty()
-            && tail.controls.is_empty()
-            && tail.column_type == crate::model::paragraph::ColumnBreakType::None
-            && tail.line_segs.len() == 1
-            && self.reflowed_single_cell_child_is_fragmentable(child, styles))
-        .then_some(current.height + closing.height)
-    }
-
     fn advance_row_cut_inner(
         &self,
         table: &crate::model::table::Table,
@@ -28236,13 +28085,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                     if body_height > 0.0 && height <= body_height {
                         break;
                     }
-                }
-                if h > 0.5
-                    && self
-                        .nested_terminal_pair_height(cell, &units, j, styles)
-                        .is_some_and(|height| h + height > avail_height + 0.5)
-                {
-                    break;
                 }
                 // Square/Tight/Through control의 filler는 실제 개체의 점유 range다.
                 // 이미 본문을 소비한 조각에는 전체 요구 높이가 fit할 때만 entry를
@@ -28906,13 +28748,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                 if self.inline_picture_line_needs_next_fragment(cell, u, h, cell_avail)
                     || self
                         .should_defer_overflowing_top_and_bottom_entry(u, j, start, h, cell_avail)
-                {
-                    break;
-                }
-                if h > 0.5
-                    && self
-                        .nested_terminal_pair_height(cell, &units, j, styles)
-                        .is_some_and(|height| h + height > cell_avail + 0.5)
                 {
                     break;
                 }
@@ -30751,8 +30586,6 @@ content_cell_y + pad_top + match cell.vertical_align {
     ) -> f64 {
         let profile = self.profile.get();
         if !(profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
-            || profile.session_edited()
-            || cell.dirty_flag
             // Opening a freshly split row still owns its full flow advance:
             // progressing serialized lines do not authenticate that opening
             // frame's page tail. Once the row is a physical continuation,
@@ -30780,14 +30613,12 @@ content_cell_y + pad_top + match cell.vertical_align {
             return 0.0;
         }
         // 현재 유닛과 실제 연속 LineSeg가 잉크와 후속 전진을 함께 인증한다.
-        // 같은 셀의 다른 문단을 재조판했다는 이유로 이 현재 줄의 간격을 지우지 않는다.
+        // 편집해 다시 짠 줄도 마지막 줄의 간격은 다음 조각의 것이다.
         let unit = &units[end - 1];
         let Some(para) = cell.paragraphs.get(unit.para_idx) else {
             return 0.0;
         };
         if !crate::renderer::cell_paragraph_has_only_text_metadata(para)
-            || para.stored_text_partition_is_dirty()
-            || para.cell_format_vpos_dirty
             || unit.vis_end != unit.vis_start + 1
         {
             return 0.0;
@@ -30811,8 +30642,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                 && unit.vis_end == para.line_segs.len()
                 && next.vis_start == 0
                 && next_para.controls.is_empty()
-                && !next_para.stored_text_partition_is_dirty()
-                && !next_para.cell_format_vpos_dirty
                 && crate::renderer::typeset::is_reparsed_single_column_cell_split_row(
                     table,
                     usize::from(cell.row),
@@ -30827,8 +30656,10 @@ content_cell_y + pad_top + match cell.vertical_align {
                 && next.vis_start == 0
                 && next_para.text.trim().is_empty()
                 && self.stored_plain_paragraph_restart(cell, table, para, next_para);
+            // 저장된 쪽 경계에서는 다음 줄의 자리가 되감긴다. 그 줄도 이 줄의 뒷줄이다.
             let progressing_line = (same_paragraph || serialized_paragraph_successor)
-                && next_line.vertical_pos >= line.vertical_pos.saturating_add(line.line_height);
+                && (next_line.vertical_pos >= line.vertical_pos.saturating_add(line.line_height)
+                    || next_line.vertical_pos < line.vertical_pos);
             if !(progressing_line || first_paragraph_frame_restart)
                 || next_line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
                     != 0

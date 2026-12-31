@@ -601,7 +601,11 @@ fn float_table_width_and_cells_survive_and_unmarked_and_inline_tables_keep_decla
         else {
             unreachable!()
         };
-        assert_eq!((actual.common.width, actual.common.height), dimensions);
+        // 폭은 원문 값이고, 붙인 표의 높이는 행의 합이다(한컴 2024).
+        assert_eq!(
+            (actual.common.width, actual.common.height),
+            (dimensions.0, 7007)
+        );
         assert_eq!(
             actual
                 .cells
@@ -613,6 +617,11 @@ fn float_table_width_and_cells_survive_and_unmarked_and_inline_tables_keep_decla
         for (source_saved, target_saved) in saved(&source).into_iter().zip(saved(&target)) {
             let (s_para, s_index) = first_control(&source_saved, false);
             let (t_para, t_index) = first_control(&target_saved, false);
+            let mut expected = normalized_common(
+                common(&source_saved.document().sections[0].paragraphs[s_para].controls[s_index])
+                    .unwrap(),
+            );
+            expected["height"] = json!(7007);
             assert_eq!(
                 normalized_common(
                     common(
@@ -620,12 +629,7 @@ fn float_table_width_and_cells_survive_and_unmarked_and_inline_tables_keep_decla
                     )
                     .unwrap()
                 ),
-                normalized_common(
-                    common(
-                        &source_saved.document().sections[0].paragraphs[s_para].controls[s_index]
-                    )
-                    .unwrap()
-                )
+                expected
             );
         }
     }

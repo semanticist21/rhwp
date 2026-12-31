@@ -218,14 +218,15 @@ fn pages_pushed_by_a_growing_table_break_alike_after_reopening() {
         else {
             panic!("표");
         };
-        let to_content = table.common.height - table.cells[0].height;
-        let delta = growth.map_or(1000, |growth| to_content + growth);
+        let height = growth.map_or(table.cells[0].height + 1000, |growth| {
+            table.common.height + growth
+        });
         let (pages, before) = (doc.page_count(), body_flow(&doc));
         doc.resize_table_cells_by_cell_path_native(
             0,
             para,
             &[(control, 0, 0)],
-            &format!("[{{\"cellIdx\":0,\"heightDelta\":{delta}}}]"),
+            &format!("[{{\"cellIdx\":0,\"height\":{height}}}]"),
         )
         .expect("칸 키우기");
         let moved = body_flow(&doc)
@@ -269,28 +270,6 @@ fn a_page_high_cell_with_a_picture_is_still_cut_at_the_page_bottom() {
         0,
     );
     let before = body_tables(&doc);
-    // lr-진단
-    for (i, p) in doc.document().sections[0].paragraphs.iter().enumerate() {
-        println!(
-            "문단 {i} {:?}",
-            p.line_segs
-                .iter()
-                .map(|l| (l.vertical_pos, l.line_height, l.tag))
-                .collect::<Vec<_>>()
-        );
-        for c in &p.controls {
-            if let Control::Table(t) = c {
-                println!(
-                    "표 {} 칸 {} v {} {:?}",
-                    t.common.height,
-                    t.cells[0].height,
-                    t.common.vertical_offset as i32,
-                    t.common.text_wrap
-                );
-            }
-        }
-    }
-    println!("{before:?} 쪽 {}", doc.page_count());
     assert!(before[&(1, 1)].0 > before[&(1, 0)].0);
     for after in insert_picture(&mut doc, 1, 0) {
         assert!(

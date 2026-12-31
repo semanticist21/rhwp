@@ -212,8 +212,10 @@ fn deleting_spanned_rows_shrinks_merged_cell_and_survives_resave() {
     );
 }
 
+/// 줄 높이는 그 줄 개체들의 (높이 + 위아래 여백) 가운데 가장 큰 값이다(한컴 2024 실측).
+/// 줄을 지운 표가 수식보다 낮아지므로 남은 가장 큰 개체는 수식이다.
 #[test]
-fn deleting_rows_keeps_the_stored_line_shared_with_an_inline_equation() {
+fn a_line_shared_with_an_inline_equation_shrinks_to_the_equation() {
     let mut core = load_sample();
     let parent = &mut core.document_mut().sections[0].paragraphs[TABLE_PARA];
     let stored_height = parent.line_segs[0].line_height;
@@ -241,10 +243,11 @@ fn deleting_rows_keeps_the_stored_line_shared_with_an_inline_equation() {
 
     assert_eq!(row2(&core), (1, row_height, row_height));
     assert!(sample_table(&core).common.height < equation_height);
+    assert!(stored_height > equation_height as i32);
     let line = &core.document().sections[0].paragraphs[TABLE_PARA].line_segs[0];
     assert_eq!(
-        line.line_height, stored_height,
-        "수식과 공유하는 줄 높이 보존"
+        line.line_height, equation_height as i32,
+        "표가 수식보다 낮아지면 줄은 수식 높이다"
     );
 }
 

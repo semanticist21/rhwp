@@ -1,5 +1,6 @@
 //! 여러 쪽에 걸친 표의 높이(sz)를 저장할 때 첫 쪽에 놓인 조각의 높이로 적는다. 한컴이 적는 값이다. 편집 중인 문서의
 //! 표 높이는 내용으로 정한 전체 높이라(`table_height`) 이 값은 저장 사본과 표 속성에만 쓴다.
+use crate::document_core::table_height::cell_height;
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -57,9 +58,7 @@ impl DocumentCore {
         // 편집하지 않은 표에는 한컴이 적은 높이가 있다. 간격이 있는 표만 위 글이 자라 새로 나뉘면 조각 높이로 적는다.
         let split_when_loaded =
             (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
-        if table.loaded_frame.is_some()
-            && (table.cell_spacing <= 0 || table.holds_first_page_height() || split_when_loaded)
-        {
+        if table.loaded_frame.is_some() && (table.cell_spacing <= 0 || split_when_loaded) {
             return None;
         }
         self.first_page_height(at.0, at.1, at.2, table)
@@ -90,25 +89,35 @@ impl DocumentCore {
         marks
     }
 
-    /// 여러 쪽에 걸친 본문 표가 시작하는 쪽(문서 전체 번호). 한 쪽에 놓였으면 None이다.
+    /// 여러 쪽에 걸친 본문 표가 시작하는 쪽(문서 전체 번호)과 그 쪽 끝에서 자른 행. 한 쪽에 놓였으면 None이다.
     fn first_split_page(
         &self,
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
-    ) -> Option<usize> {
+    ) -> Option<(usize, Option<u16>)> {
         let before: usize = (self.pagination.iter().take(section_idx))
             .map(|result| result.pages.len())
             .sum();
         let pages = &self.pagination.get(section_idx)?.pages;
-        let page = pages.iter().position(|page| {
-            let mut items = page.column_contents.iter().flat_map(|column| &column.items);
-            items.any(|item| {
-                matches!(item, PageItem::PartialTable { para_index, control_index, .. }
-                    if (*para_index, *control_index) == (para_idx, control_idx))
+        pages.iter().enumerate().find_map(|(page, contents)| {
+            let mut items = (contents.column_contents.iter()).flat_map(|column| &column.items);
+            items.find_map(|item| match item {
+                PageItem::PartialTable {
+                    para_index,
+                    control_index,
+                    end_row,
+                    end_cut,
+                    ..
+                } if (*para_index, *control_index) == (para_idx, control_idx) => {
+                    let cut_row = (!end_cut.is_empty())
+                        .then(|| u16::try_from(end_row.checked_sub(1)?).ok())
+                        .flatten();
+                    Some((before + page, cut_row))
+                }
+                _ => None,
             })
-        })?;
-        Some(before + page)
+        })
     }
 
     /// 첫 쪽에 놓인 표 조각의 높이. 한컴은 그 쪽의 줄과 바깥 간격을 더해 적는다. 그린 표 상자에는 괘선 몫이 더 있어
@@ -126,15 +135,20 @@ impl DocumentCore {
         {
             return None;
         }
-        let page = self.first_split_page(section_idx, para_idx, control_idx)?;
-        let cells = self
+        let (page, cut_row) = self.first_split_page(section_idx, para_idx, control_idx)?;
+        let boxes: Vec<_> = self
             .with_top_level_table(section_idx, para_idx, control_idx, page as u32, |node| {
                 (node.children.iter())
-                    .filter(|child| matches!(child.node_type, RenderNodeType::TableCell(_)))
-                    .map(|cell| (cell.bbox.y, cell.bbox.y + cell.bbox.height))
-                    .reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)))
+                    .filter_map(|child| match &child.node_type {
+                        RenderNodeType::TableCell(cell) => Some(((cell.row, cell.col), child.bbox)),
+                        _ => None,
+                    })
+                    .collect()
             })
-            .ok()???;
+            .ok()??;
+        let cells = (boxes.iter())
+            .map(|(_, bbox)| (bbox.y, bbox.y + bbox.height))
+            .reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)))?;
         // 간격 있는 표에서 쪽 본문보다 긴 조각은 나누지 못해 넘친 상자다. 한 쪽에 들어가는 높이가 아니므로 적지 않는다.
         let mut pages = self.pagination.iter().flat_map(|result| &result.pages);
         let body = pages.nth(page)?.layout.body_area;
@@ -148,13 +162,21 @@ impl DocumentCore {
         // 자른 조각이 모두 이 값이다(견본 104개, 2024 저장본 59개).
         let room = hu(body.y + body.height - cells.0) + spacing / 2
             - i64::from(table.outer_margin_bottom)
-            - i64::from(rowbreak_fragment_bottom_inset_hu(table))
-            - if rowbreak_fragment_bottom_inset_hu(table) == 0 {
-                2
-            } else {
-                1
-            };
-        u32::try_from(rows.min(room)).ok()
+            - i64::from(rowbreak_fragment_bottom_inset_hu(table));
+        // 자른 행에 글보다 높게 적힌 칸이 있으면 조각은 쪽 끝까지 찬다.
+        let fills = cut_row.is_some_and(|row| {
+            (table.cells.iter())
+                .filter(|cell| cell.row <= row && row < cell.row + cell.row_span)
+                .filter(|cell| cell_height(table, cell) == i64::from(cell.height))
+                .any(|cell| {
+                    (boxes.iter())
+                        .find(|(at, _)| *at == (cell.row, cell.col))
+                        .is_some_and(|(_, bbox)| {
+                            hu(bbox.y - cells.0) + i64::from(cell.height) > room
+                        })
+                })
+        });
+        u32::try_from(if fills { room } else { rows.min(room) }).ok()
     }
 }
 

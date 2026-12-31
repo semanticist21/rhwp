@@ -333,7 +333,7 @@ pub(super) fn is_page_square(common: &CommonObjAttr) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum Flow {
+pub(super) enum Flow {
     Body,
     Nested,
 }
@@ -341,7 +341,7 @@ enum Flow {
 /// `from`(문단, 줄)부터 같은 저장 흐름의 vpos를 `delta`만큼 옮기고 옮긴 문단을 돌려준다.
 /// 쪽·단 시작으로 vpos가 앞줄보다 작아지는 줄부터는 저장 좌표를 그대로 둔다. 한컴이 쪽 아래에
 /// 맞춰 앞 문단에 겹쳐 적은 마지막 문단은 쪽 아래를 떠나므로 앞 문단 끝에 이어 붙인다.
-fn shift_following(
+pub(super) fn shift_following(
     paragraphs: &mut [Paragraph],
     from: (usize, usize),
     mut previous_end: Option<i32>,
@@ -625,10 +625,7 @@ pub(super) fn move_block_below(
     };
     let old_bottom =
         i64::from(first.vertical_pos) + i64::from(table.common.vertical_offset as i32) + declared;
-    let below = |seg: &LineSeg| {
-        seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-            && i64::from(seg.vertical_pos) >= old_bottom
-    };
+    let below = |seg: &LineSeg| i64::from(seg.vertical_pos) >= old_bottom;
     // 앵커와 같은 흐름에 있는 줄만 옮긴다. 다음 문단을 따로 시작하면 앵커 끝과의 비교가 빠진다.
     let mut row = 0;
     while let Some(seg) = para.line_segs.get(row) {

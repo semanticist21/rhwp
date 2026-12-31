@@ -298,12 +298,8 @@ pub(super) fn grid(table: &Table) -> Result<Grid, HwpError> {
             expand(&boundaries(compact.get_row_heights()), &used_y),
         )
     };
-    // 한컴처럼 글이 줄보다 크면 칸 높이는 그대로 두고 표 높이만 늘어난다. 그 표도 셀 높이가 격자다.
-    if x.last().copied() != Some(f64::from(table.common.width))
-        || !y
-            .last()
-            .is_some_and(|&h| h <= f64::from(table.common.height))
-    {
+    // 줄의 격자는 셀 높이다. 표 높이는 쪽을 나누기 앞에서 셀 높이와 글로 다시 정하므로 보지 않는다.
+    if x.last().copied() != Some(f64::from(table.common.width)) {
         return Err(error());
     }
     let mut covered = vec![false; slots];
@@ -1480,7 +1476,8 @@ impl DocumentCore {
             Paint::Unproven => {
                 let mut fitted = table.clone();
                 self.fit_banded_rows(&mut fitted, si, pi, ti);
-                if fitted.common.height != table.common.height {
+                let mut cells = fitted.cells.iter().zip(&table.cells);
+                if cells.any(|(a, b)| a.height != b.height) {
                     super::border_paint_rehome::refit_unproven(
                         &self.document,
                         &mut parent,

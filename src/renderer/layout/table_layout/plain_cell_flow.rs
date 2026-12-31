@@ -122,15 +122,15 @@ impl super::LayoutEngine {
     }
 
     /// 셀 단위로 나누는 표의 쪽 끝 행을 이 쪽에 둘 수 있는가 — 선언 높이가 아니라 행 내용
-    /// (글줄과 칸 안 여백)이 남은 공간보다 **작아야** 한다. 비교는 HU 격자에서 한다.
+    /// (글줄과 칸 안 여백)이 남은 공간에 들어야 한다. 비교는 HU 격자에서 한다.
     ///
     /// 한/글 2020 Print 합성(`samples/issue8464/gen_row_content_fit.py`, 12pt 한 줄 행,
     /// 내용 1200 + 칸 여백 141×2 = 1482HU): 남은 공간이 내용보다 2·4·6·8·12HU 크면 행을
-    /// 이 쪽에 두고, 같거나(0HU) 작으면 다음 쪽으로 넘긴다. 10pt(1282HU)도 같은 경계다.
+    /// 이 쪽에 두고, 같거나(0HU) 작으면 다음 쪽으로 넘긴다. 10pt(1282HU)도 같은 경계다. 그 남은 공간은 쪽 끝에서
+    /// 100을 뺀 값이었고 한컴이 비우는 자리는 101이라, 101을 뺀 `rest`에는 같은 높이까지 든다(한/글 2024도 같다).
     /// 선언 높이·줄간격·저장 줄 유무(한/글이 HWP 로 다시 저장한 입력)와 무관했다.
     pub(crate) fn row_content_fits_page_rest(&self, content: f64, rest: f64) -> bool {
-        crate::renderer::px_to_hwpunit(content, self.dpi)
-            < crate::renderer::px_to_hwpunit(rest, self.dpi)
+        nearest_hu(content, self.dpi) <= nearest_hu(rest, self.dpi)
     }
 
     /// 현재 행을 넘어 계속되는 병합 칸의 독립적인 빈 최소 공간.
@@ -462,7 +462,12 @@ impl super::CellUnit {
 pub(crate) const COMPLETE_ROW_BLANK_TAIL_ABSORB_HU: i32 = 1282;
 
 fn complete_row_blank_tail_is_absorbed(tail: f64, dpi: f64) -> bool {
-    tail <= super::hwpunit_to_px(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU, dpi)
+    nearest_hu(tail, dpi) <= COMPLETE_ROW_BLANK_TAIL_ABSORB_HU
+}
+
+/// 더하고 뺀 픽셀 값이 뜻하는 HWPUNIT. 정수 높이끼리 셈한 결과라 가장 가까운 정수가 원래 값이다.
+fn nearest_hu(px: f64, dpi: f64) -> i32 {
+    (px * crate::renderer::HWPUNIT_PER_INCH / dpi).round() as i32
 }
 
 /// 흡수 대상은 내용 유닛을 가진 소유 칸의 꼬리다.

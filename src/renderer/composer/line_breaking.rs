@@ -8475,6 +8475,7 @@ fn layout_picture_band_impl(
     // 편집한 칸의 개체를 한컴 규칙대로 쌓는가. 연 문서의 띠는 그림을 한 장만 받는다.
     stacks: bool,
 ) -> Option<PictureBandLayout> {
+    use crate::model::shape::TextWrap;
     let start_index = deferred_start.unwrap_or(host_index);
     let host = paragraphs.get(host_index)?;
     let column_horizontal = 0..px_to_hwpunit(column_width_px, dpi);
@@ -8513,6 +8514,14 @@ fn layout_picture_band_impl(
         .iter()
         .enumerate()
         .filter(|(_, control)| control_owns_body_band(control) || splits(host, control))
+        // 글 앞·뒤 그림은 줄을 밀지 않는다.
+        .filter(|(_, control)| {
+            !(stacks
+                && matches!(control, Control::Picture(picture) if matches!(
+                    picture.common.text_wrap,
+                    TextWrap::InFrontOfText | TextWrap::BehindText
+                )))
+        })
         .collect();
     if band_objects.is_empty()
         || (!stacks
