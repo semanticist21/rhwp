@@ -106,15 +106,17 @@ fn fill(doc: &mut HwpDocument, kind: Kind, path: Path) {
     assert_eq!(show(paragraph(doc, path)), "ab[CD]ef", "{kind:?}");
 }
 
+const LINK_LOOK: &str =
+    r##"{"textColor":"#0000ff","underlineType":"Bottom","underlineColor":"#0000ff"}"##;
+
 /// 글자 2..4에 링크를 걸고 앱처럼 링크 글자 모양을 입힌다.
 fn link(doc: &mut HwpDocument, path: Path) {
     doc.insert_hyperlink_native(&target(path), 2, 4, "https://example.com")
         .unwrap();
-    let look = r##"{"textColor":"#0000ff","underlineType":"Bottom","underlineColor":"#0000ff"}"##;
     if path.is_empty() {
-        doc.apply_char_format_native(0, 0, 2, 4, look).unwrap();
+        doc.apply_char_format_native(0, 0, 2, 4, LINK_LOOK).unwrap();
     } else {
-        doc.apply_char_format_in_cell_by_path(0, 0, path, 2, 4, look)
+        doc.apply_char_format_in_cell_by_path(0, 0, path, 2, 4, LINK_LOOK)
             .unwrap();
     }
 }
@@ -586,4 +588,31 @@ fn undoing_my_own_link_leaves_no_record() {
         &mut failures,
     );
     assert_none(failures);
+}
+
+/// 아직 받지 않거나 모양이 남는 일. 한글의 결과는 재지 않았다.
+#[test]
+fn what_an_edit_over_hidden_text_still_leaves() {
+    // 이미 지워 숨은 글을 걸쳐 다시 지우는 편집은 거절하고 문서를 그대로 둔다.
+    let mut doc = sample(Kind::Link);
+    tracked(&mut doc, (1, 3), "");
+    let count = records(&doc);
+    let again = doc.record_text_edit_at(0, 0, &[], 0, 2, "", "Me", DATE, true, [None; 2]);
+    assert!(again.is_err());
+    assert_eq!(
+        (show(paragraph(&doc, &[])).as_str(), records(&doc)),
+        ("aDef", count)
+    );
+    // 링크의 남는 글 사이에 숨은 글이 있으면 글자 모양 변경을 적지 못해 링크 모양이 남는다. 링크와 글은 바르게 된다.
+    let mut doc = plain();
+    doc.insert_hyperlink_native(&target(&[]), 1, 5, "https://example.com")
+        .unwrap();
+    doc.apply_char_format_native(0, 0, 1, 5, LINK_LOOK).unwrap();
+    tracked(&mut doc, (3, 4), "");
+    tracked(&mut doc, (0, 2), "");
+    let p = paragraph(&doc, &[]);
+    assert_eq!(show(p), "Cef");
+    assert_ne!(p.char_shape_id_at(0), p.char_shape_id_at(2));
+    decide_all(&mut doc, false, false).unwrap();
+    assert_eq!(show(paragraph(&doc, &[])), "a[bCDe]f");
 }
