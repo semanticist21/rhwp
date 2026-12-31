@@ -55,7 +55,7 @@ pub fn table_height(table: &Table) -> i64 {
 }
 
 /// 칸 높이(cellSz)와 내용에 필요한 높이 가운데 큰 값. 세로쓰기 칸의 글줄은 옆으로 늘어서므로 칸 높이만 센다.
-fn cell_height(table: &Table, cell: &Cell) -> i64 {
+pub(crate) fn cell_height(table: &Table, cell: &Cell) -> i64 {
     let declared = i64::from(cell.height);
     if cell.text_direction != 0 {
         return declared;

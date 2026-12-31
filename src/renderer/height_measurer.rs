@@ -1825,6 +1825,14 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     {
         return Ok((fitted, false));
     }
+    // 행을 쪽에서 자르는 표는 행 중간에서 끊긴 첫 조각의 높이도 적는다. 위 둘째 보기의 차이(1088HU)도 쪽 끝에서
+    // 버린 몫이다. 어느 쪽인지는 쪽을 나눌 때 정한다(한컴 2024의 126경우).
+    if table.layout_page_break() == TablePageBreak::RowBreak
+        && target_row_sum < current_row_sum
+        && measured_rows_match_declared(&fitted, table, dpi)
+    {
+        return Ok((fitted, false));
+    }
     // 첫 조각의 마지막 행만 내용으로 자란 표도 같다. 그 행은 선언 높이만큼 첫 쪽에 놓이고
     // 나머지 줄은 다음 쪽으로 이어진다(1613000 185쪽 29×3 표: 개체 58227HU = 행 0–26 선언 합,
     // 행 26 은 두 줄로 38.4px 까지 자라지만 한/글 2020 정본은 첫 줄만 185쪽에 두고 둘째 줄을
