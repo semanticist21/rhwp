@@ -212,6 +212,7 @@ fn deleting_spanned_rows_shrinks_merged_cell_and_survives_resave() {
     );
 }
 
+/// 한컴 미측정: 개체 둘이 놓인 줄의 높이(23098 → 19000).
 #[test]
 fn a_line_shared_with_an_inline_equation_shrinks_to_the_equation() {
     let mut core = load_sample();

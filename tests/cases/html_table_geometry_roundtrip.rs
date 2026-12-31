@@ -366,6 +366,7 @@ fn invalid_or_zero_css_dimensions_fall_back_and_oversized_grids_or_heights_fail(
         let shape = geometry(&target);
         assert!(shape.width > 0);
         // 대체 높이 1000은 빈 글줄과 위아래 안 여백을 담지 못한다. 칸은 1000을 지키고 표는 내용을 담는다.
+        // 한컴 미측정: 잘못된 CSS 높이로 붙인 표의 높이(1000 → 1282).
         let padding = table(&target).2.padding;
         let height = (1000 + i32::from(padding.top) + i32::from(padding.bottom)) as u32;
         assert_eq!(shape.height, height, "invalid size {value}");

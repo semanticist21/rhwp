@@ -113,6 +113,7 @@ fn a_table_made_in_a_long_cell_splits_across_pages_after_reopening() {
     };
     let (stored, outer, nested) = heights(&doc);
     let (_, outer_reopened, nested_reopened) = heights(&reopened);
+    // 한컴 미측정: 세션이 모든 행의 높이를 드는 것은 우리 설계이고, 속성에 보이는 첫 쪽 조각이 한컴의 값이다.
     assert!(
         u64::from(stored) >= outer,
         "세션 sz {stored}는 모든 행의 높이고 속성 {outer}는 첫 쪽 조각의 높이다"
