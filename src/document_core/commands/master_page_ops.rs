@@ -291,7 +291,7 @@ impl DocumentCore {
         Self::release_raw_master_pages_in_document(&mut self.document, section_idx)
     }
 
-    pub(super) fn release_raw_master_pages_in_document(
+    pub(crate) fn release_raw_master_pages_in_document(
         document: &mut crate::model::document::Document,
         section_idx: usize,
     ) -> Result<(), HwpError> {

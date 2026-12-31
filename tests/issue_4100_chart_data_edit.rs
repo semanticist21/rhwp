@@ -1025,10 +1025,10 @@ fn mismatched_representations_are_refused_without_writing() {
     assert_eq!(slot_bytes(&core), before, "거부했는데 차트 슬롯이 바뀌었다");
 }
 
-/// `<c:v/>`는 그 점만 구조 변경 없이는 쓸 수 없다. 다른 점을 바꿀 때는 빈 값을
-/// 원형으로 전달해도 전체 행렬을 `notANumber`로 거부해서는 안 된다.
+/// 다른 점을 바꿀 때는 `<c:v/>`의 빈 값을 원형으로 전달해도 전체 행렬을 `notANumber`로
+/// 거부해서는 안 된다. 그 점에 수를 주면 채운다.
 #[test]
-fn blank_value_blocks_only_its_own_edit() {
+fn blank_value_is_kept_until_it_is_filled() {
     let path = manifest("samples/chart/세로막대형/묶은세로막대형.hwpx");
     let mut core = core_of(&path);
     replace_chart_representations(
@@ -1045,19 +1045,16 @@ fn blank_value_blocks_only_its_own_edit() {
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["changedCount"], 1, "{out}");
 
-    let before = slot_bytes(&core);
-    let bad = serde_json::json!({
+    let filled = serde_json::json!({
         "labels": ["A", "B"],
         "series": [{"values": ["91.7", "5"]}],
     });
-    let out = set_chart(&mut core, &bad);
-    assert_eq!(out["ok"], false, "{out}");
-    assert_eq!(out["invalid"][0]["reason"], "valueNotPatchable");
-    assert_eq!(
-        slot_bytes(&core),
-        before,
-        "빈 값 편집 거부 뒤 바이트가 바뀌었다"
-    );
+    let out = set_chart(&mut core, &filled);
+    assert_eq!(out["ok"], true, "{out}");
+    let read: serde_json::Value =
+        serde_json::from_str(&core.get_chart_data_by_index_native(0).expect("주소는 유효"))
+            .expect("JSON");
+    assert_eq!(read["series"][0]["values"], filled["series"][0]["values"]);
 }
 
 /// 한컴 차트 데이터 표처럼 라벨은 한 열이다. 계열마다 범주가 다르면 값만 고치는 호출의 labels는

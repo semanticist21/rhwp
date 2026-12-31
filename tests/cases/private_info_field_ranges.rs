@@ -5,9 +5,18 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::document_core::{DocumentCore, PrivateInfoRange};
 use rhwp::model::control::{Control, FieldType};
 use rhwp::model::paragraph::Paragraph;
+
+/// 본문 첫 문단의 주소.
+const FIRST: BookmarkPlace = BookmarkPlace {
+    section: 0,
+    para: 0,
+    cell_path: Vec::new(),
+    header_footer: None,
+};
 
 const PASSWORD: &str = "secret1";
 /// "연락 "(3) 뒤 전화번호 11글자, " 또는 "(4) 뒤 전화번호 11글자. 둘째 번호에는 UTF-16 두 단위 글자가 있다.
@@ -311,7 +320,7 @@ fn a_field_closing_on_a_later_line_keeps_its_end() {
         match end {
             Some(end) => bookmark(&mut core, Area::Body, 0, &[], 0, (1, end)),
             None => {
-                core.wrap_table_of_contents_native(0, 0, 1, "{}").unwrap();
+                core.wrap_table_of_contents_native(&FIRST, 1, "{}").unwrap();
             }
         }
         assert_eq!(
@@ -384,7 +393,7 @@ fn body_lines(lines: &[&str]) -> DocumentCore {
 fn over_two_lines(core: &mut DocumentCore, kind: &str, end: usize) {
     match kind {
         "차례" => {
-            core.wrap_table_of_contents_native(0, 0, 1, "{}").unwrap();
+            core.wrap_table_of_contents_native(&FIRST, 1, "{}").unwrap();
         }
         "메모" => {
             core.insert_memo_json_native(0, 0, 0, end, r#"{"text":"메모","endParaIndex":1}"#)

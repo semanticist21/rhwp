@@ -1,466 +1,332 @@
-//! HWPX cannot reopen a table containing a row without a cell origin (#7998).
-//! Project only redundant row cuts, leaving cell geometry/content and the live IR
-//! unchanged. A bounded sidecar restores the latent split grid in rhwp; native
-//! Hancom sees the ordinary projected table and may drop this private metadata.
+//! 셀이 시작하지 않고 위에서 합쳐 내려온 셀만 지나는 행.
+//!
+//! 한글 2024는 합치기로 그런 행이 생기면 바로 지운다. 그런 행이 든 HWPX는 한컴이 열지 못하고
+//! (#7998), HWP는 열 때마다 표 높이가 달라지거나 다시 저장한 HWPX가 열리지 않는다. 행을 지우면
+//! 덮고 있던 셀의 줄 수만 줄고 셀의 높이·내용은 그대로다.
 use super::{
+    border_paint::{rebind_outside, TableOwners},
     control::Control,
-    document::Document,
+    document::{Document, Section},
+    identity::walk::{walk, walk_ref, Node, RefNode},
     paragraph::Paragraph,
-    shape::ShapeObject,
     table::{Table, MAX_TABLE_GRID_CELLS},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
-pub(crate) const HWPX_ENTRY: &str = "META-INF/rhwp-table-row-grids.json";
-pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
+impl Table {
+    /// 행마다 그 행에서 시작하는 셀이 있는지.
+    fn rows_with_cells(&self) -> Vec<bool> {
+        let mut rows = vec![false; usize::from(self.row_count)];
+        for cell in &self.cells {
+            if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+                *row = true;
+            }
+        }
+        rows
+    }
 
-#[derive(Debug, Serialize, Deserialize)]
+    fn has_row_without_cells(&self) -> bool {
+        self.rows_with_cells().contains(&false)
+    }
+
+    /// `rows` 가운데 셀이 시작하지 않는 행을 지운다. 셀의 순서와 번호는 그대로다.
+    /// 셀이 겹치거나 비는 자리가 있는 표는 어느 칸의 줄인지 알 수 없으므로 고치지 않는다.
+    /// 지웠으면 경계 번호마다 그 위에 남은 행의 수를 준다.
+    pub(crate) fn remove_rows_without_cells(&mut self, rows: Range<u16>) -> Option<Vec<u16>> {
+        let mut kept = self.rows_with_cells();
+        for (row, kept) in kept.iter_mut().enumerate() {
+            *kept |= !rows.contains(&(row as u16));
+        }
+        if kept.iter().all(|kept| *kept) || !self.cells_fill_grid() {
+            return None;
+        }
+        // 경계 번호마다 그 위에 남는 행의 수.
+        let mut above = vec![0u16];
+        for kept in kept {
+            above.push(above[above.len() - 1] + u16::from(kept));
+        }
+        let last = above.len() - 1;
+        let line = |line: u16| above[usize::from(line).min(last)];
+        // 합친 셀의 가운데에서 끝나던 영역은 시작하던 행이나 끝 바로 아래 행이 없어지면 자리를 적을 수 없다.
+        let areas: Vec<_> = (self.zones.iter())
+            .map(|zone| {
+                let [top, left, bottom, right] = self.zone_area(zone);
+                let gone = (self.cell_covering(zone.end_row, zone.end_col)).is_some_and(|cell| {
+                    let end = cell.row + cell.row_span;
+                    (cell.row, cell.col) != (zone.end_row, zone.end_col)
+                        && (line(top) == line(top.saturating_add(1))
+                            || end > bottom && line(bottom) == line(bottom.saturating_add(1)))
+                });
+                // 지운 행에서 시작한 영역은 그 행을 덮던 셀의 행부터다.
+                let top = line(top.saturating_add(1)).saturating_sub(1);
+                [top, left, if gone { 0 } else { line(bottom) }, right]
+            })
+            .collect();
+        for cell in &mut self.cells {
+            let end = above[usize::from(cell.row + cell.row_span)];
+            cell.row = above[usize::from(cell.row)];
+            cell.row_span = end - cell.row;
+        }
+        self.row_count = above[above.len() - 1];
+        self.rebuild_row_sizes();
+        self.rebuild_grid();
+        self.place_zones(areas);
+        Some(above)
+    }
+
+    /// 셀이 겹치지 않고 격자를 모두 채우는가.
+    fn cells_fill_grid(&self) -> bool {
+        let (rows, cols) = (usize::from(self.row_count), usize::from(self.col_count));
+        if rows * cols > MAX_TABLE_GRID_CELLS {
+            return false;
+        }
+        let mut covered = vec![false; rows * cols];
+        for cell in &self.cells {
+            let (top, left) = (usize::from(cell.row), usize::from(cell.col));
+            let (bottom, right) = (
+                top + usize::from(cell.row_span),
+                left + usize::from(cell.col_span),
+            );
+            if top == bottom || left == right || bottom > rows || right > cols {
+                return false;
+            }
+            for row in top..bottom {
+                for slot in &mut covered[row * cols + left..row * cols + right] {
+                    if std::mem::replace(slot, true) {
+                        return false;
+                    }
+                }
+            }
+        }
+        covered.into_iter().all(|covered| covered)
+    }
+}
+
+fn any_table(section: &Section, mut found: impl FnMut(&Table) -> bool) -> bool {
+    let mut any = false;
+    let mut scan = |paragraphs: &[Paragraph]| {
+        let done: Result<(), std::convert::Infallible> =
+            walk_ref(paragraphs, &crate::storage::Unbounded, |node| {
+                if let RefNode::Control(Control::Table(table)) = node {
+                    any = any || found(table);
+                }
+                Ok(())
+            });
+        match done {
+            Ok(()) => (),
+            Err(never) => match never {},
+        }
+    };
+    scan(&section.paragraphs);
+    for master in &section.section_def.master_pages {
+        scan(&master.paragraphs);
+    }
+    any
+}
+
+fn has_old_rows(table: &Table) -> bool {
+    table.has_row_without_cells() && table.cells_fill_grid()
+}
+
+fn unsettled(table: &Table) -> bool {
+    has_old_rows(table) || !table.zones_settled()
+}
+
+/// 문서의 뜻과 보이는 값을 지키며 셀이 없는 행을 지운다. 표 밖에 그린 테두리를 다시 이을 값은 `moved`에 모은다.
+// 사용자가 합치거나 줄·칸을 지울 때는 한글 2024처럼 식의 글을 그대로 두므로 이 함수를 쓰지 않는다. 여기서 지우는 행은
+// 사용자가 한 일이 아니어서 식의 값이 달라지면 안 된다.
+fn drop_rows(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
+    if !table.has_row_without_cells() {
+        return;
+    }
+    let before = TableOwners::new(table);
+    let rows: Vec<u16> = table.cells.iter().map(|cell| cell.row).collect();
+    if let Some(above) = table.remove_rows_without_cells(0..table.row_count) {
+        crate::document_core::follow_removed_rows(table, &rows, &above);
+        moved.push((before, TableOwners::new(table)));
+    }
+}
+
+fn settle(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
+    drop_rows(table, moved);
+    let areas = table.zone_areas();
+    table.place_zones(areas);
+}
+
+fn each_control_in(paragraphs: &mut [Paragraph], visit: &mut impl FnMut(&mut Control)) {
+    walk(paragraphs, |node| {
+        if let Node::Control(control) = node {
+            visit(control);
+        }
+        Ok(())
+    })
+    .expect("표 정리는 실패하지 않는다");
+}
+
+fn each_control(section: &mut Section, mut visit: impl FnMut(&mut Control)) {
+    each_control_in(&mut section.paragraphs, &mut visit);
+    for master in &mut section.section_def.master_pages {
+        each_control_in(&mut master.paragraphs, &mut visit);
+    }
+}
+
+/// 문서에 새 표로 붙일 조각에서 셀이 없는 행을 지운다. 여러 줄을 합친 칸 하나만 복사하면 그런 행이 생긴다.
+pub(crate) fn drop_rows_in(paragraphs: &mut [Paragraph]) {
+    let mut moved = Vec::new();
+    each_control_in(paragraphs, &mut |control| {
+        if let Control::Table(table) = control {
+            drop_rows(table, &mut moved);
+        }
+    });
+    if !moved.is_empty() {
+        each_control_in(paragraphs, &mut |control| rebind_outside(control, &moved));
+    }
+}
+
+/// 연 문서에서 이전 판이 남긴, 셀이 없는 행을 지운다. 그 뒤의 편집은 제가 만든 빈 행만 지우므로 편집마다 옛 행의
+/// 계산식 주소를 따로 옮기지 않아도 된다. 주소가 잘못된 영역은 저장할 때까지 그대로 둔다.
+pub(crate) fn drop_old_rows(doc: &mut Document) {
+    settle_tables(doc, has_old_rows);
+}
+
+/// `wrong`인 표마다 셀이 없는 행을 지우고 표 밖으로 나간 영역을 자른다. 고친 구역은 원본 바이트를 버린다.
+fn settle_tables(doc: &mut Document, wrong: fn(&Table) -> bool) {
+    let mut moved = Vec::new();
+    for section in (doc.sections.iter_mut()).filter(|section| any_table(section, wrong)) {
+        section.raw_stream = None;
+        each_control(section, |control| match control {
+            Control::Table(table) if wrong(table) => settle(table, &mut moved),
+            _ => {}
+        });
+    }
+    if !moved.is_empty() {
+        for section in &mut doc.sections {
+            each_control(section, |control| rebind_outside(control, &moved));
+        }
+    }
+}
+
+/// 셀이 없는 행을 지우고 표 밖으로 나간 영역을 자른, 저장할 문서. 고칠 표가 없으면 그대로 빌린다.
+// ponytail: 고칠 표가 있는 드문 문서만 통째로 복제하고 저장 예산(storage)에 세지 않는다.
+pub(crate) fn for_save(doc: &Document) -> Cow<'_, Document> {
+    if !(doc.sections.iter()).any(|section| any_table(section, unsettled)) {
+        return Cow::Borrowed(doc);
+    }
+    let mut doc = doc.clone();
+    settle_tables(&mut doc, unsettled);
+    Cow::Owned(doc)
+}
+
+/// 이전 판이 HWPX에 따로 남긴 행 번호. 셀이 없는 행을 뺀 표를 본문에 쓰고 편집하던 표의 행 번호를 여기에 적었다.
+/// PDF에서 가져온 테두리의 주인과 계산식 주소는 그 편집하던 표의 행 번호를 쓴다. 읽기만 하고 다시 쓰지 않는다.
+pub(crate) const OLD_HWPX_ENTRY: &str = "META-INF/rhwp-table-row-grids.json";
+pub(crate) const OLD_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+struct OldRecord {
     id: u32,
     fingerprint: [u8; 32],
-    /// Projected row boundary -> original logical row boundary.
+    /// 본문에 쓴 표의 행 경계마다 편집하던 표의 행 경계.
     boundaries: Vec<u16>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Envelope {
+struct OldRecords {
     version: u8,
-    records: Vec<Record>,
+    records: Vec<OldRecord>,
 }
 
-fn fingerprint(t: &Table) -> [u8; 32] {
-    fingerprint_with_storage(t, &crate::storage::Unbounded).expect("unbounded fingerprint")
-}
-fn budget_error(error: impl std::fmt::Display) -> String {
-    format!("HWPX table grid: {error}")
-}
-fn fingerprint_with_storage<S: crate::storage::Storage>(
-    t: &Table,
-    storage: &S,
-) -> Result<[u8; 32], String>
-where
-    S::Error: std::fmt::Display,
-{
-    let mut h = Sha256::new();
-    for value in [t.common.instance_id, t.common.width, t.common.height] {
-        h.update(value.to_le_bytes());
+/// 이전 판이 기록할 때 본문에 쓴 표를 알아보던 값.
+fn old_fingerprint(table: &Table) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    let common = &table.common;
+    for value in [common.instance_id, common.width, common.height] {
+        hash.update(value.to_le_bytes());
     }
-    h.update(t.row_count.to_le_bytes());
-    h.update(t.col_count.to_le_bytes());
-    h.update((t.cells.len() as u64).to_le_bytes());
-    let mut cells: Vec<_> = storage.collect(t.cells.iter()).map_err(budget_error)?;
-    storage
-        .stable_sort_by(&mut cells, |a, b| (a.row, a.col).cmp(&(b.row, b.col)))
-        .map_err(budget_error)?;
-    for c in cells {
-        for value in [c.row, c.col, c.row_span, c.col_span] {
-            h.update(value.to_le_bytes());
+    hash.update(table.row_count.to_le_bytes());
+    hash.update(table.col_count.to_le_bytes());
+    hash.update((table.cells.len() as u64).to_le_bytes());
+    let mut cells: Vec<_> = table.cells.iter().collect();
+    cells.sort_by_key(|cell| (cell.row, cell.col));
+    for cell in cells {
+        for value in [cell.row, cell.col, cell.row_span, cell.col_span] {
+            hash.update(value.to_le_bytes());
         }
-        h.update(c.width.to_le_bytes());
-        h.update(c.height.to_le_bytes());
+        hash.update(cell.width.to_le_bytes());
+        hash.update(cell.height.to_le_bytes());
     }
-    h.update((t.zones.len() as u64).to_le_bytes());
-    for z in &t.zones {
-        for value in [z.start_row, z.end_row, z.start_col, z.end_col] {
-            h.update(value.to_le_bytes());
+    hash.update((table.zones.len() as u64).to_le_bytes());
+    for zone in &table.zones {
+        for value in [zone.start_row, zone.end_row, zone.start_col, zone.end_col] {
+            hash.update(value.to_le_bytes());
         }
     }
-    Ok(h.finalize().into())
+    hash.finalize().into()
 }
 
-fn projection(t: &Table) -> Result<Option<Vec<u16>>, String> {
-    projection_with_storage(t, &crate::storage::Unbounded)
-}
-fn projection_with_storage<S: crate::storage::Storage>(
-    t: &Table,
-    storage: &S,
-) -> Result<Option<Vec<u16>>, String>
-where
-    S::Error: std::fmt::Display,
-{
-    let mut origins = storage
-        .filled(usize::from(t.row_count), false)
-        .map_err(budget_error)?;
-    for c in &t.cells {
-        if let Some(row) = origins.get_mut(usize::from(c.row)) {
-            *row = true;
-        }
-    }
-    if origins.iter().all(|v| *v) {
-        return Ok(None);
-    }
-    let error = || "HWPX 표의 빈 논리 행을 내용·경계 손실 없이 표현할 수 없습니다".to_string();
-    let slots = usize::from(t.row_count) * usize::from(t.col_count);
-    if slots == 0 || slots > MAX_TABLE_GRID_CELLS {
-        return Err(error());
-    }
-    // Prove complete, nonoverlapping ownership from actual cells, not a cached
-    // grid or the absence of visible border ink. A physical gap is not removable.
-    let mut covered = storage.filled(slots, false).map_err(budget_error)?;
-    let mut boundaries = BTreeSet::new();
-    for value in [0, t.row_count] {
-        storage.tree_entry::<u16, ()>().map_err(budget_error)?;
-        boundaries.insert(value);
-    }
-    for c in &t.cells {
-        let end_row = c.row.checked_add(c.row_span).ok_or_else(error)?;
-        let end_col = c.col.checked_add(c.col_span).ok_or_else(error)?;
-        if c.row_span == 0 || c.col_span == 0 || end_row > t.row_count || end_col > t.col_count {
-            return Err(error());
-        }
-        for value in [c.row, end_row] {
-            if !boundaries.contains(&value) {
-                storage.tree_entry::<u16, ()>().map_err(budget_error)?;
-                boundaries.insert(value);
-            }
-        }
-        for row in c.row..end_row {
-            for col in c.col..end_col {
-                let index = usize::from(row) * usize::from(t.col_count) + usize::from(col);
-                if std::mem::replace(&mut covered[index], true) {
-                    return Err(error());
-                }
-            }
-        }
-    }
-    if covered.iter().any(|v| !v) {
-        return Err(error());
-    }
-    // Zone boundaries carry meaning even when no cell starts there.
-    for z in &t.zones {
-        let end = z.end_row.checked_add(1).ok_or_else(error)?;
-        if z.start_row >= end || end > t.row_count {
-            return Err(error());
-        }
-        for value in [z.start_row, end] {
-            if !boundaries.contains(&value) {
-                storage.tree_entry::<u16, ()>().map_err(budget_error)?;
-                boundaries.insert(value);
-            }
-        }
-    }
-    let boundaries: Vec<_> = storage.collect(boundaries).map_err(budget_error)?;
-    if boundaries[..boundaries.len() - 1]
-        .iter()
-        .any(|r| !origins[usize::from(*r)])
-    {
-        return Err(error());
-    }
-    Ok(Some(boundaries))
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Writer {
-    ids: BTreeMap<u32, usize>,
-    records: Vec<Record>,
-    encoded_budget: usize,
-    failure: Option<String>,
-}
-
-impl Writer {
-    pub(crate) fn table<'a>(&mut self, t: &'a Table) -> Result<Cow<'a, Table>, String> {
-        self.table_with_storage(t, &crate::storage::Unbounded)
-    }
-    pub(crate) fn table_with_storage<'a, S: crate::storage::Storage>(
-        &mut self,
-        t: &'a Table,
-        storage: &S,
-    ) -> Result<Cow<'a, Table>, String>
-    where
-        S::Error: std::fmt::Display,
-    {
-        self.table_with_reserved_ids_and_storage(t, &std::collections::HashSet::new(), storage)
-    }
-    pub(crate) fn table_with_reserved_ids_and_storage<'a, S: crate::storage::Storage>(
-        &mut self,
-        t: &'a Table,
-        original_ids: &std::collections::HashSet<u32>,
-        storage: &S,
-    ) -> Result<Cow<'a, Table>, String>
-    where
-        S::Error: std::fmt::Display,
-    {
-        let result = self.project_with_storage(t, original_ids, storage);
-        if let Err(error) = &result {
-            if self.failure.is_none() {
-                self.failure = Some(storage.string(error).map_err(budget_error)?);
-            }
-        }
-        result
-    }
-
-    fn project<'a>(&mut self, t: &'a Table) -> Result<Cow<'a, Table>, String> {
-        self.project_with_storage(
-            t,
-            &std::collections::HashSet::new(),
-            &crate::storage::Unbounded,
-        )
-    }
-    fn project_with_storage<'a, S: crate::storage::Storage>(
-        &mut self,
-        t: &'a Table,
-        original_ids: &std::collections::HashSet<u32>,
-        storage: &S,
-    ) -> Result<Cow<'a, Table>, String>
-    where
-        S::Error: std::fmt::Display,
-    {
-        let boundaries = projection_with_storage(t, storage)?;
-        let old_id = t.common.instance_id;
-        let clashes = if boundaries.is_some() {
-            self.ids.contains_key(&old_id)
-        } else {
-            self.records.iter().any(|record| record.id == old_id)
-        };
-        let id = if clashes {
-            let mut fresh = u32::MAX;
-            while self.ids.contains_key(&fresh) || original_ids.contains(&fresh) {
-                storage.bytes(0).map_err(budget_error)?;
-                fresh = fresh
-                    .checked_sub(1)
-                    .ok_or("HWPX 표 개체 ID를 발급할 수 없습니다")?;
-            }
-            fresh
-        } else {
-            old_id
-        };
-        if !self.ids.contains_key(&id) {
-            storage.tree_entry::<u32, usize>().map_err(budget_error)?;
-        }
-        *self.ids.entry(id).or_default() += 1;
-        let Some(boundaries) = boundaries else {
-            return if id == old_id {
-                Ok(Cow::Borrowed(t))
-            } else {
-                let mut renamed = storage.clone_table(t).map_err(budget_error)?;
-                renamed.common.instance_id = id;
-                Ok(Cow::Owned(renamed))
-            };
-        };
-        // Bound the record allocation before serializing JSON (each u16 takes
-        // at most six bytes including its separator; the fixed record fits 512).
-        self.encoded_budget = self
-            .encoded_budget
-            .checked_add(boundaries.len() * 6 + 512)
-            .filter(|bytes| *bytes <= MAX_BYTES)
-            .ok_or("HWPX 표 격자 보존 정보가 크기 한도를 넘습니다")?;
-        let index = |row| boundaries.binary_search(&row).expect("proven row boundary") as u16;
-        let mut projected = storage.clone_table(t).map_err(budget_error)?;
-        projected.common.instance_id = id;
-        projected.row_count = (boundaries.len() - 1) as u16;
-        for c in &mut projected.cells {
-            let end = index(c.row + c.row_span);
-            c.row = index(c.row);
-            c.row_span = end - c.row;
-        }
-        for z in &mut projected.zones {
-            z.start_row = index(z.start_row);
-            z.end_row = index(z.end_row + 1) - 1;
-        }
-        projected
-            .rebuild_row_sizes_with_storage(storage)
-            .map_err(budget_error)?;
-        projected
-            .rebuild_grid_with_storage(storage)
-            .map_err(budget_error)?;
-        storage
-            .push(
-                &mut self.records,
-                Record {
-                    id,
-                    fingerprint: fingerprint_with_storage(&projected, storage)?,
-                    boundaries,
-                },
-            )
-            .map_err(budget_error)?;
-        Ok(Cow::Owned(projected))
-    }
-
-    pub(crate) fn encode(&self) -> Result<Option<Vec<u8>>, String> {
-        self.encode_with_storage(&crate::storage::Unbounded)
-    }
-    pub(crate) fn encode_with_storage<S: crate::storage::Storage>(
-        &self,
-        storage: &S,
-    ) -> Result<Option<Vec<u8>>, String>
-    where
-        S::Error: std::fmt::Display,
-    {
-        // The paragraph writer can catch an individual control's error. Do not
-        // turn a failed table projection into a successful package missing it.
-        if let Some(error) = &self.failure {
-            return Err(storage.string(error).map_err(budget_error)?);
-        }
-        if self.records.is_empty() {
-            return Ok(None);
-        }
-        if self.records.iter().any(|r| self.ids.get(&r.id) != Some(&1)) {
-            return Err("HWPX 표 격자 보존 대상의 개체 ID가 중복됩니다".into());
-        }
-        let mut writer = crate::serializer::budget_cursor::BudgetCursor::new(storage, MAX_BYTES);
-        serde_json::to_writer(
-            &mut writer,
-            &EnvelopeRef {
-                version: 1,
-                records: &self.records,
-            },
-        )
-        .map_err(budget_error)?;
-        let bytes = writer.into_inner();
-        if bytes.len() > MAX_BYTES {
-            return Err("HWPX 표 격자 보존 정보가 크기 한도를 넘습니다".into());
-        }
-        Ok(Some(bytes))
-    }
-}
-
-#[derive(Serialize)]
-struct EnvelopeRef<'a> {
-    version: u8,
-    records: &'a [Record],
-}
-
-// Visit the canonical owned trees once. SectionDef controls mirror the master
-// list and are deliberately not traversed a second time.
-fn visit(ps: &mut [Paragraph], f: &mut impl FnMut(&mut Table), depth: usize) {
-    if depth > 64 {
-        return;
-    }
-    fn shape(s: &mut ShapeObject, f: &mut impl FnMut(&mut Table), depth: usize) {
-        if depth > 64 {
-            return;
-        }
-        if let Some(d) = s.drawing_mut() {
-            if let Some(tb) = &mut d.text_box {
-                visit(&mut tb.paragraphs, f, depth + 1);
-            }
-            if let Some(c) = &mut d.caption {
-                visit(&mut c.paragraphs, f, depth + 1);
-            }
-        }
-        if let ShapeObject::Group(g) = s {
-            if let Some(c) = &mut g.caption {
-                visit(&mut c.paragraphs, f, depth + 1);
-            }
-            for child in &mut g.children {
-                shape(child, f, depth + 1);
-            }
-        }
-        if let ShapeObject::Picture(p) = s {
-            if let Some(c) = &mut p.caption {
-                visit(&mut c.paragraphs, f, depth + 1);
-            }
-        }
-    }
-    for p in ps {
-        for c in &mut p.controls {
-            match c {
-                Control::Table(t) => {
-                    f(t);
-                    for cell in &mut t.cells {
-                        visit(&mut cell.paragraphs, f, depth + 1);
-                    }
-                    if let Some(c) = &mut t.caption {
-                        visit(&mut c.paragraphs, f, depth + 1);
-                    }
-                }
-                Control::Shape(s) => shape(s, f, depth + 1),
-                Control::Picture(p) => {
-                    if let Some(c) = &mut p.caption {
-                        visit(&mut c.paragraphs, f, depth + 1);
-                    }
-                }
-                Control::Header(h) => visit(&mut h.paragraphs, f, depth + 1),
-                Control::Footer(h) => visit(&mut h.paragraphs, f, depth + 1),
-                Control::Footnote(n) => visit(&mut n.paragraphs, f, depth + 1),
-                Control::Endnote(n) => visit(&mut n.paragraphs, f, depth + 1),
-                Control::HiddenComment(c) => visit(&mut c.paragraphs, f, depth + 1),
-                Control::Field(c) => visit(&mut c.memo_paragraphs, f, depth + 1),
-                _ => {}
-            }
-        }
-    }
-}
-
-fn each(doc: &mut Document, mut f: impl FnMut(&mut Table)) {
-    for s in &mut doc.sections {
-        visit(&mut s.paragraphs, &mut f, 0);
-        for master in &mut s.section_def.master_pages {
-            visit(&mut master.paragraphs, &mut f, 0);
-        }
-    }
-}
-
-pub(crate) fn decode(doc: &mut Document, bytes: &[u8]) {
-    if bytes.len() > MAX_BYTES {
-        return;
-    }
-    let Ok(envelope) = serde_json::from_slice::<Envelope>(bytes) else {
+/// 기록이 맞는 표를 이전 판이 편집하던 행 번호로 되돌린다. 따로 저장한 값을 그 번호로 다 읽은 뒤
+/// `drop_old_rows`가 다시 지운다. 다른 앱이 고쳐 기록이 맞지 않는 표는 그대로 둔다.
+pub(crate) fn restore_old_rows(doc: &mut Document, bytes: &[u8]) {
+    let Ok(old) = serde_json::from_slice::<OldRecords>(bytes) else {
         return;
     };
-    if envelope.version != 1 {
+    if old.version != 1 {
         return;
     }
-    let mut records = BTreeMap::new();
-    for r in envelope.records {
-        if r.boundaries.len() < 2
-            || r.boundaries.len() > usize::from(u16::MAX) + 1
-            || r.boundaries[0] != 0
-            || r.boundaries.windows(2).any(|w| w[0] >= w[1])
-            || records.insert(r.id, r).is_some()
-        {
-            return;
-        }
-    }
     let mut counts = BTreeMap::<u32, usize>::new();
-    each(doc, |t| {
-        *counts.entry(t.common.instance_id).or_default() += 1
+    each_table(doc, |table| {
+        *counts.entry(table.common.instance_id).or_default() += 1;
     });
-    each(doc, |t| {
-        let Some(r) = records.get(&t.common.instance_id) else {
+    each_table(doc, |table| {
+        let id = table.common.instance_id;
+        let mut records = old.records.iter().filter(|record| record.id == id);
+        let (Some(record), None) = (records.next(), records.next()) else {
             return;
         };
-        if counts.get(&r.id) != Some(&1)
-            || fingerprint(t) != r.fingerprint
-            || r.boundaries.len() != usize::from(t.row_count) + 1
+        let line = &record.boundaries;
+        let rows = line.last().copied().unwrap_or(0);
+        if counts.get(&id) != Some(&1)
+            || record.fingerprint != old_fingerprint(table)
+            || line.len() != usize::from(table.row_count) + 1
+            || line[0] != 0
+            || line.windows(2).any(|pair| pair[0] >= pair[1])
+            || usize::from(rows) * usize::from(table.col_count) > MAX_TABLE_GRID_CELLS
+            || !table.cells_fill_grid()
+            || (table.zones.iter())
+                .any(|zone| zone.start_row > zone.end_row || zone.end_row >= table.row_count)
         {
             return;
         }
-        let rows = *r.boundaries.last().unwrap();
-        if usize::from(rows) * usize::from(t.col_count) > MAX_TABLE_GRID_CELLS {
-            return;
+        for cell in &mut table.cells {
+            let end = line[usize::from(cell.row + cell.row_span)];
+            cell.row = line[usize::from(cell.row)];
+            cell.row_span = end - cell.row;
         }
-        // Validate every index before mutation; stale/foreign metadata is ignored.
-        if t.cells.iter().any(|c| {
-            c.row_span == 0
-                || c.row
-                    .checked_add(c.row_span)
-                    .is_none_or(|e| e > t.row_count)
-        }) || t
-            .zones
-            .iter()
-            .any(|z| z.start_row > z.end_row || z.end_row >= t.row_count)
-        {
-            return;
+        for zone in &mut table.zones {
+            zone.start_row = line[usize::from(zone.start_row)];
+            zone.end_row = line[usize::from(zone.end_row) + 1] - 1;
         }
-        for c in &mut t.cells {
-            let end = r.boundaries[usize::from(c.row + c.row_span)];
-            c.row = r.boundaries[usize::from(c.row)];
-            c.row_span = end - c.row;
-        }
-        for z in &mut t.zones {
-            z.start_row = r.boundaries[usize::from(z.start_row)];
-            z.end_row = r.boundaries[usize::from(z.end_row) + 1] - 1;
-        }
-        t.row_count = rows;
-        t.rebuild_row_sizes();
-        t.rebuild_grid();
+        table.row_count = rows;
+        table.rebuild_row_sizes();
+        table.rebuild_grid();
     });
+}
+
+fn each_table(doc: &mut Document, mut visit: impl FnMut(&mut Table)) {
+    for section in &mut doc.sections {
+        each_control(section, |control| {
+            if let Control::Table(table) = control {
+                visit(table);
+            }
+        });
+    }
+}
+
+/// 빈 자리나 겹친 셀 때문에 지우지 못한, 셀이 없는 행이 남았는가. 한컴은 그런 HWPX를 열지 못한다.
+pub(crate) fn has_row_without_cells(doc: &Document) -> bool {
+    (doc.sections.iter()).any(|section| any_table(section, Table::has_row_without_cells))
 }

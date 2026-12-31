@@ -253,6 +253,9 @@ pub struct Paragraph {
     /// 행의 저장 프레임일 수 있지만, 편집이 지은 줄은 그런 프레임이 아니다. 직렬화하지 않는다.
     #[serde(skip_serializing)]
     pub cell_lines_edited: bool,
+    /// 칸 글줄을 다시 지은 이번 편집이 모두 줄 수와 줄 높이를 그대로 두었다. 이런 편집은 표 높이를 바꾸지 않는다.
+    #[serde(skip_serializing)]
+    pub cell_line_frame_kept: bool,
     /// 새 표의 칸에서 시작한 문단. 원본에 줄 정보가 없던 문단과 구별한다.
     #[serde(skip_serializing)]
     pub created_table_cell: bool,
@@ -3345,6 +3348,7 @@ impl Paragraph {
             before_edit_top: None,
             flowed_stored_origin: None,
             cell_lines_edited: false,
+            cell_line_frame_kept: false,
             created_table_cell: self.created_table_cell,
             layout_cell_grid: None,
             // 새로 계산된 줄은 `char_offsets` 와 같은 HWP5 축에서 나오므로 보정이 없다 (#5961).

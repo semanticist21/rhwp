@@ -112,10 +112,7 @@ pub enum PatchError {
         series: usize,
         point: usize,
     },
-    /// 빈 요소 `<c:v/>` — 결측치라 텍스트 구간이 없다.
-    ///
-    /// 읽기는 되고 이 점의 쓰기만 막힌다. 값을 넣으려면 요소 자체를 다시 써야 하는데
-    /// 그건 최소 diff 가 아니라 구조 변경이다 — 꼬리 삭제([`ChartEdit::TruncatePoints`])는 된다.
+    /// 파일에 점 요소가 없고 넣을 자리(캐시)도 찾지 못했다.
     ValueNotPatchable {
         series: usize,
         point: usize,
@@ -193,10 +190,9 @@ impl std::fmt::Display for PatchError {
             Self::DuplicateTarget { series, point } => {
                 write!(f, "계열 {series} 점 {point} 을 두 번 지목했다")
             }
-            Self::ValueNotPatchable { series, point } => write!(
-                f,
-                "계열 {series} 점 {point} 은 빈 값(<c:v/>)이라 제자리 치환 대상이 아니다"
-            ),
+            Self::ValueNotPatchable { series, point } => {
+                write!(f, "계열 {series} 점 {point} 을 넣을 자리(캐시)가 없다")
+            }
             Self::UnsafeText { series, point } => {
                 write!(f, "계열 {series} 점 {point} 의 글에 제어 문자가 있다")
             }
@@ -526,9 +522,13 @@ impl<'a> Planner<'a> {
                     series: edit.series,
                     point: edit.point,
                 })?;
+            let mut element = point_element(&series.prefix, edit.point, &edit.text);
+            if edit.target == EditTarget::Value && self.general_format(series, at) {
+                element = with_general_format(&element);
+            }
             self.push(
                 at..at,
-                point_element(&series.prefix, edit.point, &edit.text).into_bytes(),
+                element.into_bytes(),
                 Addr::Point {
                     series: edit.series,
                     point: edit.point,
@@ -536,14 +536,45 @@ impl<'a> Planner<'a> {
             );
             return Ok(());
         }
-        let span = point.span.clone().ok_or(PatchError::ValueNotPatchable {
-            series: edit.series,
-            point: edit.point,
-        })?;
-        // 바뀌지 않은 글은 원본 표기(`&#38;` 등)를 그대로 둔다.
-        let bytes = match self.xml.get(span.clone()) {
-            Some(raw) if edit.text == point.text => raw.to_vec(),
-            _ => escaped(&edit.text).as_bytes().to_vec(),
+        let (span, bytes) = if let Some(blank) = point.blank_span.clone() {
+            if edit.text.is_empty() {
+                return Ok(());
+            }
+            // 빈 요소 `<c:v/>` 만 바꿔 점의 속성은 한컴처럼 그대로 둔다.
+            let (p, text) = (&series.prefix, escaped(&edit.text));
+            (blank, format!("<{p}v>{text}</{p}v>").into_bytes())
+        } else if let (true, EditTarget::Value, Some(span)) = (
+            edit.text.is_empty() && !point.text.is_empty(),
+            edit.target,
+            point.element_span.clone(),
+        ) {
+            // 한컴 2024는 지운 값 칸의 점을 두고 `<c:v/>`로 비운다. 점 개수와 `c:f`는 그대로다.
+            let open = self
+                .xml
+                .get(span.clone())
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+                .and_then(|raw| open_tag_end(raw).map(|end| &raw[..=end]))
+                .ok_or(PatchError::ValueNotPatchable {
+                    series: edit.series,
+                    point: edit.point,
+                })?;
+            let p = &series.prefix;
+            let mut element = format!("{open}<{p}v/></{p}pt>");
+            if !open.contains("formatCode") && self.general_format(series, span.start) {
+                element = with_general_format(&element);
+            }
+            (span, element.into_bytes())
+        } else {
+            let span = point.span.clone().ok_or(PatchError::ValueNotPatchable {
+                series: edit.series,
+                point: edit.point,
+            })?;
+            // 바뀌지 않은 글은 원본 표기(`&#38;` 등)를 그대로 둔다.
+            let bytes = match self.xml.get(span.clone()) {
+                Some(raw) if edit.text == point.text => raw.to_vec(),
+                _ => escaped(&edit.text).as_bytes().to_vec(),
+            };
+            (span, bytes)
         };
         self.push(
             span,
@@ -554,6 +585,17 @@ impl<'a> Planner<'a> {
             },
         );
         Ok(())
+    }
+
+    /// `at` 앞에 적힌 값 캐시의 표시 형식이 일반인가. 한컴 2024는 채우거나 지운 값 칸의 점에 표시 형식을
+    /// 적는데, 캐시의 형식이 일반이 아니면 화면 표기가 달라지지 않게 적지 않는다.
+    fn general_format(&self, series: &ChartSeries, at: usize) -> bool {
+        series
+            .values_shape
+            .as_ref()
+            .and_then(|shape| self.xml.get(shape.element_span.start..at))
+            .and_then(|head| std::str::from_utf8(head).ok())
+            .is_some_and(|head| head.contains("formatCode>General</"))
     }
 
     fn series_name(&mut self, series: usize, text: &str) -> Result<(), PatchError> {
@@ -609,6 +651,17 @@ impl<'a> Planner<'a> {
             return Err(PatchError::BlockNotResizable { series, target });
         }
         let n_old = Self::points(s, target).len();
+        // 다른 계열보다 짧은 계열에서 이 줄 앞은 새 행이 아니라 없던 값 칸이다.
+        let rows = match target {
+            EditTarget::Value if self.general_format(s, at) => self
+                .data
+                .series
+                .iter()
+                .map(|s| s.values.len().max(s.labels.len()))
+                .max(),
+            _ => None,
+        }
+        .unwrap_or(0);
         let mut bytes = Vec::new();
         for (i, text) in texts.iter().enumerate() {
             if !is_safe_text(text) {
@@ -617,7 +670,15 @@ impl<'a> Planner<'a> {
                     point: n_old + i,
                 });
             }
-            bytes.extend_from_slice(point_element(&s.prefix, n_old + i, text).as_bytes());
+            // 비워 둔 값 칸은 점 없이 자리만 센다.
+            if target == EditTarget::Value && text.is_empty() {
+                continue;
+            }
+            let mut element = point_element(&s.prefix, n_old + i, text);
+            if n_old + i < rows {
+                element = with_general_format(&element);
+            }
+            bytes.extend_from_slice(element.as_bytes());
         }
         if texts.is_empty() {
             return Ok(());
@@ -759,13 +820,18 @@ impl<'a> Planner<'a> {
             return Err(PatchError::SeriesNotClonable { series: new_index });
         };
 
-        // 템플릿의 최종 모양 — 같은 목록의 점 증감을 반영한 행 수.
-        let rows = self.final_len(template_index, EditTarget::Value)?;
-        if values.len() != rows {
+        // 같은 목록의 점 증감을 반영한 행 수. 계열마다 길이가 다르면 그중 한 계열의 값이나 라벨 수와 같으면 된다.
+        let rows = values.len();
+        let mut known = false;
+        for i in 0..len {
+            known |= self.final_len(i, EditTarget::Value)? == rows
+                || self.final_len(i, EditTarget::Label)? == rows;
+        }
+        if !known {
             return Err(PatchError::LengthMismatch {
                 series: new_index,
-                expected: rows,
-                actual: values.len(),
+                expected: self.final_len(template_index, EditTarget::Value)?,
+                actual: rows,
             });
         }
         let has_labels = template.labels_shape.is_some() || !template.labels.is_empty();
@@ -844,62 +910,6 @@ impl<'a> Planner<'a> {
         let mut inner = Planner::new(fragment, &fdata, &fedits);
         for edit in &fedits {
             inner.add(edit).map_err(|e| e.with_series(new_index))?;
-        }
-        // 빈 점 `<c:v/>` 는 텍스트 구간이 없어 치환이 막히지만, 신설 계열에서는 요소째 새로 쓴다.
-        // (fill_block 이 그런 점을 건너뛰고 여기서 요소 치환으로 채운다.)
-        for (i, text) in values.iter().enumerate() {
-            if let Some(p) = fseries.values.get(i) {
-                if p.span.is_none() && p.element_span.is_some() {
-                    let Some(element) = p.element_span.clone() else {
-                        return Err(PatchError::BlockNotResizable {
-                            series: new_index,
-                            target: EditTarget::Value,
-                        });
-                    };
-                    if !is_safe_text(text) {
-                        return Err(PatchError::UnsafeText {
-                            series: new_index,
-                            point: i,
-                        });
-                    }
-                    inner.push(
-                        element,
-                        point_element(&fseries.prefix, i, text).into_bytes(),
-                        Addr::Point {
-                            series: new_index,
-                            point: i,
-                        },
-                    );
-                }
-            }
-        }
-        if let Some(labels) = labels {
-            for (i, text) in labels.iter().enumerate() {
-                if let Some(p) = fseries.labels.get(i) {
-                    if p.span.is_none() && p.element_span.is_some() {
-                        let Some(element) = p.element_span.clone() else {
-                            return Err(PatchError::BlockNotResizable {
-                                series: new_index,
-                                target: EditTarget::Label,
-                            });
-                        };
-                        if !is_safe_text(text) {
-                            return Err(PatchError::UnsafeText {
-                                series: new_index,
-                                point: i,
-                            });
-                        }
-                        inner.push(
-                            element,
-                            point_element(&fseries.prefix, i, text).into_bytes(),
-                            Addr::Point {
-                                series: new_index,
-                                point: i,
-                            },
-                        );
-                    }
-                }
-            }
         }
         // 채번 — 조각 기준 구간은 fseries 의 것을 쓴다(템플릿 구간을 조각 오프셋으로 옮긴 것과 같다).
         let (Some(fidx), Some(forder)) = (&fseries.idx_span, &fseries.order_span) else {
@@ -1038,8 +1048,7 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// 블록 하나를 `texts` 로 채우는 편집 — 겹치는 점은 치환(빈 점은 건너뛴다 — 호출자가 요소째
-/// 쓴다), 모자라면 꼬리 추가, 남으면 꼬리 삭제.
+/// 블록 하나를 `texts` 로 채우는 편집 — 겹치는 점은 치환, 모자라면 꼬리 추가, 남으면 꼬리 삭제.
 fn fill_block(
     edits: &mut Vec<ChartEdit>,
     series: &ChartSeries,
@@ -1052,14 +1061,12 @@ fn fill_block(
     };
     let overlap = points.len().min(texts.len());
     for (i, text) in texts.iter().enumerate().take(overlap) {
-        if points[i].span.is_some() || points[i].is_missing() {
-            edits.push(ChartEdit::Value(ValueEdit {
-                series: 0,
-                point: i,
-                target,
-                text: text.clone(),
-            }));
-        }
+        edits.push(ChartEdit::Value(ValueEdit {
+            series: 0,
+            point: i,
+            target,
+            text: text.clone(),
+        }));
     }
     if texts.len() > points.len() {
         edits.push(ChartEdit::AppendPoints {
@@ -1080,6 +1087,29 @@ fn fill_block(
 fn point_element(prefix: &str, idx: usize, text: &str) -> String {
     let text = escaped(text);
     format!("<{prefix}pt idx=\"{idx}\"><{prefix}v>{text}</{prefix}v></{prefix}pt>")
+}
+
+/// 여는 태그를 닫는 `>`의 자리. 속성값 안의 `>`(표시 형식 `[>1]0.0`)는 태그를 닫지 않는다.
+fn open_tag_end(element: &str) -> Option<usize> {
+    let mut quote = None;
+    element.bytes().position(|byte| match quote {
+        Some(open) => {
+            if byte == open {
+                quote = None;
+            }
+            false
+        }
+        None => {
+            if matches!(byte, b'"' | b'\'') {
+                quote = Some(byte);
+            }
+            byte == b'>'
+        }
+    })
+}
+
+fn with_general_format(element: &str) -> String {
+    element.replacen("><", " formatCode=\"General\"><", 1)
 }
 
 /// [#5652] 편집 목록(값 치환 + 구조 편집)을 적용한 XML 을 만든다.
@@ -1300,6 +1330,21 @@ mod tests {
         assert!(text.contains("Sheet1!$B$2:$B$3"), "c:f 가 사라졌다");
     }
 
+    /// 점의 표시 형식에 든 `>`를 태그의 끝으로 읽지 않는다.
+    #[test]
+    fn clearing_a_value_keeps_a_greater_than_sign_in_its_format() {
+        for open in [
+            r#"<c:pt idx="0" formatCode="[>1]0.0;0">"#,
+            r#"<c:pt idx="0" formatCode='[>1]"개";0'>"#,
+        ] {
+            let xml = CHART.replacen(r#"<c:pt idx="0">"#, open, 1);
+            let data = scan_chart_values(xml.as_bytes()).expect("스캔");
+            let out = apply_value_edits(xml.as_bytes(), &data, &[edit(0, 0, "")]).expect("패치");
+            let want = xml.replacen("<c:v>4.3</c:v>", "<c:v/>", 1);
+            assert_eq!(String::from_utf8(out).expect("UTF-8"), want);
+        }
+    }
+
     #[test]
     fn multiple_edits_apply_in_any_order() {
         let xml = CHART.as_bytes();
@@ -1413,26 +1458,22 @@ mod tests {
         );
     }
 
-    /// 결측치는 읽히지만 그 점의 편집만 거부된다 — 문서 전체가 막히지 않는다.
+    /// 결측치 `<c:v/>` 는 요소째 채우고 점의 속성은 둔다. 이웃만 고치면 빈 채로 남는다.
     #[test]
-    fn blank_value_cannot_be_patched_but_its_neighbours_can() {
+    fn blank_value_is_filled_and_its_neighbours_leave_it_alone() {
         let xml = concat!(
             r#"<c:chartSpace><c:chart><c:plotArea><c:barChart><c:ser>"#,
             r#"<c:val><c:numLit><c:ptCount val="2"/>"#,
-            r#"<c:pt idx="0"><c:v/></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt>"#,
+            r#"<c:pt idx="0" formatCode="General"><c:v/></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt>"#,
             r#"</c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
         );
         let data = scan_chart_values(xml.as_bytes()).expect("스캔");
-        assert_eq!(
-            apply_value_edits(xml.as_bytes(), &data, &[edit(0, 0, "5")]),
-            Err(PatchError::ValueNotPatchable {
-                series: 0,
-                point: 0
-            })
-        );
-        let out =
-            apply_value_edits(xml.as_bytes(), &data, &[edit(0, 1, "5")]).expect("이웃은 된다");
-        assert!(String::from_utf8_lossy(&out).contains("<c:v>5</c:v>"));
+        let patched = |point: usize| {
+            let out = apply_value_edits(xml.as_bytes(), &data, &[edit(0, point, "5")]);
+            String::from_utf8(out.expect("패치")).expect("UTF-8")
+        };
+        assert_eq!(patched(0), xml.replace("<c:v/>", "<c:v>5</c:v>"));
+        assert_eq!(patched(1), xml.replace("<c:v>2</c:v>", "<c:v>5</c:v>"));
     }
 
     /// [#5652] 카테고리 라벨도 캐시 텍스트 치환 대상이다 — B1 의 `LabelNotEditable` 거부는

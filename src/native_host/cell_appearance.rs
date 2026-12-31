@@ -219,20 +219,12 @@ impl<'a> CellBlock<'a> {
         // line visible. Reading the complete zone style for every cell would hide
         // mixed interior widths/types whenever the user changes only the background.
         for zone in &self.table.zones {
-            let end = self
-                .table
-                .cell_index_at(zone.end_row, zone.end_col)
-                .and_then(|i| self.table.cells.get(i))
-                .filter(|c| c.row == zone.end_row && c.col == zone.end_col);
+            let [top, left, bottom, right] = self.table.zone_area(zone);
             let bounds = CellRange {
-                top: zone.start_row,
-                left: zone.start_col,
-                bottom: end.map_or(zone.end_row.saturating_add(1), |c| {
-                    c.row.saturating_add(c.row_span.max(1))
-                }),
-                right: end.map_or(zone.end_col.saturating_add(1), |c| {
-                    c.col.saturating_add(c.col_span.max(1))
-                }),
+                top,
+                left,
+                bottom,
+                right,
             };
             if zone.border_fill_id == 0 || !bounds.intersects(cell) {
                 continue;
@@ -614,13 +606,7 @@ impl NativeEditor {
                     .zones
                     .iter()
                     .rev()
-                    .find(|z| {
-                        z.border_fill_id > 0
-                            && z.start_row <= cell.row
-                            && z.end_row >= cell.row
-                            && z.start_col <= cell.col
-                            && z.end_col >= cell.col
-                    })
+                    .find(|z| z.border_fill_id > 0 && block.table.zone_covers(z, cell))
                     .map(|z| (cell.row, cell.col, z.border_fill_id))
             };
             if scope == NativeCellBorderScope::AsOne {
@@ -658,10 +644,7 @@ impl NativeEditor {
         }
         if scope == NativeCellBorderScope::AsOne && !appearance.is_empty() {
             let existing = block.table.zones.iter().rev().find(|zone| {
-                zone.start_row == range.top
-                    && zone.start_col == range.left
-                    && zone.end_row.saturating_add(1) == range.bottom
-                    && zone.end_col.saturating_add(1) == range.right
+                block.table.zone_area(zone) == [range.top, range.left, range.bottom, range.right]
             });
             // A new zone is an independent layer. Missing border/fill definitions
             // remain transparent so the original physical cell styles keep painting.

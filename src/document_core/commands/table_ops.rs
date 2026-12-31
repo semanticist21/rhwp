@@ -96,34 +96,73 @@ pub(super) fn equalize_answer(
     ))
 }
 
-/// 여러 행과 열을 모두 합친 표는 한컴 2×2 사례처럼 내부 격자를 없앤다(#9803).
-/// 한 방향의 병합 격자는 명시적 크기 없는 기존 splitTableCell 역연산에 쓰인다(#7536).
-/// 공개 Table::merge_cells/split_cell 모델 API의 기존 격자 계약도 유지한다.
-pub(super) fn collapse_fully_merged_grid(
+/// 한컴은 합치기로 셀이 시작하지 않게 된 행을 바로 지운다(한글 2024). 셀이 없는 열은 한컴이 저장한
+/// 문서에도 흔하므로 두고, 여러 행과 열을 모두 합친 표만 열도 하나로 줄인다(#9803).
+/// 공개 Table::merge_cells/split_cell 모델 API의 기존 격자 계약은 유지한다.
+pub(super) fn collapse_merged_grid(
     table: &mut crate::model::table::Table,
     (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
 ) {
-    if table.cells.len() == 1
+    let whole = table.cells.len() == 1
         && table.row_count > 1
-        && table.col_count > 1
         && start_row == 0
         && start_col == 0
         && end_row + 1 == table.row_count
-        && end_col + 1 == table.col_count
-    {
-        table.row_count = 1;
+        && end_col + 1 == table.col_count;
+    table.remove_rows_without_cells(start_row..end_row + 1);
+    if whole {
         table.col_count = 1;
-        table.cells[0].row_span = 1;
         table.cells[0].col_span = 1;
-        table
-            .zones
-            .retain(|zone| zone.start_row == 0 && zone.start_col == 0);
-        for zone in &mut table.zones {
-            zone.end_row = 0;
-            zone.end_col = 0;
-        }
-        table.rebuild_row_sizes();
         table.rebuild_grid();
+        let zones = table.zone_areas();
+        table.place_zones(zones);
+    }
+}
+
+/// (시작 행, 시작 열, 끝 행, 끝 열) 범위가 덮는 자리. 끝 자리를 덮는 셀은 그 셀 끝까지 넣는다.
+fn range_area(
+    table: &crate::model::table::Table,
+    (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
+) -> [u16; 4] {
+    let (end_row, end_col) =
+        (table.cell_at(end_row, end_col)).map_or((end_row, end_col), |cell| (cell.row, cell.col));
+    let start = (start_row.min(end_row), start_col.min(end_col));
+    table.zone_area(&zone_of((start.0, start.1, end_row, end_col), 0))
+}
+
+/// (시작 행, 시작 열, 끝 행, 끝 열) 범위와 같은 자리를 덮는 셀 영역의 번호.
+fn zone_at(table: &crate::model::table::Table, range: (u16, u16, u16, u16)) -> Option<usize> {
+    let areas = [
+        table.zone_area(&zone_of(range, 0)),
+        range_area(table, range),
+    ];
+    (table.zones.iter()).position(|zone| areas.contains(&table.zone_area(zone)))
+}
+
+/// 그 자리의 셀 영역에 모양을 적고, 없으면 새 영역을 만든다.
+fn set_zone_at(
+    table: &mut crate::model::table::Table,
+    range: (u16, u16, u16, u16),
+    border_fill_id: u16,
+) {
+    if let Some(index) = zone_at(table, range) {
+        table.zones[index].border_fill_id = border_fill_id;
+        return;
+    }
+    let area = range_area(table, range);
+    table.zones.extend(table.zone_over(area, border_fill_id));
+}
+
+fn zone_of(
+    (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
+    border_fill_id: u16,
+) -> crate::model::table::TableZone {
+    crate::model::table::TableZone {
+        start_col,
+        start_row,
+        end_col,
+        end_row,
+        border_fill_id,
     }
 }
 
@@ -1189,9 +1228,12 @@ impl DocumentCore {
         let data = self.transposed_cells_to_paste()?;
         let source_rows = data.source_rows;
         let source_cols = data.source_cols;
-        let changed_cells = {
+        let (changed_cells, target_rows) = {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-            table.paste_transposed_cells(start_row, start_col, &data)?
+            let rows = table.row_count;
+            let changed = table.paste_transposed_cells(start_row, start_col, &data)?;
+            // 합쳐서 셀이 없어진 행은 지워졌다.
+            (changed, source_cols - (rows - table.row_count))
         };
         self.release_pasted_border_paint(
             section_idx,
@@ -1210,10 +1252,11 @@ impl DocumentCore {
             ctrl: control_idx,
         });
 
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
-            source_rows, source_cols, source_cols, source_rows
-        )))
+        Ok(super::table_path_ops::transpose_json(
+            source_rows,
+            source_cols,
+            target_rows,
+        ))
     }
 
     /// 행/열을 바꿔 붙일 사본. 문서에 남은 변경 기록은 빼고, 원래 셀에 남은 개체와 번호가 겹치지 않게 사본 전체에
@@ -1278,14 +1321,14 @@ impl DocumentCore {
         parent_para_idx: usize,
         control_idx: usize,
     ) -> Result<String, HwpError> {
-        let (source_rows, source_cols, changed_cells) = {
+        let (source_rows, source_cols, target_rows, changed_cells) = {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
             let source_rows = table.row_count;
             let source_cols = table.col_count;
             let changed_cells = table
                 .transpose_table_in_place()
                 .map_err(HwpError::RenderError)?;
-            (source_rows, source_cols, changed_cells)
+            (source_rows, source_cols, table.row_count, changed_cells)
         };
 
         self.document.sections[section_idx].raw_stream = None;
@@ -1297,10 +1340,11 @@ impl DocumentCore {
             ctrl: control_idx,
         });
 
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
-            source_rows, source_cols, source_cols, source_rows
-        )))
+        Ok(super::table_path_ops::transpose_json(
+            source_rows,
+            source_cols,
+            target_rows,
+        ))
     }
 
     /// 행/열 바꿈 복사 버퍼를 커서 위치에 새 표로 생성해 붙여넣는다.
@@ -1336,13 +1380,15 @@ impl DocumentCore {
             .ok_or_else(|| HwpError::RenderError("표 생성 결과 controlIdx 누락".to_string()))?
             as usize;
 
-        self.paste_table_cells_transposed_native(
+        let pasted = self.paste_table_cells_transposed_native(
             section_idx,
             table_para_idx,
             table_control_idx,
             0,
             0,
         )?;
+        let target_rows = json_u32(&pasted, "targetRows")
+            .ok_or_else(|| HwpError::RenderError("붙인 결과 targetRows 누락".to_string()))?;
 
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"paraIdx\":{},\"controlIdx\":{},\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
@@ -1420,7 +1466,7 @@ impl DocumentCore {
                 Control::Table(table) => Some(table.common.instance_id),
                 _ => None,
             });
-        let mut copied = self.clipboard_fragment().unwrap_or_default();
+        let mut copied = self.clipboard_copy().unwrap_or_default();
         super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
         let mut block: Table = match copied.as_mut_slice() {
             [para] => match para.controls.as_mut_slice() {
@@ -1651,6 +1697,8 @@ impl DocumentCore {
                 if !nested {
                     self.release_table_border_paint(section_idx, parent_para_idx, path[0].0)?;
                 }
+                // 합치면 셀이 없어진 행이 바로 지워진다. 아래에서 시작하는 것부터 합치면 남은 자리의 번호가 그대로다.
+                merges.sort_by_key(|&(row, ..)| std::cmp::Reverse(row));
                 for (r0, c0, r1, c1) in merges {
                     self.merge_table_cells_by_path(
                         section_idx,
@@ -1662,10 +1710,14 @@ impl DocumentCore {
                         c1,
                     )?;
                 }
+                let removed = row_count + if horizontal { 0 } else { count }
+                    - self
+                        .resolve_table_by_path(section_idx, parent_para_idx, path)?
+                        .row_count;
                 if horizontal {
-                    (0, at, br.min(row_count), bc)
+                    (0, at, br.min(row_count).saturating_sub(removed), bc)
                 } else {
-                    (at, 0, br, bc.min(col_count))
+                    (at, 0, br - removed, bc.min(col_count))
                 }
             }
             _ => return Err(err("셀 붙이기 방식을 확인해 주세요")),
@@ -1988,19 +2040,11 @@ impl DocumentCore {
         cell_idx: usize,
     ) -> Option<u16> {
         let cell = table.cells.get(cell_idx)?;
-        let row = cell.row;
-        let col = cell.col;
         let zone_border_fill_id = table
             .zones
             .iter()
             .rev()
-            .find(|zone| {
-                zone.border_fill_id > 0
-                    && zone.start_row <= row
-                    && row <= zone.end_row
-                    && zone.start_col <= col
-                    && col <= zone.end_col
-            })
+            .find(|zone| zone.border_fill_id > 0 && table.zone_covers(zone, cell))
             .map(|zone| zone.border_fill_id);
 
         Some(zone_border_fill_id.unwrap_or(cell.border_fill_id))
@@ -2415,7 +2459,7 @@ impl DocumentCore {
                 .insert((section_idx, parent_para_idx, control_idx));
         }
 
-        let (needs_reflow, wrap_changed, reflow_para_count, resized_from) = {
+        let (needs_reflow, content_changed, wrap_changed, reflow_para_count, resized_from, resized) = {
             let mut needs_reflow = false;
             let mut width_changed = false;
             let table = self.cell_table_mut(section_idx, parent_para_idx, site)?;
@@ -2461,15 +2505,16 @@ impl DocumentCore {
                 needs_reflow |= cell.padding.right != v;
                 cell.padding.right = v;
             }
-            let mut column_changed = height_changed;
+            let mut vertical_padding_changed = false;
             if let Some(v) = top_i16("paddingTop") {
-                column_changed |= cell.padding.top != v;
+                vertical_padding_changed |= cell.padding.top != v;
                 cell.padding.top = v;
             }
             if let Some(v) = top_i16("paddingBottom") {
-                column_changed |= cell.padding.bottom != v;
+                vertical_padding_changed |= cell.padding.bottom != v;
                 cell.padding.bottom = v;
             }
+            let column_changed = height_changed || vertical_padding_changed;
             if let Some(v) = top_bool("applyInnerMargin") {
                 needs_reflow |= cell.apply_inner_margin != v;
                 cell.set_apply_inner_margin(v);
@@ -2532,12 +2577,14 @@ impl DocumentCore {
             }
             (
                 needs_reflow || wrap_changed,
+                needs_reflow || wrap_changed || vertical_padding_changed,
                 wrap_changed,
                 table.cells[cell_idx].paragraphs.len(),
                 (height_changed
                     && table.common.height != original_height
                     && (table.common.treat_as_char || matches!(site, CellTable::Body(_))))
                 .then_some(original_height),
+                table.common.height != original_height,
             )
         };
 
@@ -2617,6 +2664,30 @@ impl DocumentCore {
                         None,
                     );
                 }
+            }
+        }
+
+        // 칸 안 표는 쪽 나누기가 맞추지 않는다. 여백이나 글줄이 바뀐 칸은 그 표를, 높이가 바뀐 표는 그 표를 담은 바깥
+        // 표를 서식을 바꾼 칸처럼 맞춘다. 묶음 편집은 끝날 때 표마다 한 번 맞춘다.
+        if let CellTable::Path(path) = site {
+            let mut cell_path = path.to_vec();
+            if let Some(last) = cell_path.last_mut() {
+                *last = (last.0, cell_idx, reflow_para_count.saturating_sub(1));
+            }
+            for (changed, path) in [(content_changed, &cell_path[..]), (resized, container)] {
+                // 본문 표(깊이 1)는 쪽 나누기가 맞춘다.
+                if !changed || path.len() < 2 {
+                    continue;
+                }
+                if let Ok(para) =
+                    self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)
+                {
+                    para.cell_format_vpos_dirty = true;
+                    self.pending_cell_format_vpos = true;
+                }
+            }
+            if !self.batch_mode {
+                self.flush_cell_format_vpos();
             }
         }
 
@@ -2874,11 +2945,12 @@ impl DocumentCore {
         let cell_start_col = cell.col;
         let cell_end_col = cell.col.saturating_add(cell.col_span).saturating_sub(1);
         table.zones.iter().any(|zone| {
+            let [top, left, bottom, right] = table.zone_area(zone);
             zone.border_fill_id == border_fill_id
-                && cell_start_row <= zone.end_row
-                && cell_end_row >= zone.start_row
-                && cell_start_col <= zone.end_col
-                && cell_end_col >= zone.start_col
+                && cell_start_row < bottom
+                && cell_end_row >= top
+                && cell_start_col < right
+                && cell_end_col >= left
         })
     }
 
@@ -3006,16 +3078,7 @@ impl DocumentCore {
             let er = start_row.max(end_row).min(max_row);
             let sc = start_col.min(end_col).min(max_col);
             let ec = start_col.max(end_col).min(max_col);
-            let before = t
-                .zones
-                .iter()
-                .find(|zone| {
-                    zone.start_row == sr
-                        && zone.end_row == er
-                        && zone.start_col == sc
-                        && zone.end_col == ec
-                })
-                .map(|zone| zone.border_fill_id);
+            let before = zone_at(t, (sr, sc, er, ec)).map(|index| t.zones[index].border_fill_id);
             (before, sr, er, sc, ec)
         };
 
@@ -3023,19 +3086,7 @@ impl DocumentCore {
         let new_bf_id = self.create_border_fill_from_json(&cellzone_json);
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
 
-        if let Some(zone) = table.zones.iter_mut().find(|zone| {
-            zone.start_row == sr && zone.end_row == er && zone.start_col == sc && zone.end_col == ec
-        }) {
-            zone.border_fill_id = new_bf_id;
-        } else {
-            table.zones.push(crate::model::table::TableZone {
-                start_col: sc,
-                start_row: sr,
-                end_col: ec,
-                end_row: er,
-                border_fill_id: new_bf_id,
-            });
-        }
+        set_zone_at(table, (sr, sc, er, ec), new_bf_id);
 
         self.nested_table_properties_changed(section_idx, parent_para_idx, path);
         self.document.sections[section_idx].raw_stream = None;
@@ -3170,9 +3221,7 @@ impl DocumentCore {
                     zone.start_row.max(zone.end_row),
                     zone.start_col.max(zone.end_col),
                 );
-                let exists = table.zones.iter().any(|z| {
-                    z.start_row == zsr && z.end_row == zer && z.start_col == zsc && z.end_col == zec
-                });
+                let exists = zone_at(table, (zsr, zsc, zer, zec)).is_some();
                 if let Some(id) = zone.id {
                     if id == 0 || id > max_bf {
                         return Err(HwpError::RenderError(format!(
@@ -3199,21 +3248,11 @@ impl DocumentCore {
                 let er = zone.start_row.max(zone.end_row);
                 let sc = zone.start_col.min(zone.end_col);
                 let ec = zone.start_col.max(zone.end_col);
-                let pos = table.zones.iter().position(|z| {
-                    z.start_row == sr && z.end_row == er && z.start_col == sc && z.end_col == ec
-                });
-                match (pos, zone.id) {
-                    (Some(pos), Some(id)) => table.zones[pos].border_fill_id = id,
-                    (Some(pos), None) => {
+                match (zone.id, zone_at(table, (sr, sc, er, ec))) {
+                    (Some(id), _) => set_zone_at(table, (sr, sc, er, ec), id),
+                    (None, Some(pos)) => {
                         table.zones.remove(pos);
                     }
-                    (None, Some(id)) => table.zones.push(crate::model::table::TableZone {
-                        start_col: sc,
-                        start_row: sr,
-                        end_col: ec,
-                        end_row: er,
-                        border_fill_id: id,
-                    }),
                     (None, None) => {}
                 }
             }
@@ -4996,7 +5035,8 @@ impl DocumentCore {
             .to_string()
         });
 
-        // 하나의 셀처럼 적용한 범위. ID 0인 범위도 원래 주소 그대로 준다(겹침 확인용).
+        // 하나의 셀처럼 적용한 범위. 끝은 끝 셀의 주소가 아니라 범위가 덮는 마지막 줄·칸이라 고른 셀
+        // 블록과 그대로 견줄 수 있다. ID 0인 범위도 준다(겹침 확인용).
         let border_fills = &self.document.doc_info.border_fills;
         let separate = table
             .border_fill_id
@@ -5008,11 +5048,12 @@ impl DocumentCore {
                 .zones
                 .iter()
                 .map(|zone| {
+                    let [top, left, bottom, right] = table.zone_area(zone);
                     serde_json::json!({
-                        "startRow": zone.start_row,
-                        "startCol": zone.start_col,
-                        "endRow": zone.end_row,
-                        "endCol": zone.end_col,
+                        "startRow": top,
+                        "startCol": left,
+                        "endRow": bottom - 1,
+                        "endCol": right - 1,
                         "borderFillId": zone.border_fill_id,
                         "borderFillFlags": zone.border_fill_id.checked_sub(1)
                             .and_then(|index| border_fills.get(index as usize))
@@ -5110,10 +5151,20 @@ impl DocumentCore {
 
         let prior_height = table.common.height;
         if let Some(v) = spacing {
+            let widths: Vec<_> = table.cells.iter().map(|cell| cell.width).collect();
             table.set_cell_spacing(v, &content_rows);
+            // 간격만큼 너비가 바뀐 병합 셀은 저장 줄도 새 너비로 다시 짠다. 옛 줄이 남으면 다시 열 때 그 줄의 너비로
+            // 셀을 되돌린다(`restore_stored_cell_frame_widths`).
+            let stale: Vec<_> = (table.cells.iter().zip(widths).enumerate())
+                .filter(|(_, (cell, width))| cell.width != *width)
+                .map(|(index, (cell, _))| (index, cell.paragraphs.len()))
+                .collect();
+            self.reflow_cells_by_path(section_idx, parent_para_idx, path, &stale);
         }
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let resized = table.common.height != prior_height;
         let inline_resized = resized && table.common.treat_as_char;
+        let prior_padding = table.padding;
         if let Some(v) = json_i16(json, "paddingLeft") {
             table.padding.left = v;
         }
@@ -5126,6 +5177,7 @@ impl DocumentCore {
         if let Some(v) = json_i16(json, "paddingBottom") {
             table.padding.bottom = v;
         }
+        let padding_changed = table.padding != prior_padding;
         if let Some(v) = json_u8(json, "pageBreak") {
             table.page_break = match v {
                 1 => crate::model::table::TablePageBreak::CellBreak,
@@ -5574,6 +5626,9 @@ impl DocumentCore {
             if inline_resized {
                 self.invalidate_resized_table_host(section_idx, parent_para_idx, container)?;
             }
+            if padding_changed {
+                self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
+            }
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, host);
             self.recalculate_cell_paragraph_vpos_by_path(
                 section_idx,
@@ -5611,6 +5666,7 @@ impl DocumentCore {
         if resized && !(caption_created || caption_changed || numbering.is_some()) {
             self.recompose_table_host(section_idx, parent_para_idx);
         } else {
+            self.release_row_floor(section_idx, parent_para_idx);
             self.recompose_section(section_idx);
         }
         self.paginate_if_needed();
@@ -6668,17 +6724,15 @@ pub(super) fn split_table_rows(
     back.caption = None;
     // zone(셀 영역 서식)은 행 범위로 갈라 보존한다. 분할선을 가로지르는
     // zone 은 양쪽으로 잘라 담는다 (서식 무음 소실 방지).
-    back.zones = table
-        .zones
-        .iter()
-        .filter(|z| z.end_row >= at_row)
-        .map(|z| {
-            let mut z = z.clone();
-            z.start_row = z.start_row.saturating_sub(at_row);
-            z.end_row -= at_row;
-            z
-        })
-        .collect();
+    let zones = table.zone_areas();
+    back.place_zones(zones.iter().map(|&[top, left, bottom, right]| {
+        [
+            top.saturating_sub(at_row),
+            left,
+            bottom.saturating_sub(at_row),
+            right,
+        ]
+    }));
     // 앞 표와 이동한 셀/내부 컨트롤의 신원은 유지한다.
     back.common.instance_id = back_id;
     back.common.mark = Default::default();
@@ -6697,12 +6751,7 @@ pub(super) fn split_table_rows(
     table.cells.retain(|c| c.row < at_row);
     table.row_count = at_row;
     table.rebuild_row_sizes();
-    table.zones.retain(|z| z.start_row < at_row);
-    for z in &mut table.zones {
-        if z.end_row >= at_row {
-            z.end_row = at_row - 1;
-        }
-    }
+    table.place_zones(zones);
     table.rebuild_grid();
     table.update_ctrl_dimensions();
     table.common.width = original_table_width;

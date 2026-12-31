@@ -139,6 +139,11 @@ impl Bands {
         if missing || cells.len() != table.cells.len() {
             return Err(error());
         }
+        if matches!(edit, StructureEdit::DeleteColumn(_)) {
+            // 셀이 없어진 행도 함께 지워져 행 번호가 당겨진다. 남은 셀의 (행, 열) 차례는 그대로다.
+            let at = table.cells.iter().map(|cell| (cell.row, cell.col));
+            cells = at.zip(cells.into_values()).collect();
+        }
         grid(table)?; // The actual edited cell frames must still describe the same tiling.
         self.pens = Self::resolve(table, &cells)?;
         self.cells = cells;

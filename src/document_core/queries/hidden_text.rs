@@ -734,10 +734,7 @@ impl DocumentCore {
                         let zone_bg = table
                             .zones
                             .iter()
-                            .filter(|z| {
-                                (z.start_row..=z.end_row).contains(&table_cell.row)
-                                    && (z.start_col..=z.end_col).contains(&table_cell.col)
-                            })
+                            .filter(|z| table.zone_covers(z, table_cell))
                             .filter_map(|z| {
                                 fill_background(self, z.border_fill_id, BackgroundSource::TableCell)
                             })
