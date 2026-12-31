@@ -461,7 +461,7 @@ impl super::CellUnit {
 /// 1282HU 는 기본 10pt 줄(1000)과 기본 칸 위아래 여백(141×2)의 합이다.
 pub(crate) const COMPLETE_ROW_BLANK_TAIL_ABSORB_HU: i32 = 1282;
 
-fn complete_row_blank_tail_is_absorbed(tail: f64, dpi: f64) -> bool {
+pub(super) fn complete_row_blank_tail_is_absorbed(tail: f64, dpi: f64) -> bool {
     nearest_hu(tail, dpi) <= COMPLETE_ROW_BLANK_TAIL_ABSORB_HU
 }
 
