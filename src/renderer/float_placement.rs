@@ -12342,6 +12342,15 @@ pub(crate) fn is_unlined_table_host(para: &Paragraph) -> bool {
     )
 }
 
+/// 글을 모두 지워 이 세션에서 띄운 표만 남은 문단. 붙인 직후처럼 글줄을 두지 않는다. 구역 설정이 든 첫 문단은 줄을 지킨다.
+pub(crate) fn emptied_new_table_host(para: &Paragraph) -> bool {
+    !(para.controls.iter()).any(|control| matches!(control, Control::SectionDef(_)))
+        && para.controls.iter().any(|control| {
+            matches!(control, Control::Table(table)
+                if table.loaded_frame.is_none() && computed_empty_table_host(para, table))
+        })
+}
+
 /// 이 세션에서 넣은 띄운 표이거나, 그렇게 저장했다가 다시 연 표. 뒤 글의 자리를 rhwp가 정했으므로 편집하고
 /// 저장할 때도 표 아래로 맞춘다. 한컴이 자리를 적은 파일의 표는 해당하지 않는다.
 pub(crate) fn owns_place_below(para: &Paragraph, table: &Table) -> bool {

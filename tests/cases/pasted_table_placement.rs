@@ -604,7 +604,8 @@ fn editing_the_pasted_tables_paragraph_keeps_the_next_text_below_it() {
         let next = paragraphs.iter().find(|para| para.text.contains('뒷'));
         next.expect("para").line_segs[0].vertical_pos
     };
-    for (rows, copies) in [(3, 1), (60, 1), (97, 1), (3, 2)] {
+    let saved = |core: &DocumentCore| reopened(core).map(|(_, core)| next(&core));
+    for (rows, copies) in [(3, 1), (60, 1), (90, 1), (3, 2)] {
         let pasted = || {
             let mut core = with_text("갑을뒷");
             core.split_paragraph_native(0, 0, 2, None).expect("split");
@@ -613,10 +614,11 @@ fn editing_the_pasted_tables_paragraph_keeps_the_next_text_below_it() {
             core
         };
         let mut core = pasted();
-        let before = next(&core);
+        let (before, stored) = (next(&core), saved(&core));
         let check = |core: &DocumentCore, lines: i32, step: &str| {
             let case = format!("{rows}행 표 {copies}개 {step}");
             assert_eq!(next(core), before + 1600 * lines, "{case}");
+            assert_eq!(saved(core), stored.map(|top| top + 1600 * lines), "{case}");
             assert_rows(core, rows, copies, &case);
         };
         core.insert_text_native(0, 1, 0, "ㅋ").expect("type");

@@ -10599,6 +10599,8 @@ pub(crate) fn recalculate_section_vpos_with_start(
             };
             stored_prev_end.map_or(0, |end| next_vpos - end)
         } else if para_modified || prev_modified {
+            // 표 높이를 더한 자리는 여러 쪽을 이어 잰 값이다. 저장할 때 표가 끝난 쪽에서 다시 적게 표시한다.
+            paragraphs[pi].stored_flow_shifted |= skipped_box > 0;
             // 변조 인접 경계 — 이동 후 흐름에 스타일 여백 gap 으로 다시 잇는다.
             let gap = prev_idx
                 .map(|pp| boundary_gap(&paragraphs[pp], &paragraphs[pi]))
