@@ -163,9 +163,6 @@ impl DocumentCore {
     /// 안쪽 높이를 읽는다. 편집하지 않은 표는 저장된 높이를 둔다.
     #[doc(hidden)]
     pub fn settle_tables(&mut self) {
-        if self.render_normalization.loaded_frames.is_none() {
-            return self.restore_whole_table_heights();
-        }
         let hwp3 = self.document.layout_profile().hwp3_layout();
         for section_idx in 0..self.document.sections.len() {
             if self.dirty_sections.get(section_idx) == Some(&false) {
@@ -203,27 +200,6 @@ impl DocumentCore {
                 {
                     self.settle_body_table(section_idx, index, control);
                 }
-            }
-        }
-    }
-
-    /// 한컴은 여러 쪽에 걸친 본문 표를 첫 쪽 조각의 높이로 적지만 열 때 그 값을 읽지 않는다(2024에서 63779로 적은
-    /// 66282짜리 표가 66282로 적은 표와 똑같이 나뉜다). 불러오는 동안 그런 표를 규칙의 높이로 되돌린다.
-    fn restore_whole_table_heights(&mut self) {
-        let sections = self.document.sections.iter_mut();
-        let paragraphs = sections.flat_map(|section| &mut section.paragraphs);
-        for control in paragraphs.flat_map(|para| &mut para.controls) {
-            let Control::Table(table) = control else {
-                continue;
-            };
-            if table.common.treat_as_char || table.layout_page_break() == TablePageBreak::None {
-                continue;
-            }
-            let old = table.common.height;
-            if let Some(whole) = (u32::try_from(table_height(table)).ok()).filter(|&new| new > old)
-            {
-                table.written_height.get_or_insert(old);
-                table.sync_ctrl_height(whole);
             }
         }
     }

@@ -14,7 +14,7 @@ fn table_heights(core: &DocumentCore) -> Vec<u32> {
         .flat_map(|s| &s.paragraphs)
         .flat_map(|p| &p.controls)
         .filter_map(|c| match c {
-            Control::Table(t) => Some(t.written_height.unwrap_or(t.common.height)),
+            Control::Table(t) => Some(t.common.height),
             _ => None,
         })
         .collect()

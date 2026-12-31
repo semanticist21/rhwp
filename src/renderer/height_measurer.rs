@@ -2951,18 +2951,9 @@ impl HeightMeasurer {
                 // 표 높이 측정
                 for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                     if let Control::Table(table) = ctrl {
-                        let mut measured_table = self.measure_table_with_storage(
+                        let measured_table = self.measure_table_with_storage(
                             table, para_idx, ctrl_idx, styles, storage,
                         )?;
-                        if self.is_native_hwp5 && !self.session_edited {
-                            restore_declared_rows_for_stored_continuation(
-                                para,
-                                paragraphs.get(para_idx + 1),
-                                table,
-                                &mut measured_table,
-                                self.dpi,
-                            );
-                        }
                         storage.push(&mut measured.tables, measured_table)?;
                     }
                 }
@@ -6829,9 +6820,9 @@ let body_height=match nested_body_heights
             // 경미 모순(≤5%)만 축소한다 — 쪽보다 큰 RowBreak 표(59043: raw/선언
             // 1.24)는 여러 쪽에 걸쳐야 하므로 단일쪽 선언 sz 가 권위일 수 없다.
             && raw_table_height <= common_h * 1.05
-            // 마지막 행을 쪽 경계에서 나눈 원본의 개체 높이는 첫 조각의 높이다. 행 선언과의
-            // 차이는 모순이 아니라 다음 쪽으로 넘어간 줄이다.
-            && !crate::renderer::stored_float_anchor::stored_last_row_split_inside_cell(table)
+            // 행을 쪽에서 자르는 표의 높이는 첫 쪽 조각의 높이다. 행 높이와의 차이는 모순이 아니라 다음 쪽으로 넘어갔거나
+            // 쪽 끝에서 버린 몫이라, 쪽을 나눌 때 정한다(한컴 2024의 126경우).
+            && table.layout_page_break() != crate::model::table::TablePageBreak::RowBreak
             && {
                 // [#5757] 비-TAC 표의 **선언끼리 모순** 축소: Σ셀선언(cellSz)이 표
                 // 선언높이(hp:sz)를 넘는 문서에서 한글은 표 선언을 지킨다
@@ -7521,18 +7512,9 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                                 )?;
                                 continue;
                             }
-                            let mut mt = self.measure_table_with_storage(
+                            let mt = self.measure_table_with_storage(
                                 table, para_idx, ctrl_idx, styles, storage,
                             )?;
-                            if self.is_native_hwp5 && !self.session_edited {
-                                restore_declared_rows_for_stored_continuation(
-                                    para,
-                                    paragraphs.get(para_idx + 1),
-                                    table,
-                                    &mut mt,
-                                    self.dpi,
-                                );
-                            }
                             storage.push(&mut measured_tables, mt)?;
                         }
                     }
@@ -7556,17 +7538,8 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
 
             for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                 if let Control::Table(table) = ctrl {
-                    let mut mt = self
+                    let mt = self
                         .measure_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
-                    if self.is_native_hwp5 && !self.session_edited {
-                        restore_declared_rows_for_stored_continuation(
-                            para,
-                            paragraphs.get(para_idx + 1),
-                            table,
-                            &mut mt,
-                            self.dpi,
-                        );
-                    }
                     storage.push(&mut measured_tables, mt)?;
                 }
             }
@@ -8302,48 +8275,6 @@ pub(crate) fn stored_continuation_declared_rows(
             .map(|height| hwpunit_to_px(*height as i32, dpi))
             .collect(),
     )
-}
-
-fn restore_declared_rows_for_stored_continuation(
-    para: &Paragraph,
-    next: Option<&Paragraph>,
-    table: &Table,
-    measured: &mut MeasuredTable,
-    dpi: f64,
-) {
-    let row_count = usize::from(table.row_count);
-    if measured.row_heights.len() != row_count {
-        return;
-    }
-    let Some(declared_px) = stored_continuation_declared_rows(para, next, table, dpi) else {
-        return;
-    };
-    let unit = dpi / 7200.0;
-    // 측정이 칸 선언을 표 선언에 맞춰 줄이기만 한 경우로 한정한다. 마지막 행만 줄였든
-    // 모든 행을 비례로 줄였든 같은 저장 등식이 되돌린다. 내용이 선언보다 키운 행이 있으면
-    // 저장 등식이 그 행을 설명하지 못한다.
-    if measured
-        .row_heights
-        .iter()
-        .zip(&declared_px)
-        .any(|(measured_row, declared_row)| *measured_row > declared_row + unit)
-    {
-        return;
-    }
-    let previous_body: f64 = measured.row_heights.iter().sum();
-    measured.row_heights = declared_px;
-    let mut cumulative = vec![0.0; row_count + 1];
-    for (index, height) in measured.row_heights.iter().enumerate() {
-        let spacing = if index > 0 {
-            measured.cell_spacing
-        } else {
-            0.0
-        };
-        cumulative[index + 1] = cumulative[index] + height + spacing;
-    }
-    measured.cumulative_heights = cumulative;
-    let body: f64 = measured.row_heights.iter().sum();
-    measured.total_height += body - previous_body;
 }
 
 #[cfg(test)]

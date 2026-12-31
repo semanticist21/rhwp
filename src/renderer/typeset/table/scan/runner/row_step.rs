@@ -804,16 +804,7 @@ impl TypesetEngine {
                         || table_storage_declares_splits
                         || row_needs_whole_band
                 },
-                physical_minimum_splittable
-                    || declared_band_row
-                    // 한 줄짜리 행도 줄이 이 쪽에 들면 여기서 시작하고 빈 선언 높이만 쪽 끝에서 잘린다.
-                    || (mt.allows_row_break_split()
-                        && r > cursor_row
-                        && !rowspan_touched[r]
-                        && !table.common.treat_as_char
-                        && table::scan::row::ordinary_band_row_shape(
-                            table, r, row_total, self.dpi,
-                        )),
+                physical_minimum_splittable || declared_band_row,
             );
             if !splittable {
                 if r == cursor_row {

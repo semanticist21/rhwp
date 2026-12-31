@@ -236,12 +236,6 @@ fn tables_split_over_pages_where_hancom_splits_them() {
             ("HWPX", doc.export_hwpx_native().expect("HWPX")),
         ] {
             let opened = DocumentCore::from_bytes(&bytes).expect("다시 열기");
-            assert_eq!(
-                table_height(opened.document()),
-                table_height(doc.document()),
-                "{} {state}: 첫 조각의 높이로 적은 표도 열면 전체 높이로 돌아온다",
-                case.name
-            );
             check(state, &opened, Some(written_height(&bytes)));
         }
     }
