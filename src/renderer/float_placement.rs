@@ -12334,6 +12334,14 @@ pub(crate) fn reflow_empty_table_host(para: &Paragraph, table: &Table) -> bool {
     para.line_segs.is_empty() && computed_empty_table_host(para, table)
 }
 
+/// 글줄 없이 표 포맷 상자가 자리를 소유하는 문단([`reflow_empty_table_host`]). 글줄을 만들어 넣으면
+/// 표가 그 줄에 매여 쪽을 넘지 못한다.
+pub(crate) fn is_unlined_table_host(para: &Paragraph) -> bool {
+    para.controls.iter().any(
+        |control| matches!(control, Control::Table(table) if reflow_empty_table_host(para, table)),
+    )
+}
+
 /// 저장 줄 없이 재조판한 빈 문단의 계산 줄을 글자처럼 취급한 표가 채우고, 문단 기준
 /// 자리차지 표 하나가 함께 있는 호스트. 자리차지 표는 계산 줄과 같은 문단 위끝에서
 /// 세로 오프셋으로 놓이며, 줄과 표는 병렬로 점유한다. 문단 끝은 둘 중 아래쪽이다.

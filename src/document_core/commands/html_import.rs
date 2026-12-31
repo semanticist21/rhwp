@@ -10,7 +10,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::renderer::page_layout::PageLayoutInfo;
 
 /// parse_inline_content 가 서식으로 읽는 span·b·strong·i·em·u 태그면
@@ -393,6 +393,27 @@ fn begins_with_inline_paragraph(html: &str) -> bool {
             .is_some_and(|inner| inline_paragraph_runs(inner).is_some())
 }
 
+/// 이번에 붙인, 문단에 띄운 자리차지 표가 바깥 여백까지 차지하는 높이.
+fn pasted_float_height(
+    paragraph: &Paragraph,
+    existing: &std::collections::HashSet<crate::document_core::TableTextReflowKey>,
+) -> i32 {
+    let heights = paragraph.controls.iter().map(|control| match control {
+        Control::Table(table)
+            if crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+                && !existing
+                    .contains(&crate::document_core::TableTextReflowKey::from_table(table)) =>
+        {
+            i32::try_from(table.common.height)
+                .unwrap_or(i32::MAX)
+                .saturating_add(i32::from(table.outer_margin_top))
+                .saturating_add(i32::from(table.outer_margin_bottom))
+        }
+        _ => 0,
+    });
+    heights.fold(0, i32::saturating_add)
+}
+
 /// 글로 바꾸어 버리는 파서 폴백과 누락된 개체를 순수 글로 오인하지 않는다.
 fn is_text_only_html(html: &str) -> bool {
     if html.len() > DocumentCore::HTML_PASTE_MAX_BYTES
@@ -738,11 +759,7 @@ impl DocumentCore {
             for i in para_idx..=last_para_idx {
                 let paragraph = &self.document.sections[section_idx].paragraphs[i];
                 // 새 빈 블록 표에는 글줄을 합성하지 않고 공통 표 포맷 상자를 유지한다.
-                let empty_block_host = paragraph.controls.iter().any(|control| {
-                    matches!(control, Control::Table(table)
-                        if crate::renderer::float_placement::reflow_empty_table_host(paragraph, table))
-                });
-                if !empty_block_host {
+                if !crate::renderer::float_placement::is_unlined_table_host(paragraph) {
                     self.reflow_paragraph(section_idx, i);
                 }
             }
@@ -751,6 +768,23 @@ impl DocumentCore {
             // 고착시킨다. left_empty 면 host 자체가 클론이라 신규 구간에 포함한다.
             let fresh_start = if left_empty { para_idx } else { para_idx + 1 };
             let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
+            // 띄운 표는 줄 높이에 들지 않는다. 표 상자를 임시 줄로 세워 뒤 문단이 한컴처럼 표 아래 자리를 갖게 한다.
+            let boxes: Vec<usize> = (para_idx..=last_para_idx)
+                .filter(|&index| {
+                    let paragraph = &mut self.document.sections[section_idx].paragraphs[index];
+                    let height = pasted_float_height(paragraph, &existing_tables);
+                    if height > 0 {
+                        let top = crate::renderer::composer::paragraph_flow_end(paragraph);
+                        paragraph.line_segs.push(LineSeg {
+                            vertical_pos: top.unwrap_or(0),
+                            line_height: height,
+                            text_height: height,
+                            ..Default::default()
+                        });
+                    }
+                    height > 0
+                })
+                .collect();
             crate::renderer::composer::recalculate_section_vpos(
                 &mut self.document.sections[section_idx].paragraphs,
                 para_idx,
@@ -760,6 +794,11 @@ impl DocumentCore {
                 self.dpi,
                 doc_hwp3_layout,
             );
+            for index in boxes {
+                self.document.sections[section_idx].paragraphs[index]
+                    .line_segs
+                    .pop();
+            }
 
             self.mark_pasted_tables_reflowed(
                 section_idx,

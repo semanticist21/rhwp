@@ -867,7 +867,11 @@ impl DocumentCore {
                 // tag(flags): bit 17(first segment) + bit 18(last segment).
                 let line_tag: u32 = crate::model::paragraph::LineSeg::TAG_SINGLE_SEGMENT_LINE;
 
-                if cp_para.line_segs.is_empty() {
+                if self.html_paste_in_body
+                    && crate::renderer::float_placement::is_unlined_table_host(cp_para)
+                {
+                    // 띄운 표만 든 문단은 본문에서처럼 글줄 없이 표 상자가 자리를 정한다.
+                } else if cp_para.line_segs.is_empty() {
                     cp_para.line_segs.push(crate::model::paragraph::LineSeg {
                         text_start: 0,
                         line_height: line_h,

@@ -383,6 +383,116 @@ fn long_pasted_table_continues_on_the_next_page() {
     }
 }
 
+/// 메일·소식지처럼 배치용 표를 여러 겹 감싼 긴 표도 한 쪽에서 잘리지 않는다.
+#[test]
+fn long_table_inside_several_wrappers_continues_on_the_next_page() {
+    let paragraphs = |from: usize, to: usize| -> String {
+        (from..to).map(|row| format!("<p>r{row}.</p>")).collect()
+    };
+    for wrappers in [2, 3] {
+        for rows in [60, 100, 200] {
+            let blocks: String = (0..rows / 10)
+                .map(|block| {
+                    let text = paragraphs(block * 10, block * 10 + 10);
+                    format!("<table><tr><td>{text}</td></tr></table>")
+                })
+                .collect();
+            for (kind, inner) in [
+                ("행", long(rows)),
+                ("문단", paragraphs(0, rows)),
+                ("문단 열 개씩 든 표", blocks),
+            ] {
+                let html = (0..wrappers).fold(inner, |html, _| {
+                    format!("<table><tr><td>{html}</td></tr></table>")
+                });
+                let mut core = with_text("위");
+                core.paste_html_native(0, 0, 1, &html).expect("paste");
+                assert_rows(&core, rows, 1, &format!("{wrappers}겹 {kind} {rows}"));
+                assert!(core.page_count() > 1, "{wrappers}겹 {kind} {rows}");
+            }
+        }
+    }
+}
+
+/// 한컴 `p6-all`: 띄운 표 뒤 문단의 저장 줄은 표 높이와 위아래 바깥 여백만큼 내려간다.
+#[test]
+fn text_after_a_pasted_table_is_stored_below_the_table() {
+    let saved = hancom("p6-all.hwpx");
+    let floats: Vec<_> = saved.document().sections[0]
+        .paragraphs
+        .windows(2)
+        .filter_map(|pair| match pair[0].controls.last() {
+            Some(Control::Table(table)) if !table.common.treat_as_char => {
+                let top = |para: &Paragraph| para.line_segs[0].vertical_pos;
+                Some((top(&pair[1]) - top(&pair[0]), table_box(table)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(floats, [(2582, 2582), (2582, 2582), (2846, 2846)], "한컴");
+    // 표를 붙인 자리 (문단, 글자), 표 뒤에 놓이는 문단 수
+    for (para, at, below) in [(0, 0, 3), (0, 1, 3), (0, 2, 2), (1, 0, 2)] {
+        for copies in [1, 2] {
+            let case = format!("{para}문단 {at}번째 자리 표 {copies}개");
+            let mut core = with_text("갑을");
+            for (index, text) in ["뒷", "끝"].into_iter().enumerate() {
+                let end = core.document().sections[0].paragraphs[index]
+                    .text
+                    .chars()
+                    .count();
+                core.split_paragraph_native(0, index, end, None)
+                    .expect("split");
+                core.insert_text_native(0, index + 1, 0, text)
+                    .expect("text");
+            }
+            core.paste_html_native(0, para, at, &TWO.repeat(copies))
+                .expect("paste");
+            let check = |core: &DocumentCore, case: &str| {
+                let paragraphs = &core.document().sections[0].paragraphs;
+                let boxes: i32 = body_tables(core).into_iter().map(table_box).sum();
+                let after = &paragraphs[paragraphs.len() - below..];
+                let before: i32 = paragraphs[..paragraphs.len() - below]
+                    .iter()
+                    .flat_map(|para| &para.line_segs)
+                    .map(|line| line.line_height + line.line_spacing)
+                    .sum();
+                let stored: Vec<i32> = after.iter().map(|p| p.line_segs[0].vertical_pos).collect();
+                let expected: Vec<i32> = (0..below as i32)
+                    .map(|line| before + boxes + line * 1600)
+                    .collect();
+                assert_eq!(stored, expected, "{case}");
+            };
+            check(&core, &case);
+            for (format, saved) in reopened(&core) {
+                check(&saved, &format!("{case} / {format}"));
+            }
+            assert_reopens_the_same(&core, &case);
+        }
+    }
+}
+
+/// 표가 바깥 여백까지 차지하는 높이
+fn table_box(table: &Table) -> i32 {
+    table.common.height as i32
+        + i32::from(table.outer_margin_top)
+        + i32::from(table.outer_margin_bottom)
+}
+
+/// 표의 끝 조각이 쪽을 거의 채워도 뒤 글이 그 쪽에 들어가면 표 바로 아래에 남는다.
+#[test]
+fn text_stays_below_a_table_that_almost_fills_its_last_page() {
+    for rows in 94..=99 {
+        let mut core = with_text("갑을");
+        core.paste_html_native(0, 0, 0, &long(rows)).expect("paste");
+        let case = format!("{rows}행");
+        assert_rows(&core, rows, 1, &case);
+        let live = pages(&core);
+        let (last, text) = (find(&live, &format!("r{}.", rows - 1)), find(&live, "갑을"));
+        assert_eq!(text.0, last.0, "{case}: 표가 끝난 쪽");
+        assert!(text.1 > last.1, "{case}: 표 아래");
+    }
+}
+
 /// 첫 쪽 조각의 높이가 표 전체 높이와 5% 안에서 비슷한 표도 다시 열 때 한 쪽에 눌러 담지 않는다.
 #[test]
 fn table_just_longer_than_the_page_reopens_split() {
