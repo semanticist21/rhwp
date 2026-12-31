@@ -1391,7 +1391,7 @@ impl DocumentCore {
         }
     }
 
-    /// 칸 안 표의 그려진 줄 경계(HWPUNIT, 0부터 누적). 줄마다 그 줄에서 시작하는 칸의 위 끝을 쓴다.
+    /// 칸 안 표의 그려진 줄 경계(HWPUNIT, 0부터 간격을 빼고 누적). 줄마다 그 줄에서 시작하는 칸의 위 끝을 쓴다.
     fn drawn_row_bounds_by_path(
         &self,
         section_idx: usize,
@@ -1401,10 +1401,9 @@ impl DocumentCore {
         let fail = || {
             HwpError::RenderError("표의 행 높이를 재지 못해 셀 높이를 같게 맞출 수 없습니다".into())
         };
-        let row_count = usize::from(
-            self.resolve_table_by_path(section_idx, parent_para_idx, path)?
-                .row_count,
-        );
+        let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+        let row_count = usize::from(table.row_count);
+        let spacing = i64::from(table.cell_spacing);
         let path_json = serde_json::to_string(
             &path
                 .iter()
@@ -1431,9 +1430,14 @@ impl DocumentCore {
         }
         let tops: Vec<f64> = tops.into_iter().collect::<Option<_>>().ok_or_else(fail)?;
         let origin = tops[0];
-        let to_hu = |px: f64| ((px - origin) * 7200.0 / self.dpi).round() as i64;
-        let mut bounds: Vec<i64> = tops.iter().map(|&t| to_hu(t)).collect();
-        bounds.push(to_hu(bottom));
+        // 줄 사이 간격은 줄 높이가 아니다. 넣으면 높이가 같은 줄도 간격만큼 키운다.
+        let to_hu = |px: f64, gaps: usize| {
+            ((px - origin) * 7200.0 / self.dpi).round() as i64 - spacing * gaps as i64
+        };
+        let mut bounds: Vec<i64> = (tops.iter().enumerate())
+            .map(|(row, &top)| to_hu(top, row))
+            .collect();
+        bounds.push(to_hu(bottom, row_count - 1));
         Ok(bounds)
     }
 
