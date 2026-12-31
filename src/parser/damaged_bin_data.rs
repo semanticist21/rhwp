@@ -169,7 +169,9 @@ mod tests {
 
     #[test]
     fn a_stream_is_checked_in_steps_whether_or_not_it_has_a_password() {
-        let plain: Vec<u8> = (0..300_000u32).map(|i| (i * i >> 7) as u8).collect();
+        let plain: Vec<u8> = (0..300_000u32)
+            .map(|i| (i.wrapping_mul(i) >> 7) as u8)
+            .collect();
         let level = flate2::Compression::default();
         let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), level);
         raw.write_all(&plain).unwrap();

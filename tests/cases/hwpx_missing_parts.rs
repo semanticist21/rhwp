@@ -943,7 +943,7 @@ fn pictures_are_checked_after_opening_and_before_anything_is_saved() {
     show_picture(&mut package);
     // 알아볼 만큼 큰 그림이라야 나눠 확인한다.
     let mut pixels = PIXELS.to_vec();
-    pixels.extend((0..200_000u32).map(|i| (i * i >> 7) as u8));
+    pixels.extend((0..200_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8));
     for (name, data) in &mut package.0 {
         if name == PICTURE {
             *data = pixels.clone();

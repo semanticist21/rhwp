@@ -1001,14 +1001,17 @@ fn parse_hwpx_package(
     let mut charts = Vec::new();
     for n in CHART_NUMBERS {
         let path = format!("Chart/chart{n}.xml");
+        // 표기만 다른 파일이 둘이면 어느 차트인지 알 수 없어 없는 차트로 다룬다.
+        if !entries.contains(&path) {
+            continue;
+        }
         match reader.read_file_bytes(&path) {
             Ok(data) => charts.push(BinDataContent {
                 id: CHART_ID_BASE + n,
                 data: data.into(),
                 extension: OOXML_CHART.to_string(),
             }),
-            Err(_) if entries.contains(&path) => entries.forget(&path),
-            Err(_) => {}
+            Err(_) => entries.forget(&path),
         }
     }
 
