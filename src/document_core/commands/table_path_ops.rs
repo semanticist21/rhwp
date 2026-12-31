@@ -914,7 +914,7 @@ impl DocumentCore {
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
         if row && delete {
-            self.recalculate_formulas_after_row_delete(section_idx, parent_para_idx, path)?;
+            self.recalculate_table_formulas_by_path(section_idx, parent_para_idx, path, true)?;
         }
         Ok(json_ok_with(&format!(
             "\"rowCount\":{},\"colCount\":{}",

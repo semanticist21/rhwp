@@ -549,11 +549,8 @@ impl DocumentCore {
             para: parent_para_idx,
             ctrl: control_idx,
         });
-        self.recalculate_formulas_after_row_delete(
-            section_idx,
-            parent_para_idx,
-            &[(control_idx, 0, 0)],
-        )?;
+        // 한글 2024는 줄을 지우면 바로 다시 계산한다. 셀 합치기는 다음에 글을 고칠 때까지 옛 값을 둔다.
+        self.recalculate_table_formulas(section_idx, parent_para_idx, control_idx, true)?;
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"rowCount\":{},\"colCount\":{}",
             row_count, col_count

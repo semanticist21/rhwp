@@ -1679,8 +1679,7 @@ impl DocumentCore {
             }
         }
         for (section, para, path) in tables {
-            if let Err(error) =
-                self.recalculate_table_formulas_by_path(section, para, &path, true)
+            if let Err(error) = self.recalculate_table_formulas_by_path(section, para, &path, true)
             {
                 self.swap_document(original);
                 self.rebuild_derived_state();
@@ -1833,8 +1832,7 @@ mod tests {
             true,
         )
         .unwrap();
-        core.recalculate_table_formulas(0, para, ctl, true)
-            .unwrap();
+        core.recalculate_table_formulas(0, para, ctl, true).unwrap();
         assert_eq!(
             core.code_paragraph_mut(0, para, &[(ctl, 2, 0)])
                 .unwrap()
