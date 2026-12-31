@@ -9798,6 +9798,12 @@ fn try_reflow_line_segs_impl<S: Storage>(
         .ok()
     });
     let gaps = paragraph_gaps(para, &text_chars, styles, storage)?;
+    // A split supplies the new cell's physical box, just like Frame fill.
+    // The legacy scalar estimate tolerance must not admit a token beyond
+    // that box and change the persisted logical row partition.
+    // 칸에서 글을 고친 문단도 같은 글을 처음부터 나누는 프레임 채움과 같은 폭으로 판정한다.
+    let allow_metric_tolerance = !split_stale_cell_reflow
+        && (preserve_prefix_for_edit.is_none() || !para.controls.is_empty());
     let mut line_breaks = try_fill_lines(
         &tokens[token_start..],
         &text_chars,
@@ -9818,10 +9824,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
         &gaps,
         reflow_start_idx,
         reflow_is_first_line,
-        // A split supplies the new cell's physical box, just like Frame fill.
-        // The legacy scalar estimate tolerance must not admit a token beyond
-        // that box and change the persisted logical row partition.
-        !split_stale_cell_reflow,
+        allow_metric_tolerance,
         kerning_break_session.as_mut(),
         storage,
     )?;
@@ -9852,7 +9855,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
             &gaps,
             reflow_start_idx,
             reflow_is_first_line,
-            !split_stale_cell_reflow,
+            allow_metric_tolerance,
             None,
             storage,
         )?;

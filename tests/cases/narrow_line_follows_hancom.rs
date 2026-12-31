@@ -2,7 +2,7 @@
 //! 문단 좌우 여백을 뺀 폭이 1440보다 좁으면 두 여백을 모두 버리고 폭 1440으로 나눈다. 들여쓰기와 내어쓰기는
 //! 그 줄에서 빼고 1440이 남지 않을 때 따로 버린다.
 //! 입력은 "가나다 abc" 한 문단을 한컴에서 저장한 문서다. 파일 이름은 `자리-안쪽 폭-여백`이고 `m`은 좌우 1000에
-//! 들여쓰기 500, `i`는 들여쓰기 500, `h`는 내어쓰기 500이다.
+//! 들여쓰기 500, `i`는 들여쓰기 500, `h`는 내어쓰기 500이다. `size5`는 5pt 글자다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
@@ -83,7 +83,7 @@ fn drawn(core: &DocumentCore) -> Vec<f64> {
 #[test]
 fn lines_narrower_than_1440_drop_margins_and_indents() {
     // (문서, 한컴 PDF에서 줄마다 첫 글자의 가로 자리)
-    let cases: [(&str, &[f64]); 12] = [
+    let cases: [(&str, &[f64]); 14] = [
         ("cell-1400-m", &[9151.0; 5]),
         ("cell-1500-h", &[9151.0; 5]),
         ("cell-1939-i", &[9151.0; 4]),
@@ -96,6 +96,8 @@ fn lines_narrower_than_1440_drop_margins_and_indents() {
         ("box-2000-m", &[8796.0; 5]),
         ("col-800-m", &[8503.0; 5]),
         ("col-2000-m", &[8503.0; 5]),
+        ("size5-1400", &[9151.0; 3]),
+        ("size5-3000-m", &[9151.0; 3]),
     ];
     let mut wrong = Vec::new();
     for (name, x) in cases {
