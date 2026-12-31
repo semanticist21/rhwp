@@ -1,0 +1,150 @@
+//! 검사 유형: 한컴 2024 실측(2026-12-31)과 견준다. 한컴은 바깥 칸보다 넓은 안쪽 표를 줄이지 않고 제 폭으로
+//! 그려 바깥 칸의 테두리에서 자른다. 떠 있는 표가 쪽 영역 제한(`flowWithText`)을 끄면 칸을 벗어나 온전히 그린다.
+//! 입력은 1x2 표의 칸에 1x2 표를 넣어 한컴에서 저장한 문서다. 이름은 `배치-칸에 대한 폭(%)-바깥 간격-안쪽 간격`이고
+//! `wb`는 오른쪽 칸에 넣은 것이다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::document_core::DocumentCore;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+
+/// 안쪽 표의 세로줄 자리와 가로줄이 보이는 오른쪽 끝(HWPUNIT).
+fn inner_table(core: &DocumentCore) -> (Vec<f64>, f64) {
+    fn walk(node: &RenderNode, tables: usize, clip: f64, out: &mut (Vec<f64>, f64)) {
+        let (mut tables, mut clip) = (tables, clip);
+        match &node.node_type {
+            RenderNodeType::Table(_) => tables += 1,
+            RenderNodeType::TableCell(cell) if cell.clip => {
+                clip = clip.min((node.bbox.x + node.bbox.width) * 75.0)
+            }
+            RenderNodeType::Line(line) if tables == 2 => {
+                if (line.x1 - line.x2).abs() < 0.01 {
+                    out.0.push(line.x1 * 75.0);
+                } else {
+                    out.1 = out.1.max(clip.min(line.x1.max(line.x2) * 75.0));
+                }
+            }
+            _ => {}
+        }
+        for child in &node.children {
+            walk(child, tables, clip, out);
+        }
+    }
+    let mut out = (Vec::new(), 0.0);
+    walk(
+        &core.build_page_render_tree(0).unwrap().root,
+        0,
+        f64::MAX,
+        &mut out,
+    );
+    out.0.sort_by(f64::total_cmp);
+    out.0.dedup_by(|a, b| (*a - *b).abs() < 40.0);
+    out
+}
+
+#[test]
+fn a_nested_table_wider_than_its_cell_keeps_its_width_and_is_cut_at_the_cell() {
+    // (문서, 안쪽 표의 세로줄, 가로줄이 보이는 끝)
+    let cases: [(&str, &[f64], f64); 6] = [
+        ("flt-105-0-0", &[9295.0, 19250.0, 29216.0], 28650.0),
+        (
+            "inl-105-600-600",
+            &[9895.0, 10494.0, 20449.0, 21049.0, 31015.0, 31615.0],
+            29250.0,
+        ),
+        (
+            "sq-150-0-600",
+            &[9295.0, 9895.0, 24119.0, 24719.0, 38955.0, 39555.0],
+            28650.0,
+        ),
+        ("flt-300-600-0", &[9895.0, 38355.0, 66815.0], 29250.0),
+        ("wb-flt-150", &[29288.0, 43513.0, 57737.0], 48640.0),
+        ("free-150-0-0", &[8647.0, 22872.0, 37096.0], 37120.0),
+    ];
+    let mut wrong = Vec::new();
+    for (name, lines, end) in cases {
+        let path = format!(
+            "{}/tests/fixtures/wide_nested_table/{name}.hwpx",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        let mut check = |when: &str, core: &DocumentCore| {
+            let (found, visible) = inner_table(core);
+            if found.len() != lines.len()
+                || found.iter().zip(lines).any(|(a, b)| (a - b).abs() > 40.0)
+                || (visible - end).abs() > 40.0
+            {
+                wrong.push(format!(
+                    "{name} {when}: {found:.0?} 끝 {visible:.0}, 한컴 {lines:?} 끝 {end}"
+                ));
+            }
+        };
+        check("연 뒤", &core);
+        let para = (core.document().sections[0].paragraphs.iter())
+            .position(|para| !para.controls.is_empty() && para.text != "TOP")
+            .unwrap();
+        let outer = usize::from(name.starts_with("wb"));
+        let path = [(0, outer, 0), (0, 1, 0)];
+        core.insert_text_in_cell_by_path(0, para, &path, 0, "가")
+            .unwrap();
+        core.delete_text_in_cell_by_path(0, para, &path, 0, 1)
+            .unwrap();
+        check("쳤다 지운 뒤", &core);
+        for (format, bytes) in [
+            ("HWP", core.export_hwp_native().unwrap()),
+            ("HWPX", core.export_hwpx_native().unwrap()),
+        ] {
+            check(format, &DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 줄이지 않은 자리에서 글자를 누르고 캐럿을 놓고 고른다.
+#[test]
+fn caret_click_and_selection_follow_the_full_width() {
+    let doc = rhwp::wasm_api::HwpDocument::from_bytes(
+        &std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wide_nested_table/flt-105-0-0.hwpx"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let para = (doc.document().sections[0].paragraphs.iter())
+        .position(|para| !para.controls.is_empty() && para.text != "TOP")
+        .unwrap();
+    let path = r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":0},{"controlIndex":0,"cellIndex":1,"cellParaIndex":0}]"#;
+    let json = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    // 둘째 안쪽 칸의 왼쪽 테두리 19250에 안 여백 510을 더한 자리에서 글이 시작한다.
+    let left = (19250.0 + 510.0) / 75.0;
+    let caret = json(
+        doc.get_cursor_rect_by_path(0, para as u32, path, 0)
+            .unwrap(),
+    );
+    assert!(
+        (caret["x"].as_f64().unwrap() - left).abs() < 0.6,
+        "{caret} {left}"
+    );
+    let middle = caret["y"].as_f64().unwrap() + caret["height"].as_f64().unwrap() / 2.0;
+    // 10pt 한글 넷째 글자의 가운데다.
+    let hit = json(
+        doc.hit_test_native(0, left + 3.3 * 1000.0 / 75.0, middle)
+            .unwrap(),
+    );
+    assert_eq!(
+        hit["cellPath"],
+        serde_json::from_str::<serde_json::Value>(path).unwrap(),
+        "{hit}"
+    );
+    assert_eq!(hit["charOffset"], 3, "{hit}");
+    let rects = json(
+        doc.get_selection_rects_in_cell_by_path(0, para as u32, path, 0, 1, 0, 4)
+            .unwrap(),
+    );
+    let rect = &rects[0];
+    assert!(
+        (rect["x"].as_f64().unwrap() - left - 1000.0 / 75.0).abs() < 1.0
+            && (rect["width"].as_f64().unwrap() - 3000.0 / 75.0).abs() < 1.5,
+        "{rects}"
+    );
+}

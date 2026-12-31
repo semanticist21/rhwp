@@ -38,26 +38,6 @@ impl RowColumnGeometry {
             + (self.spacing * (end - start) as f64 - cell_spacing)
     }
 
-    /// 부모 안쪽 폭에 맞추는 배율은 경계와 그 경계를 생산한 폭에 함께 적용한다.
-    pub(crate) fn scale(&mut self, factor: f64) {
-        for row in &mut self.positions {
-            for position in row {
-                *position *= factor;
-            }
-        }
-        for row in &mut self.widths {
-            for width in row {
-                *width *= factor;
-            }
-        }
-        self.spacing *= factor;
-        for row in &mut self.cell_widths {
-            for (_, _, width) in row {
-                *width *= factor;
-            }
-        }
-    }
-
     /// 같은 HU 프레임을 본문과 괘선에 전달한다. 실제 폭을 가상 열 합으로 되돌리지 않는다.
     pub(super) fn apply_closing_rows(
         &mut self,
