@@ -826,7 +826,11 @@ fn equalized_nested_rows_with_spacing_reopen_at_the_same_height() {
     use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
     fn tables(node: &RenderNode, out: &mut Vec<f64>) {
         if matches!(node.node_type, RenderNodeType::Table(_)) {
+            let cells = (node.children.iter())
+                .filter(|child| matches!(child.node_type, RenderNodeType::TableCell(_)));
+            let bottom = cells.map(|cell| cell.bbox.y + cell.bbox.height);
             out.push((node.bbox.height * 10.0).round() / 10.0);
+            out.push(((bottom.fold(0.0, f64::max) - node.bbox.y) * 10.0).round() / 10.0);
         }
         for child in &node.children {
             tables(child, out);
