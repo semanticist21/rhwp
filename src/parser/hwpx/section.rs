@@ -8398,12 +8398,7 @@ fn parse_switch_chart_or_ole(reader: &mut Reader<&[u8]>) -> Result<Option<Contro
                     }
                     chart_ole.chart_switch_fallback = Some(fallback);
                     if chart_ole.chart_id_ref.is_none() {
-                        // 화면에 보이던 캡션은 차트의 것이다. 두 캡션이 다르면 차트 캡션을 쓴다.
-                        let caption = chart_ole.caption.take();
-                        chart_ole.fold_chart_into_fallback();
-                        if caption.is_some() {
-                            chart_ole.caption = caption;
-                        }
+                        chart_ole.fold_unread_chart();
                     }
                 }
             }
@@ -8523,9 +8518,9 @@ fn parse_hp_chart_element(
         ole.drawing.border_line = ls;
     }
     // 파일 안에 차트가 없으면 참조가 비어 있다. 개체 틀만 남기고 대체 OLE가 있으면 그것을 쓴다.
+    ole.chart_id_ref = chart_id_ref.filter(|path| !path.is_empty());
     if chart_num != 0 {
         ole.bin_data_id = 60000u32 + chart_num as u32;
-        ole.chart_id_ref = chart_id_ref;
     }
     // <hc:extent> 가 있으면 원본 개체 크기를 보존한다(없으면 종전 기본값 7200).
     let (ext_x, ext_y) = extent.unwrap_or((7200, 7200));

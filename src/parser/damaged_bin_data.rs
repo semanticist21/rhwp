@@ -1,19 +1,79 @@
 //! 파일 안에 있어도 풀 수 없는 그림·개체를 없는 자료로 다룬다.
 //!
 //! 그림은 화면이나 저장에 쓸 때 풀기 때문에(#2263) 그대로 두면 빈 틀만 보이고, 원본에 덮어써도 막지 못한다.
+//! 그림이 많은 문서를 모두 풀어 보면 여는 시간이 몇 배가 되므로, 무엇을 볼지만 열 때 정하고 확인은 연 뒤에
+//! 조금씩 한다. 저장은 확인을 마친 뒤에 한다([`BinDataCheck`]).
+//!
 //! 화면에 나오는 자료만 확인한다. 보이지 않는 그림이 깨진 문서는 저장해도 그 바이트를 옮기므로 알리지 않는다.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
-use super::{cfb_reader, partial_read};
 use crate::model::bin_data::{
-    content_index, missing_slot, BinDataBytes, BinDataResolver, MAX_BIN_DATA_BYTES,
+    content_index, BinDataBytes, BinDataInflate, BinDataProbe, BinDataResolver, BinDataStates,
 };
 use crate::model::document::Document;
 use crate::model::style::HeadType;
 
-/// 화면에 나오는데 풀 수 없는 자료를 알리고 자료가 없는 자리로 바꾼다.
-pub(super) fn drop_seen(doc: &mut Document) {
+/// 화면에 나오는 자료 가운데 아직 풀리는지 확인하지 않은 것과 풀 수 없던 것의 이름.
+#[derive(Default)]
+pub struct BinDataCheck {
+    queue: VecDeque<BinDataBytes>,
+    current: Option<BinDataInflate>,
+    lost: Vec<String>,
+}
+
+impl BinDataCheck {
+    pub(super) fn new(doc: &mut Document) -> Self {
+        let indexes: BTreeSet<usize> = (seen_ids(doc).into_iter())
+            .filter_map(|id| content_index(&doc.bin_data_content, id))
+            .collect();
+        Self {
+            queue: (indexes.into_iter())
+                .map(|index| &doc.bin_data_content[index].data)
+                .filter(|data| matches!(data, BinDataBytes::Lazy { .. }))
+                .cloned()
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    /// 바이트를 `budget`만큼 풀어 본다. 남은 것이 없으면 `true`다.
+    pub fn step(&mut self, mut budget: usize) -> bool {
+        while let Some(BinDataBytes::Lazy { resolver, key }) = self.queue.front() {
+            let probe = match self.current.take() {
+                Some(inflate) => BinDataProbe::Inflate(inflate),
+                None if budget == 0 => return false,
+                None => resolver.probe(key, &mut budget),
+            };
+            let damaged = match probe {
+                BinDataProbe::Known { damaged } => damaged,
+                BinDataProbe::Inflate(mut inflate) => match inflate.step(&mut budget) {
+                    Some(damaged) => damaged,
+                    None => {
+                        self.current = Some(inflate);
+                        return false;
+                    }
+                },
+            };
+            if damaged {
+                resolver.set_lost(key);
+                let folder = if key.contains('/') { "" } else { "BinData/" };
+                self.lost.push(format!("{folder}{key}"));
+            }
+            self.queue.pop_front();
+        }
+        true
+    }
+
+    /// 남은 것을 모두 확인하고 풀 수 없던 자료의 이름을 준다.
+    pub fn finish(&mut self) -> &[String] {
+        self.step(usize::MAX);
+        &self.lost
+    }
+}
+
+/// 화면에 나오는 자료의 번호.
+fn seen_ids(doc: &mut Document) -> BTreeSet<u16> {
     let mut seen = BTreeSet::new();
     crate::document_core::visit_seen_bin_data_refs(doc, &mut |id| {
         seen.insert(id);
@@ -39,55 +99,94 @@ pub(super) fn drop_seen(doc: &mut Document) {
             .filter(|(number, _)| used_bullets.contains(number))
             .filter_map(|(_, bullet)| bullet.image_reference()),
     );
-    let lost: BTreeSet<usize> = seen.iter().filter_map(|&id| damaged(doc, id)).collect();
-    for index in lost {
-        let content = &mut doc.bin_data_content[index];
-        if let BinDataBytes::Lazy { key, .. } = &content.data {
-            let folder = if key.contains('/') { "" } else { "BinData/" };
-            partial_read::mark_missing(&format!("{folder}{key}"), &"풀 수 없다");
-        }
-        *content = missing_slot(content.id, &content.extension);
-    }
+    seen
 }
 
-/// `id`가 가리키는 자료가 풀리지 않으면 그 자리.
-fn damaged(doc: &Document, id: u16) -> Option<usize> {
-    let index = content_index(&doc.bin_data_content, id)?;
-    doc.bin_data_content[index]
-        .data
-        .is_damaged()
-        .then_some(index)
-}
-
-/// 압축했다고 적힌 HWP 스트림을 풀 수 없는가. 압축하지 않고 담은 그림·OLE와 상한을 넘는 자료는 손상이 아니다.
-pub(super) fn is_damaged_stream(raw: &[u8], compressed: bool) -> bool {
+/// 압축했다고 적혀 있어도 압축하지 않고 담은 그림·OLE인가. 풀리지 않아도 손상이 아니다.
+pub(super) fn is_stored(raw: &[u8]) -> bool {
     const CFB_MAGIC: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-    compressed
-        && !raw.is_empty()
-        && matches!(
-            cfb_reader::decompressed_len_capped(raw, MAX_BIN_DATA_BYTES),
-            Err(cfb_reader::CfbError::DecompressError(_))
-        )
-        && !raw.starts_with(CFB_MAGIC)
-        && !raw.get(4..).is_some_and(|rest| rest.starts_with(CFB_MAGIC))
-        && crate::renderer::image_resolver::detect_image_mime_type(raw)
-            == "application/octet-stream"
+    raw.is_empty()
+        || raw.starts_with(CFB_MAGIC)
+        || raw.get(4..).is_some_and(|rest| rest.starts_with(CFB_MAGIC))
+        || crate::renderer::image_resolver::detect_image_mime_type(raw)
+            != "application/octet-stream"
 }
 
 /// 복구해 여는 HWP에서 풀지 못한 스트림. 나중에 다시 읽을 컨테이너가 없어 읽은 바이트를 함께 둔다.
 #[derive(Debug)]
-pub(super) struct DamagedStream(pub(super) Vec<u8>);
+pub(super) struct DamagedStream {
+    raw: Vec<u8>,
+    states: BinDataStates,
+}
+
+impl DamagedStream {
+    pub(super) fn new(raw: Vec<u8>) -> Self {
+        Self {
+            raw,
+            states: BinDataStates::default(),
+        }
+    }
+}
 
 impl BinDataResolver for DamagedStream {
     fn resolve(&self, _key: &str) -> Vec<u8> {
-        self.0.clone()
+        self.raw.clone()
     }
 
     fn resolve_limited(&self, _key: &str, max_bytes: usize) -> Option<Vec<u8>> {
-        (self.0.len() <= max_bytes).then(|| self.0.clone())
+        (self.raw.len() <= max_bytes).then(|| self.raw.clone())
     }
 
-    fn is_damaged(&self, _key: &str) -> bool {
-        true
+    fn probe(&self, _key: &str, _budget: &mut usize) -> BinDataProbe {
+        BinDataProbe::Known { damaged: true }
+    }
+
+    fn set_lost(&self, key: &str) {
+        self.states.set_lost(key);
+    }
+
+    fn is_lost(&self, key: &str) -> bool {
+        self.states.is_lost(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+    use crate::password_crypto::Hwp5Key;
+
+    fn result(raw: Vec<u8>, password: Option<Hwp5Key>) -> (bool, usize) {
+        let mut inflate = BinDataInflate::hwp(raw, password, is_stored);
+        for step in 1.. {
+            if let Some(damaged) = inflate.step(&mut 40_000) {
+                return (damaged, step);
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn a_stream_is_checked_in_steps_whether_or_not_it_has_a_password() {
+        let plain: Vec<u8> = (0..300_000u32).map(|i| (i * i >> 7) as u8).collect();
+        let level = flate2::Compression::default();
+        let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), level);
+        raw.write_all(&plain).unwrap();
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), level);
+        zlib.write_all(&plain).unwrap();
+        for compressed in [raw.finish().unwrap(), zlib.finish().unwrap()] {
+            for key in [
+                None,
+                Some(Hwp5Key::new(b"123456")),
+                Hwp5Key::before_hwp70(b"123456"),
+            ] {
+                let stored = |plain: &[u8]| key.map_or(plain.to_vec(), |key| key.encrypt(plain));
+                let (damaged, steps) = result(stored(&compressed), key);
+                assert!(!damaged && steps > 3, "{steps}");
+                assert!(result(stored(&compressed[..compressed.len() / 2]), key).0);
+                assert!(!result(stored(b"\x89PNG\r\n\x1a\n-pixels"), key).0);
+            }
+        }
     }
 }

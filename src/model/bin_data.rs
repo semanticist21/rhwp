@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use crate::password_crypto::Hwp5Key;
+
 /// BinData 개별 항목의 압축 해제 상한 (바이트).
 ///
 /// [#2550] 저장·클립보드·렌더 경로가 무제한 `load()` 로 deflate bomb 에 노출되어
@@ -221,9 +223,216 @@ pub trait BinDataResolver:
         None
     }
 
-    /// 항목이 들어 있지만 압축이나 체크섬이 깨져 풀 수 없는가. 없는 항목과 상한을 넘는 항목은 손상이 아니다.
-    fn is_damaged(&self, _key: &str) -> bool {
+    /// 항목의 압축이나 체크섬이 깨졌는지 확인할 준비를 한다. 이미 풀어 봤거나 풀지 않고 알 수 있으면
+    /// 결과를 바로 준다. 없는 항목과 상한을 넘는 항목은 손상이 아니다. 읽은 바이트만큼 `budget`을 줄인다.
+    #[doc(hidden)]
+    fn probe(&self, _key: &str, _budget: &mut usize) -> BinDataProbe {
+        BinDataProbe::Known { damaged: false }
+    }
+
+    /// 풀 수 없는 항목을 자료가 없는 자리로 다루게 한다. 문서의 사본과 되돌리기 상태에도 함께 적용된다.
+    #[doc(hidden)]
+    fn set_lost(&self, _key: &str) {}
+
+    #[doc(hidden)]
+    fn is_lost(&self, _key: &str) -> bool {
         false
+    }
+}
+
+/// 항목을 한 번 푼 결과. 그리느라 푼 항목을 다시 풀어 확인하지 않게 한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BinDataState {
+    Sound,
+    Damaged,
+    /// 손상되어 자료가 없는 자리로 다룬다.
+    Lost,
+}
+
+/// 리졸버가 항목마다 기억하는 [`BinDataState`].
+#[derive(Debug, Default)]
+pub(crate) struct BinDataStates(Mutex<std::collections::HashMap<Box<str>, BinDataState>>);
+
+impl BinDataStates {
+    fn set(&self, key: &str, state: BinDataState) {
+        let mut states = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match states.get_mut(key) {
+            Some(BinDataState::Lost) => {}
+            Some(known) => *known = state,
+            None => {
+                states.insert(key.into(), state);
+            }
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<BinDataState> {
+        let states = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        states.get(key).copied()
+    }
+
+    /// 항목을 푼 결과를 남긴다.
+    pub(crate) fn note(&self, key: &str, damaged: bool) {
+        self.set(
+            key,
+            if damaged {
+                BinDataState::Damaged
+            } else {
+                BinDataState::Sound
+            },
+        );
+    }
+
+    /// 이미 푼 항목이면 손상되었는가.
+    pub(crate) fn known(&self, key: &str) -> Option<bool> {
+        self.get(key).map(|state| state != BinDataState::Sound)
+    }
+
+    pub(crate) fn set_lost(&self, key: &str) {
+        self.set(key, BinDataState::Lost);
+    }
+
+    pub(crate) fn is_lost(&self, key: &str) -> bool {
+        self.get(key) == Some(BinDataState::Lost)
+    }
+}
+
+/// [`BinDataResolver::probe`]의 답.
+#[doc(hidden)]
+pub enum BinDataProbe {
+    Known { damaged: bool },
+    Inflate(BinDataInflate),
+}
+
+/// 압축된 원본을 앞에서부터 읽는다. 암호 문서면 읽는 만큼만 복호화한다.
+struct CompressedInput {
+    raw: Vec<u8>,
+    at: usize,
+    password: Option<Hwp5Key>,
+}
+
+impl std::io::Read for CompressedInput {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        // 저장할 때 다시 쓰려고 기억하는 큰 암호문에 이 조각들이 섞이지 않게 작게 푼다.
+        let most = if self.password.is_some() {
+            2048
+        } else {
+            buffer.len()
+        };
+        let count = buffer.len().min(most).min(self.raw.len() - self.at);
+        let end = self.at + count;
+        match self.password {
+            None => buffer[..count].copy_from_slice(&self.raw[self.at..end]),
+            Some(password) => {
+                // CFB1과 DES 모두 바로 앞 16바이트만 함께 주면 중간부터 풀린다.
+                let before = self.at.min(16);
+                let plain = password.decrypt(&self.raw[self.at - before..end]);
+                buffer[..count].copy_from_slice(&plain[before..]);
+            }
+        }
+        self.at = end;
+        Ok(count)
+    }
+}
+
+enum Inflater {
+    Deflate(flate2::read::DeflateDecoder<CompressedInput>),
+    Zlib(flate2::read::ZlibDecoder<CompressedInput>),
+}
+
+/// 압축 하나를 조금씩 풀며 끝까지 풀리는지 확인한다. 푼 바이트는 모으지 않는다.
+#[doc(hidden)]
+pub struct BinDataInflate {
+    inflater: Option<Inflater>,
+    /// 상한까지 남은 바이트.
+    left: usize,
+    /// ZIP에 적힌 CRC-32.
+    checksum: Option<(flate2::Crc, u32)>,
+    /// HWP는 raw deflate가 아니면 zlib로 읽고, 둘 다 아니면 압축하지 않은 자료인지 앞부분으로 본다.
+    stored: Option<fn(&[u8]) -> bool>,
+}
+
+impl BinDataInflate {
+    /// HWPX의 deflate 엔트리.
+    pub(crate) fn zip(entry: DeflatedZipEntry) -> Self {
+        let checksum = Some((flate2::Crc::new(), entry.crc32));
+        Self::new(entry.compressed_bytes, None, checksum, None)
+    }
+
+    /// HWP의 스트림. `stored`는 압축하지 않고 담은 자료인지 답한다.
+    pub(crate) fn hwp(raw: Vec<u8>, password: Option<Hwp5Key>, stored: fn(&[u8]) -> bool) -> Self {
+        Self::new(raw, password, None, Some(stored))
+    }
+
+    fn new(
+        raw: Vec<u8>,
+        password: Option<Hwp5Key>,
+        checksum: Option<(flate2::Crc, u32)>,
+        stored: Option<fn(&[u8]) -> bool>,
+    ) -> Self {
+        let input = CompressedInput {
+            raw,
+            at: 0,
+            password,
+        };
+        Self {
+            inflater: Some(Inflater::Deflate(flate2::read::DeflateDecoder::new(input))),
+            left: MAX_BIN_DATA_BYTES,
+            checksum,
+            stored,
+        }
+    }
+
+    /// `budget` 바이트만큼 풀고 그만큼 줄인다. 다 풀었으면 손상되었는지 답한다.
+    pub(crate) fn step(&mut self, budget: &mut usize) -> Option<bool> {
+        use std::io::Read;
+
+        let mut chunk = [0u8; 32 * 1024];
+        while *budget > 0 {
+            let read = match self.inflater.as_mut()? {
+                Inflater::Deflate(inflater) => inflater.read(&mut chunk),
+                Inflater::Zlib(inflater) => inflater.read(&mut chunk),
+            };
+            match read {
+                Ok(0) => {
+                    let (crc, expected) = match &self.checksum {
+                        Some((crc, expected)) => (crc.sum(), *expected),
+                        None => (0, 0),
+                    };
+                    return Some(crc != expected);
+                }
+                Ok(count) => {
+                    *budget = budget.saturating_sub(count);
+                    if let Some((crc, _)) = &mut self.checksum {
+                        crc.update(&chunk[..count]);
+                    }
+                    self.left = match self.left.checked_sub(count) {
+                        Some(left) => left,
+                        None => return Some(false),
+                    };
+                }
+                Err(_) => {
+                    let Some(stored) = self.stored else {
+                        return Some(true);
+                    };
+                    match self.inflater.take()? {
+                        Inflater::Deflate(inflater) => {
+                            let mut input = inflater.into_inner();
+                            input.at = 0;
+                            self.left = MAX_BIN_DATA_BYTES;
+                            self.inflater =
+                                Some(Inflater::Zlib(flate2::read::ZlibDecoder::new(input)));
+                        }
+                        Inflater::Zlib(inflater) => {
+                            let mut input = inflater.into_inner();
+                            input.at = 0;
+                            let count = input.read(&mut chunk).unwrap_or(0);
+                            return Some(!stored(&chunk[..count]));
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
@@ -480,11 +689,11 @@ impl BinDataBytes {
         }
     }
 
-    /// 원본 컨테이너의 항목이 깨져 풀 수 없는가 (`BinDataResolver::is_damaged`).
-    pub(crate) fn is_damaged(&self) -> bool {
+    /// 풀 수 없어 자료가 없는 자리로 다루는 항목인가.
+    pub(crate) fn is_lost(&self) -> bool {
         match self {
             BinDataBytes::Loaded(_) => false,
-            BinDataBytes::Lazy { resolver, key } => resolver.is_damaged(key),
+            BinDataBytes::Lazy { resolver, key } => resolver.is_lost(key),
         }
     }
 
@@ -547,10 +756,11 @@ pub(crate) fn missing_slot(id: u16, extension: &str) -> BinDataContent {
     }
 }
 
-/// 레코드만 있고 자료가 없는 자리([`missing_slot`])인가.
+/// 레코드만 있고 자료가 없는 자리([`missing_slot`])이거나 자료를 풀 수 없는 자리인가.
 fn is_missing_slot(content: &BinDataContent, list: &[BinData]) -> bool {
     content.id != 0
-        && matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+        && (matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+            || content.data.is_lost())
         && list.iter().any(|record| record.storage_id == content.id)
 }
 

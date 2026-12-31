@@ -1759,6 +1759,15 @@ pub struct OleShape {
 }
 
 impl OleShape {
+    /// 읽지 못한 차트를 대체 OLE로 접는다. 화면에 보이던 캡션은 차트의 것이라 두 캡션이 다르면 차트 캡션을 쓴다.
+    pub(crate) fn fold_unread_chart(&mut self) {
+        let caption = self.caption.take();
+        self.fold_chart_into_fallback();
+        if caption.is_some() {
+            self.caption = caption;
+        }
+    }
+
     /// 차트 파트가 없거나 담을 수 없을 때 `<hp:chart>`를 `<hp:default>`의 대체 OLE로 접는다. 대체 OLE가
     /// 없으면 참조를 비운 개체로 남기고 `false`를 돌려준다.
     pub(crate) fn fold_chart_into_fallback(&mut self) -> bool {

@@ -14,6 +14,7 @@ use crate::{
 impl DocumentCore {
     /// 내부 클립보드의 조각과 그 조각이 쓰는 자원만 담은 HWP·HWPX. 쓰는 그림이 원본에 없으면 거절한다.
     pub fn export_clipboard_native(&self) -> Result<Vec<u8>, HwpError> {
+        self.check_bin_data(usize::MAX);
         let clipboard = self
             .clipboard
             .as_ref()

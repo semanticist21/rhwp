@@ -28,6 +28,7 @@ pub mod cfb_reader;
 pub mod control;
 pub mod crypto;
 mod damaged_bin_data;
+pub use damaged_bin_data::BinDataCheck;
 pub mod doc_info;
 pub mod header;
 pub mod hml;
@@ -44,7 +45,9 @@ mod shadow_margin_scope;
 pub mod tags;
 pub(crate) mod tracked_viewtext;
 
-use crate::model::bin_data::{BinDataContent, BinDataReadCache};
+use crate::model::bin_data::{
+    BinDataContent, BinDataInflate, BinDataProbe, BinDataReadCache, BinDataStates,
+};
 use crate::model::document::{
     Document, FileHeader as ModelFileHeader, HwpVersion as ModelHwpVersion, Preview, PreviewImage,
     PreviewImageFormat,
@@ -1509,7 +1512,7 @@ fn load_bin_data_content_lenient(
     let damaged = |bytes, id, name: &str, ext: &str| BinDataContent {
         id,
         data: crate::model::bin_data::BinDataBytes::Lazy {
-            resolver: std::sync::Arc::new(damaged_bin_data::DamagedStream(bytes)),
+            resolver: std::sync::Arc::new(damaged_bin_data::DamagedStream::new(bytes)),
             key: name.to_owned(),
         },
         extension: ext.to_owned(),
@@ -1558,7 +1561,7 @@ fn load_bin_data_content_lenient(
                 } else {
                     match cfb_reader::decompress_stream(&data) {
                         Ok(d) => d,
-                        Err(_) if damaged_bin_data::is_damaged_stream(&data, stream_compressed) => {
+                        Err(_) if stream_compressed && !damaged_bin_data::is_stored(&data) => {
                             contents.push(damaged(data, bd.storage_id, &storage_name, ext));
                             continue;
                         }
@@ -1695,10 +1698,23 @@ pub struct ParsedDocument {
     pub partially_read: bool,
     /// 내용을 하나도 읽지 못한 패키지 파일의 이름(예: `Contents/section1.xml`). 비어 있지 않으면 `partially_read`다.
     /// `Contents/header.xml`이면 본문은 있고 서식만 기본값이다.
+    ///
+    /// 화면에 나오는 그림·개체를 풀 수 없는지는 `bin_data_check`를 마쳐야 안다([`Self::finish_bin_data_check`]).
     pub missing_parts: Vec<String>,
+    /// 열 때 미룬 그림·개체 확인.
+    pub bin_data_check: BinDataCheck,
     pub hml_metadata: Option<HmlImportMetadata>,
     #[cfg(feature = "pdf-import")]
     pub pdf_metadata: Option<pdf::PdfImportMetadata>,
+}
+
+impl ParsedDocument {
+    /// 미룬 그림·개체 확인을 마치고, 풀 수 없는 것을 `partially_read`와 `missing_parts`에 더한다.
+    pub fn finish_bin_data_check(&mut self) {
+        let lost = self.bin_data_check.finish();
+        self.partially_read |= !lost.is_empty();
+        partial_read::name_missing(&mut self.missing_parts, lost);
+    }
 }
 
 /// 선택한 PDF 쪽을 공통 IR과 원본 쪽 대응 메타데이터로 가져온다.
@@ -1735,6 +1751,7 @@ pub(crate) fn parse_pdf_with_metadata_and_request(
     Ok(seal_parsed_document(ParsedDocument {
         partially_read: false,
         missing_parts: Vec::new(),
+        bin_data_check: BinDataCheck::default(),
         document: result.document,
         hml_metadata: None,
         pdf_metadata: Some(result.metadata),
@@ -1759,6 +1776,7 @@ fn parse_pdf_unsealed_with_policy(
     Ok(ParsedDocument {
         partially_read: false,
         missing_parts: Vec::new(),
+        bin_data_check: BinDataCheck::default(),
         document: result.document,
         hml_metadata: None,
         pdf_metadata: Some(result.metadata),
@@ -1844,7 +1862,7 @@ fn parse_document_inner_unsealed(
     let scope = partial_read::Scope::enter();
     let mut parsed = parse_detected_document(data, password, recover_legacy_hwpx_alpha)?;
     crate::model::table_row_grid::drop_old_rows(&mut parsed.document);
-    damaged_bin_data::drop_seen(&mut parsed.document);
+    parsed.bin_data_check = BinDataCheck::new(&mut parsed.document);
     parsed.partially_read = scope.partially_read();
     parsed.missing_parts = scope.missing_parts();
     Ok(parsed)
@@ -1880,6 +1898,7 @@ fn parse_detected_document(
             Ok(ParsedDocument {
                 partially_read: false,
                 missing_parts: Vec::new(),
+                bin_data_check: BinDataCheck::default(),
                 document: result.document,
                 hml_metadata: Some(HmlImportMetadata {
                     hwpml_version: result.metadata.hwpml_version,
@@ -1927,6 +1946,7 @@ fn without_hml_metadata(document: Document) -> ParsedDocument {
     ParsedDocument {
         partially_read: false,
         missing_parts: Vec::new(),
+        bin_data_check: BinDataCheck::default(),
         document,
         hml_metadata: None,
         #[cfg(feature = "pdf-import")]
@@ -2232,6 +2252,7 @@ struct Hwp5BinResolver {
     framed: bool,
     /// 그림 지연 로딩에는 암호 원문 대신 DocInfo에서 확인한 키만 쓴다.
     password: Option<Hwp5Key>,
+    states: BinDataStates,
 }
 
 impl std::fmt::Debug for Hwp5BinResolver {
@@ -2245,11 +2266,15 @@ impl std::fmt::Debug for Hwp5BinResolver {
 }
 
 impl Hwp5BinResolver {
+    fn is_compressed(&self, key: &str) -> bool {
+        self.compressed_streams.get(key).copied().unwrap_or(false)
+    }
+
     /// raw BinData 바이트를 복호화(암호 문서)+압축 해제한다.
     /// 비암호 문서에서 압축 해제 실패 시 원본을 그대로 반환한다(기존 동작).
     fn try_decode(&self, key: &str, raw: &[u8]) -> Option<Vec<u8>> {
         if let Some(pwd) = self.password {
-            let compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
+            let compressed = self.is_compressed(key);
             crypto::decrypt_with_key_limited(
                 raw,
                 pwd,
@@ -2259,7 +2284,10 @@ impl Hwp5BinResolver {
             .ok()
         } else {
             match cfb_reader::decompress_stream(raw) {
-                Ok(d) => Some(d),
+                Ok(d) => {
+                    self.states.note(key, false);
+                    Some(d)
+                }
                 Err(_) => Some(raw.to_vec()),
             }
         }
@@ -2273,6 +2301,12 @@ impl Hwp5BinResolver {
                 cfb.read_bin_data(key)
             } else {
                 cfb.read_decoded_bin_data_limited(key, max_bytes)
+                    .map(|(bytes, inflated)| {
+                        if inflated {
+                            self.states.note(key, false);
+                        }
+                        bytes
+                    })
             }
         };
         let mut bytes = match stream {
@@ -2283,8 +2317,9 @@ impl Hwp5BinResolver {
             }
         };
         if let Some(password) = self.password {
-            let compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
+            let compressed = self.is_compressed(key);
             bytes = decode_encrypted_stream_limited(&bytes, password, compressed, max_bytes)?;
+            self.states.note(key, false);
         }
         if self.ole_streams.contains(key) && bytes.len() >= 12 {
             let cfb_magic = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -2298,6 +2333,9 @@ impl Hwp5BinResolver {
 
 impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
     fn resolve(&self, key: &str) -> Vec<u8> {
+        if self.states.is_lost(key) {
+            return Vec::new();
+        }
         let mut cfb = match self.cfb.lock() {
             Ok(c) => c,
             Err(poisoned) => poisoned.into_inner(),
@@ -2404,19 +2442,30 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
         })
     }
 
-    fn is_damaged(&self, key: &str) -> bool {
-        let raw = {
-            let mut cfb = self.cfb.lock().unwrap_or_else(|e| e.into_inner());
-            cfb.read_bin_data(key)
-        };
-        let Ok(mut raw) = raw else {
-            return true;
-        };
-        if let Some(password) = self.password {
-            raw = password.decrypt(&raw);
+    fn probe(&self, key: &str, budget: &mut usize) -> BinDataProbe {
+        if let Some(damaged) = self.states.known(key) {
+            return BinDataProbe::Known { damaged };
         }
-        let compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
-        damaged_bin_data::is_damaged_stream(&raw, compressed)
+        let mut cfb = self.cfb.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = cfb.read_bin_data(key);
+        *budget = budget.saturating_sub(raw.as_ref().map_or(0, Vec::len));
+        match raw {
+            Err(_) => BinDataProbe::Known { damaged: true },
+            Ok(raw) if self.is_compressed(key) => BinDataProbe::Inflate(BinDataInflate::hwp(
+                raw,
+                self.password,
+                damaged_bin_data::is_stored,
+            )),
+            Ok(_) => BinDataProbe::Known { damaged: false },
+        }
+    }
+
+    fn set_lost(&self, key: &str) {
+        self.states.set_lost(key);
+    }
+
+    fn is_lost(&self, key: &str) -> bool {
+        self.states.is_lost(key)
     }
 
     /// [#2550] `resolve().len()` 의 bounded 미러 — 출력을 materialize 하지 않는다.
@@ -2531,6 +2580,7 @@ fn load_bin_data_content(
                 compressed_streams,
                 framed,
                 password,
+                states: BinDataStates::default(),
             })),
             Err(e) => {
                 // 리졸버를 못 열면 지연 로딩 불가 — 기존처럼 즉시 로드로 폴백한다.

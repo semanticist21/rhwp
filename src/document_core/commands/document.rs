@@ -415,6 +415,7 @@ impl DocumentCore {
         let mut document = parsed.document;
         let partially_read = parsed.partially_read;
         let missing_parts = parsed.missing_parts;
+        let bin_data_check = std::sync::Mutex::new(parsed.bin_data_check);
         let hml_metadata = parsed.hml_metadata;
         #[cfg(feature = "pdf-import")]
         let pdf_metadata = parsed.pdf_metadata;
@@ -701,6 +702,7 @@ impl DocumentCore {
             source_format,
             partially_read,
             missing_parts,
+            bin_data_check,
             hml_metadata,
             #[cfg(feature = "pdf-import")]
             pdf_metadata,
@@ -3364,6 +3366,7 @@ impl DocumentCore {
         self.source_format = crate::parser::FileFormat::Hwp;
         self.partially_read = false;
         self.missing_parts.clear();
+        self.bin_data_check = Default::default();
         self.hml_metadata = None;
         #[cfg(feature = "pdf-import")]
         {
@@ -3470,8 +3473,31 @@ impl DocumentCore {
         }
     }
 
+    /// 열 때 미룬 그림·개체 확인을 `budget` 바이트만큼 한다. 모두 마쳤으면 `true`다.
+    ///
+    /// 그림이 많은 문서도 바로 보이게 여는 동안에는 풀어 보지 않는다. 저장과 [`Self::is_partially_read`]·
+    /// [`Self::missing_parts`]는 남은 확인을 스스로 마친다.
+    pub fn check_bin_data(&self, budget: usize) -> bool {
+        let mut check = (self.bin_data_check.lock()).unwrap_or_else(|e| e.into_inner());
+        check.step(budget)
+    }
+
+    /// 손상된 곳을 빼고 읽을 수 있는 부분만 연 문서인가. 원본에 덮어쓰면 빠진 내용을 잃는다.
+    pub fn is_partially_read(&self) -> bool {
+        self.partially_read || !self.missing_parts().is_empty()
+    }
+
+    /// 내용을 하나도 읽지 못한 패키지 파일의 이름.
+    pub fn missing_parts(&self) -> Vec<String> {
+        let mut check = (self.bin_data_check.lock()).unwrap_or_else(|e| e.into_inner());
+        let mut parts = self.missing_parts.clone();
+        crate::parser::partial_read::name_missing(&mut parts, check.finish());
+        parts
+    }
+
     /// Document IR을 HWP 5.0 CFB 바이너리로 직렬화 (네이티브 에러 타입)
     pub fn export_hwp_native(&self) -> Result<Vec<u8>, HwpError> {
+        self.check_bin_data(usize::MAX);
         // PDF has no original HWP wire metadata to preserve. Both public save
         // entry points must use the same format-lowered, disposable snapshot.
         // HWPX 출처도 같다: 어댑터를 건너뛰면 차트가 HWP5에 없는 가상 저장소(60000+N)를
@@ -4079,6 +4105,7 @@ impl DocumentCore {
     ) -> Result<HwpExportSnapshot, S::Error> {
         use crate::document_core::converters::hwpx_to_hwp::try_convert_if_hwpx_source;
 
+        self.check_bin_data(usize::MAX);
         let grown_tables = self.grown_table_heights_with_storage(storage)?;
         let mut snapshot = storage.clone_document(&self.document)?;
         let cache_updates = self.managed_line_cache_updates_with_storage(storage)?;
@@ -4313,6 +4340,7 @@ impl DocumentCore {
 
     /// 동기 저장은 원본을 빌릴 수 있고, 별도 스레드의 저장은 투영 사본을 그대로 옮긴다.
     pub(crate) fn hwpx_export_document(&self) -> Cow<'_, Document> {
+        self.check_bin_data(usize::MAX);
         let hwp3_origin = matches!(self.source_format, crate::parser::FileFormat::Hwp3)
             || self.document.provenance.hwp3_lineage;
         let lower_markers = |doc: &mut Document| {

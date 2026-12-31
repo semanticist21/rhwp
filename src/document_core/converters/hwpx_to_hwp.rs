@@ -307,7 +307,7 @@ pub(crate) fn keep_chart_drop_caps(doc: &mut Document) {
     });
 }
 
-fn for_each_ole_mut(doc: &mut Document, f: &mut dyn FnMut(&mut OleShape)) {
+pub(crate) fn for_each_ole_mut(doc: &mut Document, f: &mut dyn FnMut(&mut OleShape)) {
     fn walk_paragraphs(paragraphs: &mut [Paragraph], f: &mut dyn FnMut(&mut OleShape)) {
         for para in paragraphs {
             walk_controls(&mut para.controls, f);
