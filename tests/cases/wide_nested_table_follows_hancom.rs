@@ -174,3 +174,28 @@ fn caret_click_and_selection_follow_the_full_width() {
         "{rects}"
     );
 }
+
+/// 앞에 줄이 늘어도 칸을 떠난 표는 바깥 문단 위끝에, 바깥 표는 그 아래에 놓인다.
+#[test]
+fn a_free_nested_table_keeps_pushing_the_outer_table_after_an_edit() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/wide_nested_table/free-150-0-0.hwpx"
+    ))
+    .unwrap();
+    let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+    core.split_paragraph_native(0, 0, 0, None).unwrap();
+    for (when, core) in [
+        ("나눈 뒤", &core),
+        (
+            "HWPX",
+            &DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap(),
+        ),
+    ] {
+        let (.., tops) = inner_table(core);
+        assert!(
+            (tops[0] - 16416.0).abs() < 40.0 && (tops[1] - 13251.0).abs() < 40.0,
+            "{when}: {tops:?}"
+        );
+    }
+}

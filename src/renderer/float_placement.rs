@@ -2960,6 +2960,36 @@ pub(crate) fn unrestricted_cell_float(common: &CommonObjAttr) -> bool {
         && common.vert_rel_to == VertRelTo::Para
 }
 
+/// 글자처럼 둔 표의 칸을 떠난 자리차지 표가 바깥 문단의 줄을 미는 높이(px). 한컴 2024는 떠난 표를 그 문단
+/// 위끝에 놓고, 바깥 표의 줄을 떠난 표의 바깥 여백 아래로 내린다(높이 2882 + 여백 282 = 3164).
+/// 세로 오프셋이 있는 표는 잰 적이 없어 줄을 밀지 않는다.
+pub(crate) fn free_cell_table_push(outer: &Table, dpi: f64) -> f64 {
+    if !outer.common.treat_as_char {
+        return 0.0;
+    }
+    outer
+        .cells
+        .iter()
+        .flat_map(|cell| &cell.paragraphs)
+        .flat_map(|para| &para.controls)
+        .filter_map(|control| match control {
+            Control::Table(table)
+                if unrestricted_cell_float(&table.common)
+                    && table.common.vertical_offset == 0
+                    && matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside) =>
+            {
+                let margins =
+                    i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom);
+                Some(hwpunit_to_px(
+                    (table.common.height as i32).saturating_add(margins),
+                    dpi,
+                ))
+            }
+            _ => None,
+        })
+        .fold(0.0, f64::max)
+}
+
 /// 앞 자리차지 표와 같은 문단 원점에 놓인 전폭 어울림 표의 뒤 글줄.
 /// 제어 두 개가 가시 본문보다 먼저 저장되고 첫 표의 외곽을 지난 오프셋에서
 /// 뒤 표가 시작한다. 원본 한컴 인쇄에서는 두 표를 먼저 배치한 뒤 마지막

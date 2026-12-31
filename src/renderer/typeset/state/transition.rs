@@ -889,6 +889,37 @@ impl TypesetState {
             });
     }
 
+    /// 칸을 떠난 자리차지 표는 바깥 문단의 줄보다 먼저 놓인다. `start`는 저장 줄 자리로 옮기기 전의 (쪽, 단, 흐름
+    /// 위치)다. 저장 줄이 이미 밴드 아래에 있으면 밴드는 더 밀지 않는다.
+    pub(in crate::renderer::typeset) fn register_free_cell_table_band(
+        &mut self,
+        para_index: usize,
+        para: &Paragraph,
+        start: (usize, u16, f64),
+    ) {
+        let height = para
+            .controls
+            .iter()
+            .filter_map(|control| match control {
+                Control::Table(table) => {
+                    Some(crate::renderer::float_placement::free_cell_table_push(
+                        table,
+                        self.data.layout.dpi,
+                    ))
+                }
+                _ => None,
+            })
+            .fold(0.0, f64::max);
+        if height > 0.0 {
+            let top = if (self.data.pages.len(), self.data.current_column) == (start.0, start.1) {
+                start.2
+            } else {
+                self.data.current_height
+            };
+            self.push_page_anchored_band(para_index, top, top + height);
+        }
+    }
+
     /// 한컴처럼 표를 놓은 문단에 속하는 칸 개체의 자리차지 구간은 표 뒤의 본문에도 적용한다.
     pub(in crate::renderer::typeset) fn register_detached_cell_bands(
         &mut self,

@@ -15982,7 +15982,7 @@ impl LayoutEngine {
                     column: (col_area.x, col_area.width),
                     margins: (effective_margin, margin_right),
                     table_y: para_y_for_table,
-                    para_y: Some(host_para_y),
+                    para_y: Some(self.free_cell_table_host_top(t, col_area, host_para_y)),
                 },
             );
             let table_y_before = y_offset;
