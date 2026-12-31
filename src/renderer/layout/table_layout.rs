@@ -6475,7 +6475,11 @@ impl LayoutEngine {
         relaxed_pad: bool,
         suppress_unused_padding: bool,
     ) -> Vec<f64> {
-        if let Some(rows) = crate::document_core::table_height::rule_rows_px(table, self.dpi) {
+        // 측정이 규칙의 행을 쓰지 않은 표는 그 측정을 따른다.
+        let measured_frames = measured_table.and_then(|table| table.row_frame_heights.as_ref());
+        if let Some(rows) = crate::document_core::table_height::rule_rows_px(table, self.dpi)
+            .filter(|rows| measured_frames.is_none_or(|frames| frames == rows))
+        {
             return rows;
         }
         let mut rows = self.fitted_row_heights(

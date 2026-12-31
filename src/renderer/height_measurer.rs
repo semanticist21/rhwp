@@ -7333,8 +7333,11 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                 }
             }
         }
-        let ruled =
-            crate::document_core::table_height::rule_rows_px(table, self.dpi).or_else(|| {
+        // 저장된 줄 수가 칸 너비에 접히는 줄 수보다 적은 행이 있으면 그 줄로 셈한 규칙의 행도 낡았다.
+        let ruled = (!stale_recomposed_rows.iter().any(|changed| *changed))
+            .then(|| crate::document_core::table_height::rule_rows_px(table, self.dpi))
+            .flatten()
+            .or_else(|| {
                 let mut rows = row_heights.iter().copied().collect::<Vec<_>>();
                 crate::document_core::table_height::release_first_piece_rows(
                     table, &mut rows, self.dpi,
