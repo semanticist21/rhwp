@@ -217,3 +217,20 @@ fn unwrapped_table_is_drawn_in_its_place_in_the_text() {
         .collect();
     assert!(drawn.ends_with("안뒤"), "{drawn}");
 }
+
+#[test]
+fn captioned_table_in_a_cell_answers_with_its_own_cells() {
+    // 캡션 글은 안쪽 표의 경로를 달고 바깥 표의 칸에 놓인다. 그 글로 바깥 표를 고르면 안 된다.
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let source = table(&mut core, 0, ROWS, COLUMNS);
+    core.set_table_properties_native(0, source, 0, r#"{"hasCaption":true}"#)
+        .unwrap();
+    let host = table(&mut core, 0, 1, 2);
+    core.copy_control_native(0, source, &[], 0).unwrap();
+    core.paste_internal_in_cell_native(0, host, 0, 0, 0, 0)
+        .unwrap();
+    let inner = boxes(&core, host, &[(0, 0, 0), (0, 0, 0)]);
+    assert_eq!(indexes(&inner), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(indexes(&boxes(&core, host, &[(0, 0, 0)])), [0, 1]);
+}

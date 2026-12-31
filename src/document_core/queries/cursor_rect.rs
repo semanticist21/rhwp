@@ -5520,7 +5520,13 @@ impl DocumentCore {
                 let own_section = section.is_none()
                     || table.section_index.is_none()
                     || table.section_index == section;
-                if own_section && (addressed || check_table_match(node, parent_para, path)) {
+                // 칸에 든 표의 캡션 글은 그 표의 경로를 달고 이 표의 칸에 바로 놓인다. 주소가 맞지 않으면
+                // 안쪽 표부터 찾고, 없을 때만 글로 견준다.
+                let exact = own_section && addressed;
+                if !exact && find_in_children(node, section, parent_para, path, page_idx, result) {
+                    return true;
+                }
+                if exact || (own_section && check_table_match(node, parent_para, path)) {
                     // 편집 영역을 제외한 원래 본문 셀 번호를 유지한다.
                     for (cell_idx, child) in node
                         .children
@@ -5542,17 +5548,24 @@ impl DocumentCore {
                     }
                     return true;
                 }
+                return false;
             }
+            find_in_children(node, section, parent_para, path, page_idx, result)
+        }
 
-            for child in &node.children {
-                // 직접 지정한 머리말·꼬리말·바탕쪽 안은 찾되, 다른 영역으로 넘어가지는 않는다.
-                if !child.node_type.is_page_area()
+        fn find_in_children(
+            node: &RenderNode,
+            section: Option<usize>,
+            parent_para: usize,
+            path: &[(usize, usize, usize)],
+            page_idx: usize,
+            result: &mut Vec<String>,
+        ) -> bool {
+            // 직접 지정한 머리말·꼬리말·바탕쪽 안은 찾되, 다른 영역으로 넘어가지는 않는다.
+            node.children.iter().any(|child| {
+                !child.node_type.is_page_area()
                     && find_nested_table_cells(child, section, parent_para, path, page_idx, result)
-                {
-                    return true;
-                }
-            }
-            false
+            })
         }
 
         let mut cells = Vec::new();
