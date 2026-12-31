@@ -198,6 +198,11 @@ fn table_formulas(table: &Table) -> Vec<TableFormula> {
     formulas
 }
 
+/// 셀이 참조 (열, 행)에서 시작하는가. 합쳐져 덮인 자리는 읽지 않으므로 덮은 셀을 쓰는 것이 아니다.
+fn starts_at(table: &Table, cell: usize, (col, row): (usize, usize)) -> bool {
+    (table.cells.get(cell)).is_some_and(|c| (c.col as usize, c.row as usize) == (col, row))
+}
+
 /// 셀 자리(병합 범위 포함)가 참조 (열, 행)을 덮는가.
 fn covers(table: &Table, cell: usize, (col, row): (usize, usize)) -> bool {
     table.cells.get(cell).is_some_and(|c| {
@@ -1177,7 +1182,8 @@ impl DocumentCore {
                 (invalid || !cycle)
                     && (f.text == f.last_result
                         || edited_cell.is_none_or(|edited| {
-                            edited != f.cell && refs.cells.iter().any(|&r| covers(table, edited, r))
+                            edited != f.cell
+                                && refs.cells.iter().any(|&r| starts_at(table, edited, r))
                         }))
             })
             .collect();

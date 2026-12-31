@@ -36,7 +36,8 @@ fn is_list_function(name: &str) -> bool {
     )
 }
 
-/// 표에 든 식을 읽을 때 (열, 행)에서 시작하는 셀이 있는가. 없으면(`None`) 새로 치는 식처럼 표 밖 주소를 거절한다.
+/// 표에 든 식을 읽을 때 (열, 행)에서 시작하는 셀이 있는가. 없으면(`None`) 새로 치는 식처럼 표 밖 셀
+/// 하나를 가리킨 주소를 거절한다.
 type CellExistsFn<'a> = &'a dyn Fn(usize, usize) -> bool;
 
 /// 평가 중 셀을 읽는 두 함수와 함수 결과 반올림 여부.
@@ -69,22 +70,27 @@ pub fn evaluate_formula(
     ctx: &TableContext,
     get_cell: CellValueFn,
 ) -> Result<f64, String> {
-    evaluate_formula_with_cells(formula, ctx, get_cell).map(|(result, _)| result)
+    evaluate_formula_with_cells(formula, ctx, get_cell, None).map(|(result, _)| result)
 }
 
-/// 같은 AST에서 모든 분기의 참조를 확인하고 결과와 0-based (열, 행) 목록을 반환한다.
+/// 같은 AST에서 모든 분기의 참조를 확인하고 결과와 0-based (열, 행) 목록을 반환한다. `exists`를 주면 합쳐져 덮인 셀을
+/// 하나로 가리킨 식은 계산식 넣기처럼 `MISSING_CELL`이고, 표 밖 셀 하나를 가리킨 식은 거절한다.
 pub(crate) fn evaluate_formula_with_cells(
     formula: &str,
     ctx: &TableContext,
     get_cell: CellValueFn,
+    exists: Option<CellExistsFn>,
 ) -> Result<(f64, Vec<(usize, usize)>), String> {
+    if exists.is_some() {
+        formula_references(formula, ctx)?;
+    }
     evaluate(
         formula,
         ctx,
         &Cells {
             value: get_cell,
             same_direction: &|_, _, _| false,
-            exists: None,
+            exists,
             round: false,
         },
     )
@@ -122,7 +128,7 @@ pub(crate) struct References {
     pub(crate) missing: bool,
 }
 
-/// 새로 치는 계산식이 참조하는 0-based (열, 행) 목록. 값은 계산하지 않고, 표 밖 주소는 거절한다.
+/// 새로 치는 계산식이 참조하는 0-based (열, 행) 목록. 값은 계산하지 않고, 표 밖 셀 하나를 가리킨 주소는 거절한다.
 pub(crate) fn formula_references(
     formula: &str,
     ctx: &TableContext,
@@ -191,7 +197,7 @@ fn collect_references(
             }
         }
         FormulaNode::CellRef { .. } | FormulaNode::Range { .. } | FormulaNode::Direction(_) => {
-            let refs = collect_cells(node, ctx, exists.is_some())?;
+            let refs = collect_cells(node, ctx)?;
             // 중복 범위를 반복한 식도 기존 그리드 상한보다 많은 좌표를 순회하지 않는다.
             *count = count
                 .checked_add(refs.len())
@@ -296,13 +302,9 @@ fn resolve_cell_ref(col: &str, row: u32, ctx: &TableContext) -> Result<(usize, u
     Ok((c, r))
 }
 
-/// 범위/방향에서 셀 좌표 목록을 수집. `clip`이면 범위에서 표 밖의 자리를 뺀다(한글 2024: 행을 지워 끝이 표 밖이 된
-/// `=SUM(A2:C4)`는 남은 셀만 더한다).
-fn collect_cells(
-    arg: &FormulaNode,
-    ctx: &TableContext,
-    clip: bool,
-) -> Result<Vec<(usize, usize)>, String> {
+/// 범위/방향에서 셀 좌표 목록을 수집. 범위에서 표 밖의 자리는 뺀다(한글 2024: 한 줄짜리 표의 `=SUM(A1:A99)`는 A1만
+/// 더하고, 행을 지워 끝이 표 밖이 된 `=SUM(A2:C4)`는 남은 셀만 더한다).
+fn collect_cells(arg: &FormulaNode, ctx: &TableContext) -> Result<Vec<(usize, usize)>, String> {
     match arg {
         FormulaNode::Range { start, end } => {
             if let (
@@ -310,9 +312,8 @@ fn collect_cells(
                 FormulaNode::CellRef { col: c2, row: r2 },
             ) = (start.as_ref(), end.as_ref())
             {
-                let address = if clip { cell_address } else { resolve_cell_ref };
-                let (sc, sr) = address(c1, *r1, ctx)?;
-                let (ec, er) = address(c2, *r2, ctx)?;
+                let (sc, sr) = cell_address(c1, *r1, ctx)?;
+                let (ec, er) = cell_address(c2, *r2, ctx)?;
                 let mut cells = Vec::new();
                 let (min_r, max_r) = (sr.min(er), sr.max(er).min(ctx.row_count - 1));
                 let (min_c, max_c) = (sc.min(ec), sc.max(ec).min(ctx.col_count - 1));
@@ -400,7 +401,7 @@ fn collect_values(
                     FormulaNode::Direction(dir) if skip_same_direction => Some(*dir),
                     _ => None,
                 };
-                let cells = collect_cells(arg, ctx, get_cell.exists.is_some())?;
+                let cells = collect_cells(arg, ctx)?;
                 for (c, r) in cells {
                     if direction.is_some_and(|dir| (get_cell.same_direction)(c, r, dir)) {
                         continue;

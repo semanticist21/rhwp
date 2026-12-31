@@ -6774,9 +6774,11 @@ fn evaluate_formula_on_table(
             .and_then(|cell| cell.paragraphs.first())
             .and_then(|p| parse_cell_number(&p.text))
     };
-    let target_cell_idx = cells
-        .iter()
-        .position(|cell| cell.row as usize == target_row && cell.col as usize == target_col);
+    let position = |col: usize, row: usize| {
+        (cells.iter()).position(|cell| cell.row as usize == row && cell.col as usize == col)
+    };
+    let target_cell_idx = position(target_col, target_row);
+    let exists = |col: usize, row: usize| position(col, row).is_some();
 
     let ctx = crate::document_core::table_calc::TableContext {
         row_count,
@@ -6785,9 +6787,13 @@ fn evaluate_formula_on_table(
         current_col: target_col,
     };
 
-    let (result, references) =
-        crate::document_core::table_calc::evaluate_formula_with_cells(formula, &ctx, &get_cell)
-            .map_err(|e| HwpError::RenderError(format!("계산식 오류: {}", e)))?;
+    let (result, references) = crate::document_core::table_calc::evaluate_formula_with_cells(
+        formula,
+        &ctx,
+        &get_cell,
+        Some(&exists),
+    )
+    .map_err(|e| HwpError::RenderError(format!("계산식 오류: {}", e)))?;
     Ok((result, references, target_cell_idx))
 }
 

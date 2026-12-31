@@ -1106,6 +1106,65 @@ fn a_hand_edited_result_of_a_wrong_formula_is_kept() {
     }
 }
 
+/// 범위 안의 덮인 자리는 읽지 않으므로, 덮은 셀을 고쳐도 손으로 고친 결과를 둔다.
+#[test]
+fn editing_a_cell_over_an_unread_place_keeps_a_hand_edited_result() {
+    let (mut core, para, path) = new_table(3, 3);
+    let control = path[0].0;
+    for (cell, text) in [(1, "5"), (7, "9")] {
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 0, text)
+            .unwrap();
+    }
+    core.set_table_cell_formula(0, para, control, 2, "=SUM(B1:B3)", "%g")
+        .unwrap();
+    merge(&mut core, para, &path, (1, 0, 1, 1));
+    core.insert_text_in_cell_native(0, para, control, 2, 0, 1, "777")
+        .unwrap();
+    let hand = first_table_texts(&core)[2].clone();
+    assert_eq!(hand, "17774");
+    // A2(B2를 덮은 셀)를 고친 뒤, 식이 읽는 B1을 고친 뒤.
+    for (cell, want) in [(3, hand.as_str()), (1, "24")] {
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "1")
+            .unwrap();
+        core.recalculate_table_formulas(0, para, control, Some(cell), true)
+            .unwrap();
+        assert_eq!(first_table_texts(&core)[2], want, "{cell}");
+    }
+}
+
+/// 미리 계산한 값은 계산식을 넣었을 때 셀에 쓰는 글과 같다. 한글 2024는 범위에서 없는 셀을 빼고, 없는 셀 하나를 가리킨
+/// 식에는 "잘못된 계산식"을 쓴다. 표 밖 셀 하나를 가리킨 식은 둘 다 거절한다.
+#[test]
+fn a_formula_preview_agrees_with_the_written_result() {
+    for (formula, want) in [
+        ("=SUM(A1:A99)", Some("5")),
+        ("=PRODUCT(A65536:B65536,A1)", Some("5")),
+        ("=SUM(A65536:B65536)", Some("0")),
+        ("=SUM(A2:A3)", Some("0")),
+        ("=SUM(B1:B2)", Some("0")),
+        ("=SUM(B2)", Some("잘못된 계산식")),
+        ("=A1+B2", Some("잘못된 계산식")),
+        ("=SUM(A65536,A1)", None),
+        ("=A99+1", None),
+    ] {
+        let (mut core, para, path) = new_table(3, 3);
+        let control = path[0].0;
+        core.insert_text_in_cell_native(0, para, control, 0, 0, 0, "5")
+            .unwrap();
+        merge(&mut core, para, &path, (1, 0, 1, 1));
+        let preview = core
+            .evaluate_table_formula(0, para, control, 0, 2, formula, false)
+            .map(|json| {
+                serde_json::from_str::<serde_json::Value>(&json).unwrap()["result"].as_f64()
+            });
+        let written = core.set_table_cell_formula(0, para, control, 2, formula, "%g");
+        assert_eq!(written.is_ok(), want.is_some(), "{formula}");
+        let text = first_table_texts(&core)[2].clone();
+        assert_eq!(text, want.unwrap_or_default(), "{formula}");
+        assert_eq!(preview.ok().flatten(), text.parse().ok(), "{formula}");
+    }
+}
+
 /// 범위 안의 덮인 자리는 읽지 않으므로, 덮은 셀의 식과 서로 참조하는 것이 아니다. 옛 숫자로 멈추지 않는다.
 #[test]
 fn a_range_over_a_covered_cell_is_not_a_cycle() {
