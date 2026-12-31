@@ -199,3 +199,55 @@ fn a_free_nested_table_keeps_pushing_the_outer_table_after_an_edit() {
         );
     }
 }
+
+/// 견본 3·4쪽의 너비 48308인 안쪽 표를 너비 47487인 칸에서 줄이지 않고 칸의 테두리에서 자른다.
+#[test]
+fn a_divided_wide_nested_table_keeps_its_width_and_is_cut_at_the_cell() {
+    fn walk(node: &RenderNode, tables: usize, clip: f64, out: &mut Vec<(f64, f64, f64)>) {
+        let (mut tables, mut clip) = (tables, clip);
+        match &node.node_type {
+            RenderNodeType::Table(_) => {
+                if tables == 1 && node.bbox.width * 75.0 > 40000.0 {
+                    out.push((node.bbox.x, node.bbox.width, clip));
+                }
+                tables += 1;
+            }
+            RenderNodeType::TableCell(cell) if cell.clip => {
+                clip = clip.min(node.bbox.x + node.bbox.width)
+            }
+            _ => {}
+        }
+        for child in &node.children {
+            walk(child, tables, clip, out);
+        }
+    }
+    fn outer_right(node: &RenderNode) -> Option<f64> {
+        if matches!(node.node_type, RenderNodeType::Table(_)) {
+            return Some(node.bbox.x + node.bbox.width);
+        }
+        node.children.iter().find_map(outer_right)
+    }
+    let bytes = std::fs::read("samples/nested-rowspan-edit/cell-spacing-600.hwp").unwrap();
+    let core = DocumentCore::from_bytes(&bytes).unwrap();
+    for page in [2, 3] {
+        let tree = core.build_page_render_tree(page).unwrap();
+        let mut found = Vec::new();
+        walk(&tree.root, 0, f64::MAX, &mut found);
+        let right = outer_right(&tree.root).unwrap();
+        assert!(!found.is_empty(), "{page}쪽에 안쪽 표가 없다");
+        for (x, width, clip) in found {
+            assert!(
+                (width * 75.0 - 48308.0).abs() < 40.0,
+                "{page}: 너비 {width}"
+            );
+            assert!(
+                x + width > right + 2.0,
+                "{page}: 표 {x}+{width}, 바깥 {right}"
+            );
+            assert!(
+                (clip - right).abs() < 1.0,
+                "{page}: 자른 자리 {clip}, 바깥 {right}"
+            );
+        }
+    }
+}
