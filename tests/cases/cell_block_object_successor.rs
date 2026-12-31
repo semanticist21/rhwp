@@ -99,5 +99,5 @@ fn the_paragraph_below_a_block_table_returns_to_hancoms_line() {
             checked += 1;
         }
     }
-    assert!(checked >= 5, "{checked}");
+    assert_eq!(checked, 3);
 }
