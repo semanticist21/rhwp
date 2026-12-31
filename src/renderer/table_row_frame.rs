@@ -447,6 +447,14 @@ pub(crate) fn stored_object_cell_closes_within(
     content + i64::from(cell.effective_vertical_padding_hu(&table.padding)) <= frame
 }
 
+/// 행을 쪽에서 자르는 표의 높이는 첫 쪽 조각의 높이다. 행의 합보다 `lack`(HWPUNIT)만큼 작을 때, 한컴이 쪽 끝에서 버리는
+/// 몫보다 크면 나머지는 다음 쪽으로 이어진다(한컴 2024의 126경우). 그런 표의 행은 줄이지 않는다.
+pub(crate) fn stored_height_is_first_piece(table: &Table, lack: f64) -> bool {
+    let dropped = crate::renderer::layout::table_layout::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
+    table.layout_page_break() == crate::model::table::TablePageBreak::RowBreak
+        && lack > f64::from(dropped) + 0.75
+}
+
 /// 원본 저장 줄과 선언 상자로 입증한 마지막 행의 빈 띠만 회수한다.
 /// 측정 유무와 무관하게 같은 행 벡터를 소비하며, 쪽을 가른 행에는 호출하지 않는다.
 pub(crate) fn declared_tail_row_height(
@@ -597,15 +605,7 @@ pub(crate) fn declared_tail_row_height(
     if reduction <= 0.5 {
         return None;
     }
-    // 행을 쪽에서 자르는 표의 높이는 첫 쪽 조각의 높이다. 한컴이 쪽 끝에서 버리는 몫보다 많이 모자라면 나머지는
-    // 다음 쪽으로 이어진다(한컴 2024의 126경우).
-    if table.layout_page_break() == crate::model::table::TablePageBreak::RowBreak
-        && reduction
-            > hwpunit_to_px(
-                crate::renderer::layout::table_layout::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU,
-                dpi,
-            ) + 0.01
-    {
+    if stored_height_is_first_piece(table, reduction * 7200.0 / dpi) {
         return None;
     }
     let target_tail = row_heights[last_row] - reduction;

@@ -2097,10 +2097,7 @@ pub(crate) fn fit_measured_table_nested_tail_to_declared_height_with_storage<
 /// 잡히고 그 안에 여유가 남을 때**, 앞 행 경계는 그대로 두고 마지막 행에서만
 /// 측정−선언 드리프트를 회수한다.
 ///
-/// 페인트 경로의 `fit_row_heights_to_common_height` 는 이미 같은 일을 **키우는
-/// 방향으로만** 한다 — 측정 합이 표 선언높이(hp:sz)보다 작으면 남는 몫을 마지막
-/// 행에 몰아준다. 줄어드는 방향은 그대로 버려져서, 측정이 선언을 몇 px 넘긴 표는
-/// 그 초과분 때문에 본문 바닥을 넘겨 쪽이 갈린다.
+/// 측정이 선언을 몇 px 넘긴 표를 그대로 두면 그 초과분 때문에 본문 바닥을 넘겨 쪽이 갈린다.
 ///
 /// `samples/float-stack-defer.hwp` 의 두 번째 12행 표가 그 경우다. 한글 2022 정본은
 /// 2쪽 한 장에 12행을 모두 담고(괘선 실측 90.86pt→770.64pt = 679.78pt ≒ 선언
@@ -6881,57 +6878,16 @@ let body_height=match nested_body_heights
             && !crate::renderer::float_placement::reflow_table_uses_row_height_constraints(table)
             // [#9005] 숨긴 안내문을 담아 잰 표 선언은 최소 높이가 아니다.
             && !table.stored_size_includes_hidden_guide()
-            && common_h > 0.0
             && raw_table_height > 0.0
             && common_h > raw_table_height + 0.5
-            && {
-                // stale-min 셀 판별: 셀 선언높이(cellSz) 합이 표 선언높이의 절반
-                // 미만인 생성계 문서에서만 발동 (정상 저장 문서는 Σ셀선언 ≈ 표선언
-                // 이라 무해 — 전역 발동 시 콘텐츠<선언 표가 광역 팽창, 163쪽 회귀).
-                let mut per_row = storage.filled(row_count, 0.0f64)?;
-                for cell in &table.cells {
-                    if cell.row_span == 1
-                        && (cell.row as usize) < row_count
-                        && cell.height < 0x80000000
-                    {
-                        let h = hwpunit_to_px(cell.height as i32, self.dpi);
-                        if h > per_row[cell.row as usize] {
-                            per_row[cell.row as usize] = h;
-                        }
-                    }
-                }
-                let declared_rows_sum: f64 = per_row.iter().sum::<f64>()
-                    + cell_spacing * (row_count.saturating_sub(1) as f64);
-                // [#2195] stale-min(x0.5) 한정을 일반 발동으로 완화 — 한글은 콘텐츠가
-                // 선언보다 작아도 표 선언높이를 유지한다 (80168 pi=419). #2070 당시 전면
-                // 발동의 163쪽 폭발은 타 축 미정합 상태의 결과.
-                //
-                // [#7418] 단, 칸 선언(cellSz)이 **모든 행을 이미 담고 있으면**(내용이 어느 행도
-                // 키우지 않았으면) 칸 선언이 권위다 — 표 선언은 낡은 값이다. `70833`(전기안전관리법
-                // 규제영향분석서) `pi=79` 는 칸 선언 행합 159.2px 가 내용을 담고 표 선언만 823.8px 인데,
-                // 한/글 2020 정본의 괘선은 34.8·31.2·31.0·31.0·31.0px(합 159px)로 칸 선언 그대로다.
-                // 80168 `pi=354` 는 칸 선언이 284HU 로 내용보다 작아(행이 내용으로 자람) 종전대로
-                // 표 선언을 따른다.
-                let content_grew_rows = raw_table_height > declared_rows_sum + 0.5;
-                content_grew_rows
-                    && (declared_rows_sum < common_h * 0.5 || raw_table_height + 0.5 < common_h)
-            }
-        {
-            // [#2070] 비-TAC 표는 선언 표높이(size.height)가 최소 높이다 — 한글은
-            // max(선언, 콘텐츠)로 배치한다 (80168 pi=354/357/362 조문 표 오라클:
-            // 콘텐츠 154.2px 인 세 표를 각각 선언 211.8/192.6, 콘텐츠 212.4 로 렌더).
-            // 셀 선언높이(cellSz=284HU)가 stale-min 인 생성계 문서에서 표 선언높이가
-            // 권위. 엇갈린 병합 칸 사이로 높이를 닫을 수 있으면 그 경계를 사용한다.
-            if !crate::renderer::table_row_frame::fit_staggered_rowspan_height(
+            // 한컴은 적힌 표 높이로 행을 늘리지 않는다. 엇갈린 병합 칸 사이의, 어떤 칸도 높이를 정하지 않은 행만 표
+            // 높이의 나머지로 정한다.
+            && crate::renderer::table_row_frame::fit_staggered_rowspan_height(
                 table,
                 &mut row_heights,
                 common_h - raw_table_height,
-            ) {
-                let scale = common_h / raw_table_height;
-                for h in &mut row_heights {
-                    *h *= scale;
-                }
-            }
+            )
+        {
             common_h
         } else {
             raw_table_height

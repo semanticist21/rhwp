@@ -843,7 +843,11 @@ pub(crate) fn stored_plain_object_row_frame_heights(table: &Table) -> Option<Vec
         + table.inner_cell_spacing_hu(row_count)
         + i64::from(table.outer_cell_spacing_hu());
     let closing = i32::try_from(i64::from(table.common.height) - prefix).ok()?;
-    if closing <= 0 || closing >= rows[row_count - 1] {
+    let lack = f64::from(rows[row_count - 1] - closing);
+    if closing <= 0
+        || lack <= 0.0
+        || super::table_row_frame::stored_height_is_first_piece(table, lack)
+    {
         return None;
     }
     rows[row_count - 1] = closing;
