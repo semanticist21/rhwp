@@ -11998,6 +11998,13 @@ impl HwpDocument {
         self.core.partially_read
     }
 
+    /// 내용을 하나도 읽지 못한 패키지 파일 이름의 JSON 배열(예: `["Contents/section1.xml"]`). 없으면 `[]`다.
+    /// `Contents/header.xml`만 있으면 글은 모두 열렸고 서식이 기본값이다.
+    #[wasm_bindgen(js_name = getMissingParts)]
+    pub fn get_missing_parts(&self) -> String {
+        serde_json::Value::from(self.core.missing_parts.clone()).to_string()
+    }
+
     /// HML 열기 메타데이터와 손실 진단을 JSON으로 반환한다.
     /// 다른 입력 포맷에서는 `null`을 반환한다.
     #[wasm_bindgen(js_name = getHmlOpenMetadata)]

@@ -8569,6 +8569,9 @@ fn parse_switch_chart_or_ole(reader: &mut Reader<&[u8]>) -> Result<Option<Contro
                         chart_ole.drawing.border_line = fallback.drawing.border_line;
                     }
                     chart_ole.chart_switch_fallback = Some(fallback);
+                    if chart_ole.chart_id_ref.is_none() {
+                        chart_ole.fold_chart_into_fallback();
+                    }
                 }
             }
             Ok(Some(chart))
@@ -8588,6 +8591,12 @@ fn parse_ole_drop_cap_style(
         "Margin" => DropCapStyle::Margin,
         _ => DropCapStyle::None,
     }
+}
+
+/// "Chart/chart1.xml" → 1. 읽을 수 없으면 0.
+pub(super) fn chart_number(path: &str) -> u16 {
+    let digits: String = path.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
 }
 
 /// `<hp:chart chartIDRef="Chart/chartN.xml" zOrder="..." textWrap="..." ...>` 내부를 OLE 모델로 변환
@@ -8637,10 +8646,8 @@ fn parse_hp_chart_element(
                 };
             }
             b"chartIDRef" => {
-                // "Chart/chart1.xml" → 1
                 let s = attr_str(&attr);
-                let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-                chart_num = digits.parse().unwrap_or(0);
+                chart_num = chart_number(&s);
                 // [#3546] 원문을 보존한다 — 저장 시 hp:chart 원형 재방출의 표식.
                 chart_id_ref = Some(s);
             }
@@ -8675,10 +8682,6 @@ fn parse_hp_chart_element(
     )?;
     common.attr = pack_hwpx_common_obj_attr(&common);
 
-    if chart_num == 0 {
-        return Ok(None);
-    }
-
     let mut ole = OleShape::default();
     ole.common = common;
     ole.drawing.shape_attr = shape_attr;
@@ -8686,8 +8689,11 @@ fn parse_hp_chart_element(
     if let Some(ls) = line_shape {
         ole.drawing.border_line = ls;
     }
-    ole.bin_data_id = 60000u32 + chart_num as u32;
-    ole.chart_id_ref = chart_id_ref;
+    // 파일 안에 차트가 없으면 참조가 비어 있다. 개체 틀만 남기고 대체 OLE가 있으면 그것을 쓴다.
+    if chart_num != 0 {
+        ole.bin_data_id = 60000u32 + chart_num as u32;
+        ole.chart_id_ref = chart_id_ref;
+    }
     // <hc:extent> 가 있으면 원본 개체 크기를 보존한다(없으면 종전 기본값 7200).
     let (ext_x, ext_y) = extent.unwrap_or((7200, 7200));
     ole.extent_x = if ext_x > 0 { ext_x } else { 7200 };

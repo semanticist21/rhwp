@@ -854,9 +854,12 @@ impl Document {
     /// 구멍이 있는 문서에서 기존 id 와 충돌해 저장 시 이미지가 뒤바뀌거나
     /// 소실된다. 1-based 순번(위치) 의미인 `ImageAttr.bin_data_id` 와는 다른
     /// 값이므로 분리해서 사용한다 (`renderer::layout::utils::find_bin_data` 참조).
+    ///
+    /// HWPX 차트 파트의 번호(60000+N)는 `Chart/chartN.xml` 이름이라 세지 않는다. 세면 다음 차트와 번호가 겹친다.
     pub(crate) fn next_bin_data_storage_id(&self) -> u16 {
-        let max_content = self
-            .bin_data_content
+        let end =
+            super::bin_data::append_index(&self.bin_data_content, &self.doc_info.bin_data_list);
+        let max_content = self.bin_data_content[..end]
             .iter()
             .map(|c| c.id)
             .max()

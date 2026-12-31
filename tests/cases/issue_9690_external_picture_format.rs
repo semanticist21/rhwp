@@ -344,8 +344,24 @@ fn missing_embed_before_a_link_cannot_overwrite_the_following_embedding() {
     }
     let mut container = cfb::CompoundFile::open(Cursor::new(source.export_hwp().unwrap())).unwrap();
     container.remove_stream("/BinData/BIN0001.png").unwrap();
-    let mut doc = HwpDocument::from_bytes(&container.into_inner().into_inner()).unwrap();
+    let broken = container.into_inner().into_inner();
+    // 스트림이 없는 그림도 자리를 지키므로 연결 그림은 제자리에 읽히고 뒤 그림은 그대로다.
+    let mut doc = HwpDocument::from_bytes(&broken).unwrap();
+    let contents = &doc.document().bin_data_content;
+    assert_eq!(contents.len(), 3);
+    assert!(contents[0].data.is_empty());
+    assert_eq!(contents[2].data.load(), jpg);
+    assert_eq!(
+        doc.inject_external_image_by_key("binData:2", &png, original_path),
+        1
+    );
+    let contents = &doc.document().bin_data_content;
+    assert_eq!(contents[1].data.load(), png);
+    assert_eq!(contents[2].data.load(), jpg);
 
+    // 자리가 어긋난 모델에서는 뒤 그림을 덮어쓰지 않게 거절한다.
+    let mut doc = HwpDocument::from_bytes(&broken).unwrap();
+    doc.document_mut().bin_data_content.remove(0);
     let previous = doc.get_external_image_references();
     assert_eq!(doc.document().bin_data_content.len(), 2);
     assert_eq!(doc.document().bin_data_content[1].id, 2);

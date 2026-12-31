@@ -190,11 +190,11 @@ fn exact_css_restores_created_table_and_partial_or_complete_merges() {
             _ => {}
         }
         let expected = geometry(&source);
-        // 한컴처럼 모든 칸을 합친 표는 격자가 한 칸이다.
-        let grid = if mode == 3 { 1 } else { 2 };
+        // 한컴처럼 모든 칸을 합친 표는 격자가 한 칸이고, 두 열을 따로 합쳐 셀이 없어진 행은 사라진다.
+        let (rows, cols) = [(2, 2), (2, 2), (2, 2), (1, 1), (1, 2)][mode];
         assert_eq!(
             (expected.rows, expected.cols, expected.height),
-            (grid, grid, 7007)
+            (rows, cols, 7007)
         );
         assert_saved_geometry(import(&exact_html(&source)), &expected);
     }
@@ -225,10 +225,12 @@ fn exact_css_restores_overlapping_rowspans_without_guessing_original_tracks() {
     for (row, end) in [(0, 1), (2, 3), (4, 5)] {
         merge(&mut source, row, 0, end, 0);
     }
-    for (row, end) in [(0, 2), (3, 5)] {
+    // 셀이 없어진 행은 바로 사라지므로 아래부터 합친다.
+    for (row, end) in [(3, 5), (0, 2)] {
         merge(&mut source, row, 1, end, 1);
     }
     let expected = geometry(&source);
+    assert_eq!(expected.rows, 4);
     assert_eq!(expected.height, 21021);
     assert_eq!(
         expected.cells.iter().map(|cell| cell.5).collect::<Vec<_>>(),

@@ -666,6 +666,25 @@ fn delete_cell_range_logical(
     Ok(Some(renumber))
 }
 
+/// 칸 문단의 줄마다 (줄 높이, 줄 간격).
+fn cell_line_frame(para: &Paragraph) -> Vec<(i32, i32)> {
+    let size = |line: &LineSeg| (line.line_height, line.line_spacing);
+    para.line_segs.iter().map(size).collect()
+}
+
+/// 칸 글줄을 다시 지었다고 적는다. 글만 고쳐(`edit_char_offset`) 줄이 `before` 그대로면 표 높이는 바뀌지 않는다.
+fn mark_cell_lines_edited(
+    para: &mut Paragraph,
+    edit_char_offset: Option<usize>,
+    before: &[(i32, i32)],
+) {
+    let kept = edit_char_offset.is_some()
+        && cell_line_frame(para) == before
+        && (!para.cell_lines_edited || para.cell_line_frame_kept);
+    para.cell_lines_edited = true;
+    para.cell_line_frame_kept = kept;
+}
+
 pub(super) fn cell_vpos_resets(previous: &Paragraph, current: &Paragraph) -> bool {
     if let Some(reset) = current.cell_vpos_reset {
         return reset;
@@ -5397,6 +5416,7 @@ impl DocumentCore {
                         .and_then(|cell| cell.paragraphs.get_mut(cell_para_idx))
                 };
                 if let Some(cell_para) = cell_para {
+                    let frame_before = cell_line_frame(cell_para);
                     if let Some(refill) = refill {
                         // 저장 LINE_SEG와 token boundary가 맞는 HWP/HWPX 문단은 한컴의
                         // 증분 편집처럼 앞선 줄을 그대로 둔다. helper가 prefix가 유효하지
@@ -5474,7 +5494,11 @@ impl DocumentCore {
                             reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
                         }
                     }
-                    cell_para.cell_lines_edited = true;
+                    mark_cell_lines_edited(
+                        cell_para,
+                        refill.map(|refill| refill.from),
+                        &frame_before,
+                    );
                 }
             }
             Some(Control::Shape(shape)) if cell_idx == 65534 => {
@@ -5591,6 +5615,7 @@ impl DocumentCore {
             );
         }
         self.refit_inline_caption_host_line(section_idx, parent_para_idx, control_idx, cell_idx);
+        self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
     }
 
     /// [#6639] 각 셀을 한 번 순회한다. 저장 RowBreak 원점은 유지하고 변경된 조각만 갱신한다.
@@ -5600,9 +5625,28 @@ impl DocumentCore {
         if !std::mem::take(&mut self.pending_cell_format_vpos) {
             return;
         }
+        // 칸 안 표의 높이는 쪽 나누기가 맞추지 않으므로 바뀐 칸의 표를 적어 두고 줄 위치를 쌓은 뒤 맞춘다. 칸을
+        // 여럿 고쳤어도 표마다 한 번만 재도록 표까지의 경로로 모은다.
+        let table_key = |section: usize, para: usize, mut path: Vec<(usize, usize, usize)>| {
+            if let Some(last) = path.last_mut() {
+                *last = (last.0, 0, 0);
+            }
+            (std::cmp::Reverse(path.len()), section, para, path)
+        };
+        let mut unsettled: std::collections::BTreeSet<_> = self
+            .nested_paragraph_paths_everywhere(&|control, path, para| {
+                matches!(control, Control::Table(_))
+                    && path.len() > 1
+                    && para.cell_format_vpos_dirty
+            })
+            .into_iter()
+            .map(|(section, para, path)| table_key(section, para, path))
+            .collect();
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
-        for section in &mut self.document.sections {
-            walk(&mut section.paragraphs, |node| {
+        let mut masters_changed = std::collections::BTreeSet::new();
+        for (section_idx, section) in self.document.sections.iter_mut().enumerate() {
+            let restacked = std::cell::Cell::new(false);
+            let mut restack = |node: &mut Node<'_>| {
                 let Node::Paragraphs(paragraphs) = node else {
                     return Ok(());
                 };
@@ -5641,9 +5685,43 @@ impl DocumentCore {
                     }
                     start = stop;
                 }
+                restacked.set(true);
                 Ok(())
-            })
-            .expect("cell formatting traversal is infallible");
+            };
+            walk(&mut section.paragraphs, &mut restack)
+                .expect("cell formatting traversal is infallible");
+            // 화면이 읽는 바탕쪽은 문단의 구역 정의가 아니라 구역에 있다. 고쳤으면 뒤에서 구역 정의로 옮긴다.
+            restacked.set(false);
+            for master in &mut section.section_def.master_pages {
+                walk(&mut master.paragraphs, &mut restack)
+                    .expect("cell formatting traversal is infallible");
+            }
+            if restacked.get() {
+                masters_changed.insert(section_idx);
+            }
+        }
+        // 안쪽 표부터 맞추고, 높이가 바뀐 표의 바깥 표를 이어 넣는다. 바깥 표는 안쪽 표를 다 맞춘 뒤 한 번 잰다.
+        while let Some((_, section_idx, para_idx, path)) = unsettled.pop_first() {
+            if !self.fit_nested_table_by_path(section_idx, para_idx, &path, false) {
+                continue;
+            }
+            let inline = self
+                .resolve_table_by_path(section_idx, para_idx, &path)
+                .is_ok_and(|table| table.common.treat_as_char);
+            let container = &path[..path.len() - 1];
+            if inline {
+                let host = container[container.len() - 1].2;
+                self.reflow_cell_paragraph_by_path(section_idx, para_idx, container, host);
+                self.restack_cell_paragraphs_by_path(section_idx, para_idx, container, host, None);
+                self.restore_loaded_table_height(section_idx, para_idx, path[0].0);
+            }
+            if container.len() > 1 {
+                unsettled.insert(table_key(section_idx, para_idx, container.to_vec()));
+            }
+        }
+        for section_idx in masters_changed {
+            self.master_page_sync_pending = true;
+            self.mark_section_dirty(section_idx);
         }
     }
 
@@ -5923,6 +6001,7 @@ impl DocumentCore {
                     .with_text_direction(metrics.text_direction);
                 reflow_line_segs(para, area, &styles, dpi);
                 para.cell_lines_edited = true;
+                para.cell_line_frame_kept = false;
             }
             recalculate_cell_paragraph_vpos(&mut cell.paragraphs, 0, None, &styles, dpi, hwp3);
             if cell.text_direction == 0
@@ -6050,6 +6129,7 @@ impl DocumentCore {
                 .with_text_direction(metrics.text_direction)
         };
         // 셀 내용 상자 — 열이 없으므로 미스냅.
+        let frame_before = cell_line_frame(cell_para);
         match edit_char_offset {
             Some(offset) => {
                 crate::renderer::composer::reflow_line_segs_after_cell_text_edit(
@@ -6062,7 +6142,7 @@ impl DocumentCore {
             }
             None => reflow_line_segs(cell_para, paragraph_box, &styles, dpi),
         }
-        cell_para.cell_lines_edited = true;
+        mark_cell_lines_edited(cell_para, edit_char_offset, &frame_before);
         // 저장 줄의 vpos 되감김은 한/글이 그 문단을 쪽 맨 위에 두었다는 기록이다. 칸이 선언
         // 높이를 넘겨 자라면 뒤 내용이 밀려 그 자리가 아닐 수 있다. 한/글 12.30은 그런 문단을
         // 앞 쪽의 남은 자리에 이어 놓는다(되감김을 따르면 쪽이 비고 한 쪽이 는다). 그래서 이
@@ -6117,6 +6197,28 @@ impl DocumentCore {
         start_para: usize,
         ignore_reset_at: Option<usize>,
     ) {
+        self.restack_cell_paragraphs_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            start_para,
+            ignore_reset_at,
+        );
+        self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
+        if let Some(&(control_idx, ..)) = path.first() {
+            self.restore_loaded_table_height(section_idx, parent_para_idx, control_idx);
+        }
+    }
+
+    /// 칸 문단의 줄 위치만 다시 쌓는다. 그 칸을 담은 표의 높이는 부른 쪽이 맞춘다.
+    fn restack_cell_paragraphs_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        start_para: usize,
+        ignore_reset_at: Option<usize>,
+    ) {
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
@@ -6133,7 +6235,20 @@ impl DocumentCore {
         }
         self.wrap_cell_text_around_objects(section_idx, parent_para_idx, path);
         self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, path);
-        self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
+    }
+
+    /// 고친 표가 불러온 때와 같아졌으면 표 높이를 되돌린다.
+    fn restore_loaded_table_height(&mut self, section: usize, para: usize, control: usize) {
+        let paragraph = self
+            .document
+            .sections
+            .get_mut(section)
+            .and_then(|section| section.paragraphs.get_mut(para));
+        if let Some(Control::Table(table)) =
+            paragraph.and_then(|paragraph| paragraph.controls.get_mut(control))
+        {
+            table.restore_loaded_height();
+        }
     }
 
     /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자,
@@ -6273,22 +6388,23 @@ impl DocumentCore {
     /// 않아 칸 안 표가 그 안에 눌리고 글이 테두리 밖으로 나간다.
     /// 바깥 칸 줄을 다시 짜면 그 칸의 사다리도 다시 쌓으므로 더 바깥 표도 같은 길로 맞춘다.
     /// 칸 내용을 지워 줄어든 표는 행 내용까지 줄이되 칸 높이(cellSz) 합 아래로는 줄이지 않는다.
+    /// 이 표의 높이를 바꿨으면 true다.
     pub(super) fn fit_nested_table_by_path(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
         update_parent: bool,
-    ) {
+    ) -> bool {
         // 경로의 마지막 마디가 고친 칸이다. 그 표가 다른 칸 안에 있어야(깊이 2 이상) 여기서 맞춘다.
         if path.len() < 2 {
-            return;
+            return false;
         }
         let depth = path.len() - 1;
         let container = &path[..depth];
         let fitted = {
             let Ok(table) = self.resolve_table_by_path(section_idx, parent_para_idx, path) else {
-                return;
+                return false;
             };
             let profile = self.effective_layout_profile();
             let measurer = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
@@ -6329,22 +6445,23 @@ impl DocumentCore {
         };
         // 이 표가 그대로면 더 바깥 표도 그대로다.
         let Some(content) = fitted.and_then(|content| u32::try_from(content).ok()) else {
-            return;
+            return false;
         };
         let Ok(table) = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)
         else {
-            return;
+            return false;
         };
         // 한컴처럼 칸 높이(cellSz)는 그대로 두고 표 높이만 행 내용으로 다시 정한다.
         table.sync_ctrl_height(content);
         if !update_parent {
-            return;
+            return true;
         }
         if !table.common.treat_as_char {
             // 자리 차지 표는 바깥 칸이 그 표 높이로 재므로 높이만 맞추고 더 바깥 표로 간다. 저장도
             // 표 높이만 키우고(`grown_table_heights`) 바깥 칸 줄은 두므로, 줄을 다시 쌓으면 세션과
             // 다시 연 문서의 쪽 조각이 갈린다.
-            return self.fit_nested_table_by_path(section_idx, parent_para_idx, container, true);
+            self.fit_nested_table_by_path(section_idx, parent_para_idx, container, true);
+            return true;
         }
         let host = container[depth - 1].2;
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, host);
@@ -6355,6 +6472,7 @@ impl DocumentCore {
             host,
             None,
         );
+        true
     }
 
     // ─── Phase 3 네이티브 구현: 커서 이동 API ─────────────────

@@ -566,7 +566,7 @@ impl DocumentCore {
         if let Some((doc_info, bin_count)) = before {
             if !super::clipboard::is_single_text_fragment(&parsed_paras) {
                 self.document.doc_info = doc_info;
-                self.document.bin_data_content.truncate(bin_count);
+                crate::model::bin_data::remove_appended(&mut self.document, bin_count);
                 self.rebuild_resolved_styles();
                 return Ok("{\"ok\":false,\"error\":\"not a single text fragment\"}".into());
             }
@@ -929,7 +929,7 @@ impl DocumentCore {
                 .any(|control| !matches!(control, Control::Picture(_)))
         }) {
             self.document.doc_info = doc_info;
-            self.document.bin_data_content.truncate(bin_count);
+            crate::model::bin_data::remove_appended(&mut self.document, bin_count);
             self.rebuild_resolved_styles();
             return Err(HwpError::RenderError(
                 "주석에는 글과 그림만 붙일 수 있습니다".into(),
@@ -1236,7 +1236,7 @@ impl DocumentCore {
             });
         if !matches!(&result, Ok(paragraphs) if !paragraphs.is_empty()) {
             self.document.doc_info = doc_info;
-            self.document.bin_data_content.truncate(bin_count);
+            crate::model::bin_data::remove_appended(&mut self.document, bin_count);
             self.rebuild_resolved_styles();
         }
         result

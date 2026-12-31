@@ -500,7 +500,10 @@ fn position_split_keeps_zone_on_original_columns() {
     table.split_cells_in_range(1, 1, 1, 1, 1, 3, false).unwrap();
     assert_eq!(table.col_count, 5);
     assert_eq!(table.common.width, old_width);
-    assert_eq!((table.zones[0].start_col, table.zones[0].end_col), (1, 3));
+    // 끝 주소는 범위의 끝을 덮는 셀의 주소다. 그 셀(셋째 줄 가운데)이 나뉜 세 칸을 모두 차지한다.
+    assert_eq!((table.zones[0].start_col, table.zones[0].end_col), (1, 1));
+    let end = table.cells.iter().find(|c| (c.row, c.col) == (2, 1));
+    assert_eq!(end.unwrap().col_span, 3);
     assert_eq!((table.zones[1].start_col, table.zones[1].end_col), (4, 4));
     assert_eq!(table.zones[0].border_fill_id, 2);
     assert_eq!(table.zones[1].border_fill_id, 3);

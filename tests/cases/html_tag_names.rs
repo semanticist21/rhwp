@@ -202,7 +202,7 @@ fn unquoted_spans_and_missing_cells_become_a_whole_grid() {
 }
 
 #[test]
-fn copied_table_keeps_a_last_row_that_only_merged_cells_cover() {
+fn pasted_table_drops_a_last_row_that_only_merged_cells_cover() {
     let core = pasted("<table><tr><td rowspan=2>a</td><td rowspan=2>b</td></tr><tr></tr></table>");
     let (at, control) = core.document().sections[0]
         .paragraphs
@@ -219,10 +219,11 @@ fn copied_table_keeps_a_last_row_that_only_merged_cells_cover() {
     let html = core
         .export_control_html_native(0, at, &[], control)
         .unwrap();
-    assert_eq!(html.matches("<tr>").count(), 2, "{html}");
+    // 저장하면 지울, 셀이 없는 마지막 행은 붙일 때부터 없다.
+    assert_eq!(html.matches("<tr>").count(), 1, "{html}");
     assert_eq!(
         cells(&html),
-        [cell(0, 0, 2, 1, &["a"]), cell(0, 1, 2, 1, &["b"])]
+        [cell(0, 0, 1, 1, &["a"]), cell(0, 1, 1, 1, &["b"])]
     );
 }
 

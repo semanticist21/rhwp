@@ -33,17 +33,18 @@ pub struct ChartPoint {
     pub idx: u32,
     /// 원본 바이트 안 텍스트 구간 `[start, end)`.
     ///
-    /// 빈 요소 `<c:v/>` 는 텍스트 구간이 없어 `None` 이다 — **읽을 수는 있고 고칠 수만
-    /// 없다.** 결측치는 실데이터에서 흔하므로 문서 전체 읽기를 막지 않고, 그 점을 지목한
-    /// 편집만 거부한다(`patch::PatchError::ValueNotPatchable`).
+    /// 빈 요소 `<c:v/>` 는 텍스트 구간이 없어 `None` 이다. 그 점을 채울 때는
+    /// [`Self::blank_span`] 을 요소째 바꾼다.
     pub span: Option<Range<usize>>,
+    /// 빈 요소 `<c:v/>` 의 구간 `[start, end)`. 글이 있거나 점 요소가 없으면 `None`.
+    pub blank_span: Option<Range<usize>>,
     /// 구간의 글. 이스케이프(`&amp;` 등)를 푼 값이다 — 쓰는 쪽(`patch`)이 다시 이스케이프하고,
     /// 바뀌지 않은 글은 원본 바이트를 그대로 둔다.
     pub text: String,
     /// [#5652] `<c:pt …>…</c:pt>` **요소** 구간 `[start, end)`.
     ///
     /// `span` 이 텍스트를 고치는 주소라면 이것은 점을 **지우는** 주소다. 빈 값
-    /// `<c:v/>` 도 요소 구간은 있다 — 지울 수는 있고 고칠 수만 없다. `c:pt` 없이
+    /// `<c:v/>` 도 요소 구간은 있다. `c:pt` 없이
     /// 오는 `c:tx` 리터럴 `<c:tx><c:v>이름</c:v></c:tx>` 의 `c:v` 는 점이 아니라 `None`.
     pub element_span: Option<Range<usize>>,
 }
@@ -670,6 +671,7 @@ fn expand_logical_points(
             points.push(ChartPoint {
                 idx: idx as u32,
                 span: None,
+                blank_span: None,
                 text: String::new(),
                 element_span: None,
             });
@@ -791,8 +793,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
             Ok(Event::Empty(ref e)) => {
                 let tag_range = pos_before..reader.buffer_position() as usize;
                 match e.local_name().as_ref().as_bytes() {
-                    // 빈 요소 `<c:v/>` — 결측치다. 텍스트 구간이 없으니 구간 없이 싣는다.
-                    // 읽기는 되고 그 점의 편집만 거부된다.
+                    // 빈 요소 `<c:v/>` — 결측치다. 텍스트 구간 대신 요소 구간을 싣는다.
                     b"v" if state.capturing() => {
                         let idx = state.cur_idx.unwrap_or(0);
                         push_point(
@@ -800,6 +801,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                             ChartPoint {
                                 idx,
                                 span: None,
+                                blank_span: Some(tag_range),
                                 text: String::new(),
                                 element_span: None,
                             },
@@ -866,6 +868,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                                 ChartPoint {
                                     idx,
                                     span: Some(span),
+                                    blank_span: None,
                                     text: body,
                                     element_span: None,
                                 },

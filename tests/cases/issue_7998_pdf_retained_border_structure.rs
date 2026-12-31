@@ -1666,9 +1666,10 @@ fn assert_native_merged_paragraphs(c: &DocumentCore, row: u16, col: u16, want: [
 fn native_merges_rebase_separate_cell_line_origins_and_keep_text_after_both_saves() {
     // The independent Hancom Print has two successive paragraphs, not two runs
     // at the same source-cell origin. No absolute glyph coordinate is pinned.
-    for (name, row, col, er, ec, want) in [
-        ("colspan", 1, 0, 1, 1, ["LOWER LEFT", "LOWER RIGHT"]),
-        ("rowspan", 0, 1, 1, 1, ["UPPER RIGHT", "LOWER RIGHT"]),
+    // 오른쪽 두 줄을 합치면 둘째 줄에서 시작하는 셀이 없어 그 줄은 사라진다.
+    for (name, row, col, er, ec, want, rows) in [
+        ("colspan", 1, 0, 1, 1, ["LOWER LEFT", "LOWER RIGHT"], 2),
+        ("rowspan", 0, 1, 1, 1, ["UPPER RIGHT", "LOWER RIGHT"], 1),
     ] {
         let mut c = load_native_topology(name);
         let ci = root(&c).0;
@@ -1685,14 +1686,13 @@ fn native_merges_rebase_separate_cell_line_origins_and_keep_text_after_both_save
             assert_eq!(text(&reopened.document().sections[0].paragraphs), all_text);
             assert_eq!(
                 (root(&reopened).1.row_count, root(&reopened).1.col_count),
-                (2, 2)
+                (rows, 2)
             );
             assert_native_merged_paragraphs(&reopened, row, col, want);
         }
     }
 }
 
-const ROW_GRID: &str = "META-INF/rhwp-table-row-grids.json";
 fn merged_native() -> DocumentCore {
     let mut c = load_native_topology("rowspan");
     let ci = root(&c).0;
@@ -1705,30 +1705,6 @@ fn zip_part(bytes: &[u8], name: &str) -> Vec<u8> {
     let mut b = vec![];
     z.by_name(name).unwrap().read_to_end(&mut b).unwrap();
     b
-}
-fn change_part(bytes: &[u8], name: &str, replace: Option<&[u8]>) -> Vec<u8> {
-    use std::io::{Read, Write};
-    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut target = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
-    for i in 0..z.len() {
-        let mut p = z.by_index(i).unwrap();
-        let n = p.name().unwrap().into_owned();
-        if n == name && replace.is_none() {
-            continue;
-        }
-        target
-            .start_file(
-                &n,
-                zip::write::SimpleFileOptions::default().compression_method(p.compression()),
-            )
-            .unwrap();
-        let mut b = vec![];
-        p.read_to_end(&mut b).unwrap();
-        target
-            .write_all(if n == name { replace.unwrap() } else { &b })
-            .unwrap();
-    }
-    target.finish().unwrap().into_inner()
 }
 fn table_topology(c: &DocumentCore) -> serde_json::Value {
     let t = root(c).1;
@@ -1758,97 +1734,38 @@ fn assert_xml_rows(bytes: &[u8], count: usize) {
     );
 }
 #[test]
-fn hwpx_projects_redundant_rows_and_restores_the_original_split_grid() {
-    let c = merged_native();
+fn a_merge_leaves_no_row_without_cells_and_can_be_split_again() {
+    let mut c = merged_native();
     let before = table_topology(&c);
+    assert_eq!((root(&c).1.row_count, root(&c).1.cells.len()), (1, 2));
     let text_before = text(&c.document().sections[0].paragraphs);
     let bytes = c.export_hwpx_native().unwrap();
     assert_xml_rows(&bytes, 1);
-    assert_eq!(table_topology(&c), before);
     let mut restored = DocumentCore::from_bytes(&bytes).unwrap();
-    assert_eq!(table_topology(&restored), before);
-    assert_eq!(
-        text(&restored.document().sections[0].paragraphs),
-        text_before
-    );
-    let ci = root(&restored).0;
-    restored.split_table_cell_native(0, 0, ci, 0, 1).unwrap();
-    assert_eq!(root(&restored).1.row_count, 2);
-    assert_eq!(root(&restored).1.cells.len(), 3);
-    assert_eq!(
-        text(&restored.document().sections[0].paragraphs),
-        text_before
-    );
-    let plain = DocumentCore::from_bytes(&change_part(&bytes, ROW_GRID, None)).unwrap();
-    assert_eq!(root(&plain).1.row_count, 1);
-    assert_eq!(root(&plain).1.cells.len(), 2);
-    assert_eq!(text(&plain.document().sections[0].paragraphs), text_before);
-    assert_eq!(
-        root(&plain)
-            .1
-            .cells
-            .iter()
-            .map(|c| (c.width, c.height))
-            .collect::<Vec<_>>(),
-        root(&c)
-            .1
-            .cells
-            .iter()
-            .map(|c| (c.width, c.height))
-            .collect::<Vec<_>>()
-    );
+    for c in [&mut c, &mut restored] {
+        assert_eq!(table_topology(c), before);
+        let ci = root(c).0;
+        c.split_table_cell_into_native(0, 0, ci, 0, 1, 2, 1, true, false)
+            .unwrap();
+        assert_eq!((root(c).1.row_count, root(c).1.cells.len()), (2, 3));
+        assert_eq!(text(&c.document().sections[0].paragraphs), text_before);
+    }
 }
 #[test]
-fn projected_later_row_origins_roundtrip_after_structure_edit() {
+fn a_row_inserted_after_the_merge_roundtrips() {
     let mut c = merged_native();
     let ci = root(&c).0;
-    c.insert_table_row_native(0, 0, ci, 1, true).unwrap();
+    c.insert_table_row_native(0, 0, ci, 0, true).unwrap();
     let before = table_topology(&c);
-    assert_eq!(root(&c).1.row_count, 3);
+    assert_eq!(root(&c).1.row_count, 2);
     let bytes = c.export_hwpx_native().unwrap();
     assert_xml_rows(&bytes, 2);
     let restored = DocumentCore::from_bytes(&bytes).unwrap();
     assert_eq!(table_topology(&restored), before);
 }
 #[test]
-fn stale_or_malformed_row_grid_records_do_not_override_standard_cells() {
-    let c = merged_native();
-    let bytes = c.export_hwpx_native().unwrap();
-    let original: serde_json::Value = serde_json::from_slice(&zip_part(&bytes, ROW_GRID)).unwrap();
-    let mut variants = vec![];
-    let mut stale = original.clone();
-    stale["records"][0]["fingerprint"][0] =
-        serde_json::json!((original["records"][0]["fingerprint"][0].as_u64().unwrap() + 1) % 256);
-    variants.push(stale);
-    for boundaries in [
-        serde_json::json!([0, 2, 1]),
-        serde_json::json!([1, 2]),
-        serde_json::json!([0, 0]),
-    ] {
-        let mut v = original.clone();
-        v["records"][0]["boundaries"] = boundaries;
-        variants.push(v);
-    }
-    let mut duplicate = original.clone();
-    let r = duplicate["records"][0].clone();
-    duplicate["records"].as_array_mut().unwrap().push(r);
-    variants.push(duplicate);
-    for v in variants {
-        let changed = change_part(&bytes, ROW_GRID, Some(&serde_json::to_vec(&v).unwrap()));
-        let d = DocumentCore::from_bytes(&changed).unwrap();
-        assert_eq!(root(&d).1.row_count, 1);
-        assert_eq!(root(&d).1.cells.len(), 2);
-        assert_eq!(
-            text(&d.document().sections[0].paragraphs),
-            text(&c.document().sections[0].paragraphs)
-        );
-    }
-}
-#[test]
-fn row_grid_sidecar_is_not_reported_as_content_loss() {
+fn a_merged_table_is_not_reported_as_content_loss() {
     let saved = merged_native().export_hwpx_native_with_report().unwrap();
-    assert!(!zip_part(saved.bytes(), ROW_GRID).is_empty());
-    // 잠재 행 격자는 한컴이 실제 칸 경계로 같게 그리는 내부 왕복 기록이다.
     assert!(
         saved.content_loss().losses().iter().all(|l| l
             .path
@@ -1859,12 +1776,9 @@ fn row_grid_sidecar_is_not_reported_as_content_loss() {
     );
 }
 #[test]
-fn normal_rows_do_not_add_a_row_grid_sidecar() {
+fn rows_that_hold_cells_are_saved_as_they_are() {
     let c = load_native_topology("rowspan");
-    let b = c.export_hwpx_native().unwrap();
-    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&b)).unwrap();
-    assert!(z.by_name(ROW_GRID).is_err());
-    assert_xml_rows(&b, 2);
+    assert_xml_rows(&c.export_hwpx_native().unwrap(), 2);
 }
 /// 첫 문단 표마다 칸에 든 그림·도형의 (표, 칸, 자리와 크기, [테두리 소유, 셀에 붙은 그리기]).
 fn cell_drawings(c: &DocumentCore) -> Vec<(usize, usize, [u32; 4], [bool; 2])> {
@@ -1890,7 +1804,7 @@ fn cell_drawings(c: &DocumentCore) -> Vec<(usize, usize, [u32; 4], [bool; 2])> {
     out
 }
 #[test]
-fn row_projection_rejects_ambiguous_ids_and_physical_holes() {
+fn copies_with_the_same_id_save_and_broken_grids_are_refused() {
     let mut c = merged_native();
     let original = root(&c).1.clone();
     c.document_mut().sections[0].paragraphs[0]
@@ -1906,47 +1820,47 @@ fn row_projection_rejects_ambiguous_ids_and_physical_holes() {
         let saved = DocumentCore::from_bytes(&bytes).unwrap();
         assert_eq!(cell_drawings(&saved), before);
     }
-    let mut c = merged_native();
-    let ci = root(&c).0;
-    let Control::Table(t) = &mut c.document_mut().sections[0].paragraphs[0].controls[ci] else {
-        panic!()
-    };
-    for cell in &mut t.cells {
-        cell.row_span = 1;
+    // 앞 버전이 남긴 모양: 둘째 행에서 시작하는 셀이 없다.
+    fn with_empty_row(change: impl Fn(&mut Table)) -> DocumentCore {
+        let mut c = merged_native();
+        let ci = root(&c).0;
+        let Control::Table(t) = &mut c.document_mut().sections[0].paragraphs[0].controls[ci] else {
+            panic!()
+        };
+        t.row_count = 2;
+        for cell in &mut t.cells {
+            cell.row_span = 2;
+        }
+        change(t);
+        t.rebuild_grid();
+        c
     }
-    assert!(c
-        .export_hwpx_native()
-        .unwrap_err()
-        .to_string()
-        .contains("빈 논리 행"));
-    let mut c = merged_native();
-    let ci = root(&c).0;
-    let Control::Table(t) = &mut c.document_mut().sections[0].paragraphs[0].controls[ci] else {
-        panic!()
-    };
-    t.cells.push(t.cells[0].clone());
-    assert!(c
-        .export_hwpx_native()
-        .unwrap_err()
-        .to_string()
-        .contains("빈 논리 행"));
-    let mut c = merged_native();
-    let ci = root(&c).0;
-    let Control::Table(t) = &mut c.document_mut().sections[0].paragraphs[0].controls[ci] else {
-        panic!()
-    };
-    t.zones.push(rhwp::model::table::TableZone {
-        start_row: 1,
-        end_row: 1,
-        start_col: 0,
-        end_col: 1,
-        border_fill_id: t.border_fill_id,
+    // 빈 자리나 겹친 셀이 있으면 어느 셀의 행인지 알 수 없다.
+    for change in [
+        (|t: &mut Table| t.cells.iter_mut().for_each(|cell| cell.row_span = 1)) as fn(&mut Table),
+        |t| t.cells.push(t.cells[0].clone()),
+    ] {
+        assert!(with_empty_row(change)
+            .export_hwpx_native()
+            .unwrap_err()
+            .to_string()
+            .contains("빈 논리 행"));
+    }
+    // 셀 없는 행만 덮던 범위는 그 행과 함께 없앤다. 그 행을 덮는 셀로 옮기면 색이 셀 전체로 번진다.
+    let c = with_empty_row(|t| {
+        t.zones.push(rhwp::model::table::TableZone {
+            start_row: 1,
+            end_row: 1,
+            start_col: 0,
+            end_col: 1,
+            border_fill_id: t.border_fill_id,
+        })
     });
-    assert!(c
-        .export_hwpx_native()
-        .unwrap_err()
-        .to_string()
-        .contains("빈 논리 행"));
+    let bytes = c.export_hwpx_native().unwrap();
+    assert_xml_rows(&bytes, 1);
+    let restored = DocumentCore::from_bytes(&bytes).unwrap();
+    assert_eq!(table_topology(&restored), table_topology(&merged_native()));
+    assert!(root(&restored).1.zones.is_empty());
 }
 
 fn topology_scope_load() -> (DocumentCore, usize) {
@@ -2334,8 +2248,8 @@ fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes
     }
 }
 
-/// 세로 병합 셀 옆 칸을 지우면 한컴처럼 줄 격자선은 남고(2×1) 병합 셀 하나만 남는다. 그 셀은 네
-/// 변의 원본 그림을 그대로 소유하고, 지운 칸의 글만 빠진다. 되돌리기와 HWP·HWPX 다시 열기도 같다.
+/// 세로 병합 셀 옆 칸을 지우면 셀이 시작하지 않게 된 행도 한컴처럼 함께 없어져(1×1) 병합 셀 하나만 남는다. 그 셀은
+/// 네 변의 원본 그림을 그대로 소유하고, 지운 칸의 글만 빠진다. 되돌리기와 HWP·HWPX 다시 열기도 같다.
 #[test]
 fn rowspan_retained_column_delete_keeps_the_merged_cell_owned() {
     let mut c = load_merged_retained("rowspan-retained");
@@ -2362,15 +2276,15 @@ fn rowspan_retained_column_delete_keeps_the_merged_cell_owned() {
             .collect::<Vec<_>>()
     };
     let t = root(&c).1;
-    assert_eq!((t.row_count, t.col_count), (2, 1));
-    assert_eq!(spans(t), vec![(0, 0, 2, 1)]);
+    assert_eq!((t.row_count, t.col_count), (1, 1));
+    assert_eq!(spans(t), vec![(0, 0, 1, 1)]);
     assert_eq!(text(&c.document().sections[0].paragraphs), want_text);
     assert_merged_owned_sides(&c);
     assert_merged_text_in_cells(&c);
     for n in reopened(&c) {
         let t = root(&n).1;
-        assert_eq!((t.row_count, t.col_count), (2, 1), "reopened");
-        assert_eq!(spans(t), vec![(0, 0, 2, 1)], "reopened");
+        assert_eq!((t.row_count, t.col_count), (1, 1), "reopened");
+        assert_eq!(spans(t), vec![(0, 0, 1, 1)], "reopened");
         assert_eq!(text(&n.document().sections[0].paragraphs), want_text);
         assert_eq!(tagged(&n), tagged(&c), "reopened");
         assert_merged_owned_sides(&n);

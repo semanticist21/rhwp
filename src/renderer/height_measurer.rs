@@ -1385,6 +1385,26 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
         .fold(0.0f64, f64::max)
 }
 
+/// 불러온 때와 줄이 달라진 칸이 차지한 행들이 그 칸에 적힌 높이보다 큰가. 이때 표 높이(sz)는 고치기 전이나 앞 편집의
+/// 값이므로 그 높이에 맞춰 행을 누르지 않는다. 한컴은 고친 행만 키우고 표 높이를 행 높이의 합으로 다시 정한다.
+pub(crate) fn edited_cell_outgrew_rows(
+    table: &Table,
+    row_heights: &[f64],
+    cell_spacing: f64,
+    dpi: f64,
+) -> bool {
+    table.cells.iter().any(|cell| {
+        let rows = row_heights
+            .iter()
+            .skip(usize::from(cell.row))
+            .take(usize::from(cell.row_span));
+        let gaps = cell_spacing * f64::from(cell.row_span.saturating_sub(1));
+        cell.height < 0x8000_0000
+            && rows.sum::<f64>() + gaps > hwpunit_to_px(cell.height as i32, dpi) + 0.5
+            && cell.height_edited()
+    })
+}
+
 /// 행별 선언 높이에 칸 흐름 그림·도형·표 높이를 더한 값(px). 편집이 개체를 지우거나 줄이면 이 값이 준 만큼
 /// 그 행은 불러온 높이보다 낮아질 수 있다. 개체 밖 내용은 세지 않아, 글을 다시 짠 차이로는 낮아지지 않는다.
 /// 표 높이(sz)를 맞출 때는 자리를 차지하는 표의 안쪽 표를 빼고 센다(`nested_tables`가 거짓). 그런 표의 크기는 안쪽 표가
@@ -6971,8 +6991,9 @@ let body_height=match nested_body_heights
         // 한컴 2024는 고친 행만 키우고 표 높이를 그만큼 늘린다.
         // 행이 표 높이보다 낮으면 줄일 일이 없으므로 표 높이까지 늘리는 규칙을 그대로 쓴다.
         let grown_by_edit = raw_table_height > common_h
-            && self.render_normalization.table_text_reflowed(table)
-            && table.edited_row_height_sum(&[]) <= table.common.height.saturating_add(10);
+            && (edited_cell_outgrew_rows(table, &row_heights, cell_spacing, self.dpi)
+                || self.render_normalization.table_text_reflowed(table)
+                    && table.edited_row_height_sum(&[]) <= table.common.height.saturating_add(10));
         let table_height = if stored_rows.is_some()
             || grown_by_edit
             || stale_recomposed_rows.iter().any(|changed| *changed)

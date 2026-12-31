@@ -69,10 +69,9 @@ fn partial_cell_intersects_diagonal_zone(
     styles: &ResolvedStyleSet,
 ) -> bool {
     table.zones.iter().any(|zone| {
-        let sr = zone.start_row as usize;
-        let er = (zone.end_row as usize + 1).min(table.row_count as usize);
-        let sc = zone.start_col as usize;
-        let ec = (zone.end_col as usize + 1).min(table.col_count as usize);
+        let [sr, sc, er, ec] = table.zone_area(zone).map(usize::from);
+        let er = er.min(table.row_count as usize);
+        let ec = ec.min(table.col_count as usize);
         sr < er
             && sc < ec
             && (cell.row as usize) < er

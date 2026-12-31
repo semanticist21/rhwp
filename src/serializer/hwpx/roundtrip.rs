@@ -964,6 +964,8 @@ fn is_hwpx_to_hwp_incomparable(d: &IrDifference) -> bool {
 ///   컨트롤과 그 8유닛 자리를 걷어낸다([`Paragraph::remove_control_slot_like_hwpx_export`]).
 /// - 줄이 모두 reflow 합성(bit 31)인 문단(#5847): 저장기는 `linesegarray` 를 내지 않는다
 ///   ([`super::super::line_cache::line_segs_are_all_synthetic`]).
+/// - 셀이 시작하지 않는 행과 실제 셀이 아닌 셀 영역 끝 주소는 저장기가 고쳐 쓴다
+///   ([`crate::model::table_row_grid::for_save`]).
 ///
 /// 재파싱 IR 에도 같은 함수를 적용한다 — 합성 줄은 rhwp 가 불러올 때 다시 만들고, 접기는
 /// 이미 접힌 문단에서 아무것도 바꾸지 않는다. 비교 자체(`diff_documents`)는 바꾸지 않는다
@@ -976,7 +978,7 @@ pub fn hwpx_export_expected_document(doc: &Document) -> Document {
         legacy_symbols: doc.uses_legacy_body_symbols(),
         native_hwpx_source: super::context::is_native_hwpx_source(doc),
     };
-    let mut expected = doc.clone();
+    let mut expected = crate::model::table_row_grid::for_save(doc).into_owned();
     for section in &mut expected.sections {
         for para in &mut section.paragraphs {
             normalize_paragraph_like_hwpx_export(para, policy);

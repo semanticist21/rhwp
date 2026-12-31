@@ -257,8 +257,38 @@ impl DocumentCore {
         let mut found = Vec::new();
         for (sec, section) in self.document.sections.iter().enumerate() {
             for (pi, para) in section.paragraphs.iter().enumerate() {
-                collect_paragraph_paths(&para.controls, &mut Vec::new(), matches, &mut |path| {
-                    found.push((sec, pi, path))
+                collect_paragraph_paths(
+                    &para.controls,
+                    &mut Vec::new(),
+                    false,
+                    matches,
+                    &mut |path| found.push((sec, pi, path)),
+                );
+            }
+        }
+        found
+    }
+
+    /// `nested_paragraph_paths` 에 도형 캡션과 바탕쪽을 더한 것. 바탕쪽은 뿌리 문단이 `MASTER_PAGE_ROOT_PARA` 이고
+    /// 경로 첫 마디가 (바탕쪽 번호, 0, 바탕쪽 문단)이다.
+    pub(crate) fn nested_paragraph_paths_everywhere(
+        &self,
+        matches: &dyn Fn(&Control, &[PathEntry], &Paragraph) -> bool,
+    ) -> Vec<(usize, usize, Vec<PathEntry>)> {
+        let mut found = Vec::new();
+        for (sec, section) in self.document.sections.iter().enumerate() {
+            let body = (section.paragraphs.iter().enumerate()).map(|(pi, para)| (pi, None, para));
+            let masters =
+                (section.section_def.master_pages.iter().enumerate()).flat_map(|(slot, master)| {
+                    (master.paragraphs.iter().enumerate()).map(move |(pi, para)| {
+                        let root = crate::document_core::MASTER_PAGE_ROOT_PARA;
+                        (root, Some((slot, 0, pi)), para)
+                    })
+                });
+            for (root, first, para) in body.chain(masters) {
+                let mut path = first.into_iter().collect();
+                collect_paragraph_paths(&para.controls, &mut path, true, matches, &mut |path| {
+                    found.push((sec, root, path))
                 });
             }
         }
@@ -269,12 +299,13 @@ impl DocumentCore {
 fn collect_paragraph_paths(
     controls: &[crate::model::control::Control],
     path: &mut Vec<PathEntry>,
+    shape_captions: bool,
     matches: &dyn Fn(&Control, &[PathEntry], &Paragraph) -> bool,
     found: &mut dyn FnMut(Vec<PathEntry>),
 ) {
     use crate::document_core::helpers::get_textbox_at;
     for (ci, control) in controls.iter().enumerate() {
-        // (셀 번호, 문단 목록). 셀 65534는 표 캡션, 그 밖의 컨테이너는 셀 0(글상자는 묶음 안 순번)이다.
+        // (셀 번호, 문단 목록). 셀 65534는 표·도형 캡션, 그 밖의 컨테이너는 셀 0(글상자는 묶음 안 순번)이다.
         let mut lists: Vec<(usize, &[Paragraph])> = Vec::new();
         match control {
             Control::Table(t) => {
@@ -304,6 +335,9 @@ fn collect_paragraph_paths(
                         lists.push((i, &tb.paragraphs));
                     }
                 }
+                if let Some(c) = DocumentCore::shape_caption_ref(s).filter(|_| shape_captions) {
+                    lists.push((65534, &c.paragraphs));
+                }
             }
             Control::Header(h) => lists.push((0, &h.paragraphs)),
             Control::Footer(h) => lists.push((0, &h.paragraphs)),
@@ -317,7 +351,7 @@ fn collect_paragraph_paths(
                 if matches(control, path, p) {
                     found(path.clone());
                 }
-                collect_paragraph_paths(&p.controls, path, matches, found);
+                collect_paragraph_paths(&p.controls, path, shape_captions, matches, found);
                 path.pop();
             }
         }

@@ -2235,15 +2235,12 @@ impl DocumentCore {
             let c = &self.document.bin_data_content[content];
             let (data, ext) = (c.data.clone(), c.extension.clone());
             let sid = self.document.next_bin_data_storage_id();
-            self.document
-                .bin_data_content
-                .push(crate::model::bin_data::BinDataContent {
-                    id: sid,
-                    data,
-                    extension: ext.clone(),
-                });
-            self.document.doc_info.bin_data_list.push(link(sid, ext));
-            self.document.bin_data_content.len() as u16
+            let content = crate::model::bin_data::BinDataContent {
+                id: sid,
+                data,
+                extension: ext.clone(),
+            };
+            crate::model::bin_data::append_bin_data(&mut self.document, content, link(sid, ext))
         };
         let pic =
             self.picture_image_target_mut(section_idx, parent_para_idx, cell_path, control_idx)?;

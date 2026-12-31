@@ -375,8 +375,7 @@ struct SeriesEdits {
 
 /// `<c:v>` 에 넣어도 되는 수치 표기인가.
 ///
-/// 비유한(`inf`/`NaN`)과 빈 문자열은 거부한다. 빈 값은 결측 표현이라 요소 자체를 다시
-/// 써야 하고 그건 구조 변경이다.
+/// 비유한(`inf`/`NaN`)과 빈 문자열은 수치가 아니다. 계열의 값 칸은 비워 둘 수 있어 부르는 쪽에서 가른다.
 fn is_number(text: &str) -> bool {
     !text.is_empty() && text.parse::<f64>().is_ok_and(f64::is_finite)
 }
@@ -628,6 +627,47 @@ fn title_mismatch(xml: &[u8], title: Option<&str>) -> bool {
     title.is_some_and(|title| chart_title(xml).as_deref().unwrap_or("") != title)
 }
 
+/// 다른 계열보다 짧은 계열의 모자란 칸을 채울 수 있는 차트인가. 한컴 2024의 막대형에서 확인했다. X·크기와 짝을
+/// 이루는 분산형·거품형과 주식형은 확인하지 않았다.
+fn short_series_fillable(data: &ChartData) -> bool {
+    data.series
+        .iter()
+        .all(|s| s.axis == SeriesAxis::Category && s.plot != PlotKind::Stock)
+}
+
+/// 가장 긴 계열이나 라벨의 칸 수.
+fn row_count(data: &ChartData) -> usize {
+    let rows = data
+        .series
+        .iter()
+        .map(|s| s.values.len().max(s.labels.len()));
+    rows.max().unwrap_or(0)
+}
+
+/// 값이 모두 빈 계열이 낀 차트는 한컴에서 깨진다(#6037 주식형 실측). 원본에 있던 것보다 늘리지 않는다.
+fn emptied_series(data: &ChartData, edits: &ChartEdits) -> Option<serde_json::Value> {
+    let blank = |s: &&ChartSeries| s.values.iter().all(|p| p.text.is_empty());
+    let have = data.series.iter().filter(blank).count();
+    let mut want = edits
+        .series
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.values.iter().all(String::is_empty));
+    want.nth(have).map(|(i, _)| {
+        serde_json::json!({
+            "reason": "emptySeries", "series": i,
+            "message": format!("계열 {} 에는 값이 하나 이상 있어야 합니다.", i),
+        })
+    })
+}
+
+fn points_not_insertable(series: usize, block: &str) -> serde_json::Value {
+    serde_json::json!({
+        "reason": "pointsNotInsertable", "series": series, "block": block,
+        "message": format!("계열 {} 의 값 블록은 캐시 구조 좌표(ptCount·삽입 앵커)가 없어 개수를 바꿀 수 없습니다.", series),
+    })
+}
+
 /// B1 검증 — 구조는 바꾸지 않는다.
 fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
@@ -646,9 +686,13 @@ fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
     }
 
     let scatter = data.series.first().map(|s| s.axis) == Some(SeriesAxis::Scatter);
+    let fillable = short_series_fillable(data);
+    let rows = row_count(data);
 
     for (i, (want, have)) in edits.series.iter().zip(&data.series).enumerate() {
-        if want.values.len() != have.values.len() {
+        // 다른 계열보다 짧은 계열은 모자란 칸까지 채울 수 있다. 행 수는 그대로다.
+        let fills = fillable && (have.values.len()..=rows).contains(&want.values.len());
+        if want.values.len() != have.values.len() && !fills {
             out.push(serde_json::json!({
                 "reason": "valueCountMismatch",
                 "series": i,
@@ -674,18 +718,19 @@ fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
                 }));
             }
         }
-        for (p, (text, point)) in want.values.iter().zip(&have.values).enumerate() {
-            if text != &point.text && !is_number(text) {
+        if appended_values(data, have, want).is_some() && !block_resizable(have, EditTarget::Value)
+        {
+            out.push(points_not_insertable(
+                i,
+                block_name(scatter, EditTarget::Value),
+            ));
+        }
+        for (p, text) in want.values.iter().enumerate() {
+            let same = have.values.get(p).is_some_and(|point| point.text == *text);
+            if !same && !is_number(text) && !text.is_empty() {
                 out.push(serde_json::json!({
                     "reason": "notANumber", "series": i, "point": p, "value": text,
                     "message": format!("계열 {} 점 {} 의 값 `{}` 이 수치가 아닙니다.", i, p, text),
-                }));
-            } else if text != &point.text && (point.span.is_none() && !point.is_missing()) {
-                out.push(serde_json::json!({
-                    "reason": "valueNotPatchable", "series": i, "point": p,
-                    "message": format!(
-                        "계열 {} 점 {} 은 빈 값(<c:v/>)이라 제자리 치환 대상이 아닙니다.", i, p
-                    ),
                 }));
             }
         }
@@ -694,6 +739,7 @@ fn validate_values(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
     if let Some(labels) = &edits.labels {
         validate_labels(data, labels, scatter, &mut out);
     }
+    out.extend(emptied_series(data, edits));
     out
 }
 
@@ -737,11 +783,6 @@ fn validate_labels(
                     out.push(serde_json::json!({
                         "reason": "notANumber", "series": i, "point": p, "value": text,
                         "message": format!("분산형 X `{}` 이 수치가 아닙니다.", text),
-                    }));
-                } else if text != &point.text && (point.span.is_none() && !point.is_missing()) {
-                    out.push(serde_json::json!({
-                        "reason": "valueNotPatchable", "series": i, "point": p,
-                        "message": format!("계열 {} X {} 는 빈 값이라 치환 대상이 아닙니다.", i, p),
                     }));
                 }
             } else if text != &point.text && !category_reported {
@@ -955,20 +996,6 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                             "reason": "unsafeText", "point": p, "value": text,
                             "message": format!("라벨 `{}` 에 제어 문자가 있습니다.", text),
                         }));
-                    } else if p < have.len() {
-                        // 기존 점 — 라벨을 가진 계열마다 구간이 있어야 한다.
-                        for (i, s) in data.series.iter().take(k_new).enumerate() {
-                            if let Some(point) = s.labels.get(p) {
-                                if point.text != *text
-                                    && (point.span.is_none() && !point.is_missing())
-                                {
-                                    out.push(serde_json::json!({
-                                        "reason": "valueNotPatchable", "series": i, "point": p,
-                                        "message": format!("계열 {} 라벨 {} 은 빈 값이라 치환 대상이 아닙니다.", i, p),
-                                    }));
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -976,20 +1003,17 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
     }
 
     // 4) 기존 계열 — 값·이름.
+    out.extend(emptied_series(data, edits));
     for (i, (want, have)) in edits.series.iter().zip(&data.series).enumerate() {
         for (p, text) in want.values.iter().enumerate() {
             match have.values.get(p) {
                 Some(point) if point.text == *text => {}
+                _ if text.is_empty() => {}
                 Some(point) => {
                     if !is_number(text) {
                         out.push(serde_json::json!({
                             "reason": "notANumber", "series": i, "point": p, "value": text,
                             "message": format!("계열 {} 점 {} 의 값 `{}` 이 수치가 아닙니다.", i, p, text),
-                        }));
-                    } else if point.span.is_none() && !point.is_missing() {
-                        out.push(serde_json::json!({
-                            "reason": "valueNotPatchable", "series": i, "point": p,
-                            "message": format!("계열 {} 점 {} 은 빈 값(<c:v/>)이라 제자리 치환 대상이 아닙니다.", i, p),
                         }));
                     }
                 }
@@ -1033,10 +1057,10 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
         // 행 수 변화 — 블록이 개수를 바꿀 수 있어야 한다.
         if have.values.len() != rows {
             if !block_resizable(have, EditTarget::Value) {
-                out.push(serde_json::json!({
-                    "reason": "pointsNotInsertable", "series": i, "block": block_name(scatter, EditTarget::Value),
-                    "message": format!("계열 {} 의 값 블록은 캐시 구조 좌표(ptCount·삽입 앵커)가 없어 개수를 바꿀 수 없습니다.", i),
-                }));
+                out.push(points_not_insertable(
+                    i,
+                    block_name(scatter, EditTarget::Value),
+                ));
             }
             if has_labels(have) && !block_resizable(have, EditTarget::Label) {
                 out.push(serde_json::json!({
@@ -1079,7 +1103,7 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                 _ => {}
             }
             for (p, text) in want.values.iter().enumerate() {
-                if !is_number(text) {
+                if !is_number(text) && !text.is_empty() {
                     out.push(serde_json::json!({
                         "reason": "notANumber", "series": i, "point": p, "value": text,
                         "message": format!("신설 계열 {} 점 {} 의 값 `{}` 이 수치가 아닙니다.", i, p, text),
@@ -1231,15 +1255,15 @@ fn plan_identity_edits(
                 }
             }
         }
-        if want.values.len() > have.values.len() {
+        if let Some(texts) = appended_values(data, have, want) {
             changed.push(serde_json::json!({
                 "op": "appendPoints", "series": i, "block": block_name(scatter, EditTarget::Value),
-                "before": have.values.len(), "after": want.values.len(),
+                "before": have.values.len(), "after": have.values.len() + texts.len(),
             }));
             plan.push(ChartEdit::AppendPoints {
                 series: i,
                 target: EditTarget::Value,
-                texts: want.values[have.values.len()..].to_vec(),
+                texts,
             });
         } else if want.values.len() < have.values.len() {
             changed.push(serde_json::json!({
@@ -1323,6 +1347,23 @@ fn plan_identity_edits(
     Some((plan, changed))
 }
 
+/// 원본 계열의 끝 뒤에 쓸 값. 끝에 남은 빈칸은 세지 않아 그 계열은 짧은 채로 둔다. 모자란 칸을 채울 수 없는 차트의
+/// 온전하던 계열은 짧아지면 다시 고치지 못하므로 빈칸도 `<c:v/>` 점으로 쓴다.
+fn appended_values(
+    data: &ChartData,
+    have: &ChartSeries,
+    want: &SeriesEdits,
+) -> Option<Vec<String>> {
+    let texts = want.values.get(have.values.len()..)?;
+    let keeps_blanks = !short_series_fillable(data) && have.values.len() == row_count(data);
+    let len = if keeps_blanks {
+        texts.len()
+    } else {
+        texts.iter().rposition(|text| !text.is_empty())? + 1
+    };
+    (len > 0).then(|| texts[..len].to_vec())
+}
+
 /// 바뀐 칸·구조를 편집 목록과 `changed[]` 봉투로 만든다.
 ///
 /// [#5652] `structure: false` 는 B1 계획(값 치환, 분산형 X)이고, `true` 는 목표 행렬과의
@@ -1363,6 +1404,17 @@ fn plan_edits(
                 }));
             }
         }
+        if let Some(texts) = appended_values(data, have, want) {
+            changed.push(serde_json::json!({
+                "op": "appendPoints", "series": i, "block": block_name(scatter, EditTarget::Value),
+                "before": have.values.len(), "after": have.values.len() + texts.len(),
+            }));
+            plan.push(ChartEdit::AppendPoints {
+                series: i,
+                target: EditTarget::Value,
+                texts,
+            });
+        }
         if edits.structure {
             if let Some(name) = &want.name {
                 if let Some(h) = &have.name {
@@ -1377,18 +1429,7 @@ fn plan_edits(
                     }
                 }
             }
-            if want.values.len() > have.values.len() {
-                let texts: Vec<String> = want.values[have.values.len()..].to_vec();
-                changed.push(serde_json::json!({
-                    "op": "appendPoints", "series": i, "block": block_name(scatter, EditTarget::Value),
-                    "before": have.values.len(), "after": want.values.len(),
-                }));
-                plan.push(ChartEdit::AppendPoints {
-                    series: i,
-                    target: EditTarget::Value,
-                    texts,
-                });
-            } else if want.values.len() < have.values.len() {
+            if want.values.len() < have.values.len() {
                 changed.push(serde_json::json!({
                     "op": "truncatePoints", "series": i, "block": block_name(scatter, EditTarget::Value),
                     "before": have.values.len(), "after": want.values.len(),
@@ -1476,6 +1517,12 @@ fn plan_edits(
     (plan, changed)
 }
 
+/// 끝의 빈칸을 뺀 값. 점이 없는 칸과 빈 칸은 데이터 표에서 같다.
+fn filled<'a, 'b>(values: &'b [&'a str]) -> &'b [&'a str] {
+    let len = values.iter().rposition(|text| !text.is_empty());
+    &values[..len.map_or(0, |at| at + 1)]
+}
+
 /// [#5652] 패치 산출을 다시 읽어 목표 행렬·제목과 견준다. 다르면 검사 종류와 번호만 담은
 /// 진단 조각을 돌려준다(문서 값은 담지 않는다). 산출은 거절하지 않고 쓴다 — 패처와 스캐너가
 /// 서로 맞는지는 테스트가 확인한다.
@@ -1498,8 +1545,9 @@ fn rescan(
         ));
     }
     for (i, (want, have)) in edits.series.iter().zip(&data.series).enumerate() {
-        let values = have.values.iter().map(|p| p.text.as_str());
-        if !values.eq(want.values.iter().map(String::as_str)) {
+        let have_values: Vec<&str> = have.values.iter().map(|p| p.text.as_str()).collect();
+        let want_values: Vec<&str> = want.values.iter().map(String::as_str).collect();
+        if filled(&have_values) != filled(&want_values) {
             return Err(format!("check=values series={i}"));
         }
         if want
