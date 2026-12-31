@@ -7333,7 +7333,15 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                 }
             }
         }
-        if let Some(rows) = crate::document_core::table_height::rule_rows_px(table, self.dpi) {
+        let ruled =
+            crate::document_core::table_height::rule_rows_px(table, self.dpi).or_else(|| {
+                let mut rows = row_heights.iter().copied().collect::<Vec<_>>();
+                crate::document_core::table_height::release_first_piece_rows(
+                    table, &mut rows, self.dpi,
+                );
+                (rows[..] != row_heights[..]).then_some(rows)
+            });
+        if let Some(rows) = ruled {
             total_height += rows.iter().sum::<f64>() - row_heights.iter().sum::<f64>();
             row_heights = storage.collect(rows.iter().copied())?;
             for (row, height) in rows.iter().enumerate() {

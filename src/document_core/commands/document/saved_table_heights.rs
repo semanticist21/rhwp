@@ -89,13 +89,13 @@ impl DocumentCore {
         marks
     }
 
-    /// 여러 쪽에 걸친 본문 표가 시작하는 쪽(문서 전체 번호)과 그 쪽 끝에서 자른 행. 한 쪽에 놓였으면 None이다.
+    /// 여러 쪽에 걸친 본문 표가 시작하는 쪽(문서 전체 번호)과 그 쪽의 마지막 행 다음 번호, 그 행을 잘랐는지. 한 쪽에 놓였으면 None이다.
     fn first_split_page(
         &self,
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
-    ) -> Option<(usize, Option<u16>)> {
+    ) -> Option<(usize, u16, bool)> {
         let before: usize = (self.pagination.iter().take(section_idx))
             .map(|result| result.pages.len())
             .sum();
@@ -109,12 +109,11 @@ impl DocumentCore {
                     end_row,
                     end_cut,
                     ..
-                } if (*para_index, *control_index) == (para_idx, control_idx) => {
-                    let cut_row = (!end_cut.is_empty())
-                        .then(|| u16::try_from(end_row.checked_sub(1)?).ok())
-                        .flatten();
-                    Some((before + page, cut_row))
-                }
+                } if (*para_index, *control_index) == (para_idx, control_idx) => Some((
+                    before + page,
+                    u16::try_from(*end_row).ok()?,
+                    !end_cut.is_empty(),
+                )),
                 _ => None,
             })
         })
@@ -135,7 +134,7 @@ impl DocumentCore {
         {
             return None;
         }
-        let (page, cut_row) = self.first_split_page(section_idx, para_idx, control_idx)?;
+        let (page, end_row, cut) = self.first_split_page(section_idx, para_idx, control_idx)?;
         let boxes: Vec<_> = self
             .with_top_level_table(section_idx, para_idx, control_idx, page as u32, |node| {
                 (node.children.iter())
@@ -163,19 +162,24 @@ impl DocumentCore {
         let room = hu(body.y + body.height - cells.0) + spacing / 2
             - i64::from(table.outer_margin_bottom)
             - i64::from(rowbreak_fragment_bottom_inset_hu(table));
-        // 자른 행에 글보다 높게 적힌 칸이 있으면 조각은 쪽 끝까지 찬다.
-        let fills = cut_row.is_some_and(|row| {
-            (table.cells.iter())
-                .filter(|cell| cell.row <= row && row < cell.row + cell.row_span)
-                .filter(|cell| cell_height(table, cell) == i64::from(cell.height))
-                .any(|cell| {
-                    (boxes.iter())
-                        .find(|(at, _)| *at == (cell.row, cell.col))
-                        .is_some_and(|(_, bbox)| {
-                            hu(bbox.y - cells.0) + i64::from(cell.height) > room
-                        })
-                })
-        });
+        // 자른 행에 글보다 높게 적힌 칸이 있거나 행 경계에 합친 칸이 걸치면 조각은 쪽 끝까지 찬다.
+        let spanned = !cut
+            && (table.cells.iter())
+                .any(|cell| cell.row < end_row && end_row < cell.row + cell.row_span);
+        let cut_row = end_row.checked_sub(1).filter(|_| cut);
+        let fills = spanned
+            || cut_row.is_some_and(|row| {
+                (table.cells.iter())
+                    .filter(|cell| cell.row <= row && row < cell.row + cell.row_span)
+                    .filter(|cell| cell_height(table, cell) == i64::from(cell.height))
+                    .any(|cell| {
+                        (boxes.iter())
+                            .find(|(at, _)| *at == (cell.row, cell.col))
+                            .is_some_and(|(_, bbox)| {
+                                hu(bbox.y - cells.0) + i64::from(cell.height) > room
+                            })
+                    })
+            });
         u32::try_from(if fills { room } else { rows.min(room) }).ok()
     }
 }

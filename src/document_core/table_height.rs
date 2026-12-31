@@ -20,6 +20,7 @@ use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::cell_object_box::ObjectBox;
 use crate::renderer::composer::{caption_height_px_in_context, inline_control_occupied_size_hwp};
 use crate::renderer::layout::control_line_seg_index;
+use crate::renderer::layout::table_layout::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
 use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::{
     cell_reflowed_vpos_ladder_is_anchored, cell_vpos_ladder_is_intact,
@@ -59,38 +60,66 @@ fn rows_of(table: &Table, height: impl Fn(&Cell) -> i64) -> Vec<i64> {
 /// 측정과 그리기가 함께 쓰는 행 높이(px). 규칙이 표에 적힌 높이를 설명하는 표는 규칙의 행을 그대로 그린다. 편집한 표는
 /// 쪽을 나누기 앞에서 규칙으로 높이를 정하므로 늘 그렇다. 줄 자리를 모르는 칸이 있거나 높이가 맞지 않으면 None이다.
 pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
-    if table.common.size_protect || table.cells.iter().any(|cell| cell.height >= 0x8000_0000) {
+    if !states_heights(table) {
         return None;
     }
     let rows = row_heights(table);
-    let lack = |rows: &[i64]| sum(table, rows) - i64::from(table.common.height);
+    let explained = sum(table, &rows).abs_diff(table.common.height.into()) <= 2;
     let mut text = (table.cells.iter())
         .filter(|cell| cell.text_direction == 0)
         .map(|cell| &cell.paragraphs);
-    // 행을 쪽에서 자른 표에 적힌 높이는 첫 쪽 조각의 높이다. 칸에 적힌 높이만 더해도 그보다 크면 그런 표다.
-    let first_piece = || {
-        !table.common.treat_as_char
-            && table.layout_page_break() == TablePageBreak::RowBreak
-            && lack(&rows_of(table, |cell| cell.height.into())) > 2
-    };
-    let explained = lack(&rows).abs() <= 2 || first_piece();
-    // 안쪽 표에 첫 쪽 조각의 높이만 적혀 있으면 그 표를 품은 행의 높이는 알 수 없다.
-    let whole = (table.cells.iter().flat_map(|cell| &cell.paragraphs))
+    let known = explained
+        && rows.iter().all(|&row| row > 0)
+        && holds_whole_tables(table)
+        && text.all(|paragraphs| {
+            paragraphs.iter().all(|para| !para.line_segs.is_empty())
+                && (cell_vpos_ladder_is_intact(paragraphs)
+                    || cell_reflowed_vpos_ladder_is_anchored(paragraphs))
+        });
+    known.then(|| (rows.iter()).map(|&row| px(row, dpi)).collect())
+}
+
+/// 행을 쪽에서 자른 표에는 첫 쪽 조각의 높이만 적혀 있다. 그 높이에 맞추느라 눌린 행을 칸에 적힌 높이로 돌린다. 쪽 끝에
+/// 글 없이 남은 1282 이하는 한컴이 버린 자리이므로 눌린 채 둔다.
+pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64) {
+    let dropped = i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU);
+    let declared = rows_of(table, |cell| cell.height.into());
+    if !states_heights(table)
+        || table.common.treat_as_char
+        || table.layout_page_break() != TablePageBreak::RowBreak
+        || sum(table, &declared) <= i64::from(table.common.height) + dropped
+    {
+        return;
+    }
+    for cell in table.cells.iter().filter(|cell| cell.row_span == 1) {
+        let height = i64::from(cell.height);
+        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+            if px(height - dropped, dpi) > *row + 0.05 {
+                *row = px(height, dpi);
+            }
+        }
+    }
+}
+
+fn px(height: i64, dpi: f64) -> f64 {
+    height as f64 * dpi / HWPUNIT_PER_INCH
+}
+
+fn states_heights(table: &Table) -> bool {
+    !table.common.size_protect && table.cells.iter().all(|cell| cell.height < 0x8000_0000)
+}
+
+/// 안쪽 표에 첫 쪽 조각의 높이만 적혀 있으면 그 표를 품은 행의 높이는 알 수 없다.
+fn holds_whole_tables(table: &Table) -> bool {
+    (table.cells.iter().flat_map(|cell| &cell.paragraphs))
         .flat_map(|para| &para.controls)
         .all(|control| match control {
-            Control::Table(inner) => table_height(inner) - i64::from(inner.common.height) <= 2,
+            Control::Table(inner) => {
+                table_height(inner) <= i64::from(inner.common.height) + 2
+                    && holds_whole_tables(inner)
+            }
             _ => true,
-        });
-    let placed = text.all(|paragraphs| {
-        paragraphs.iter().all(|para| !para.line_segs.is_empty())
-            && (cell_vpos_ladder_is_intact(paragraphs)
-                || cell_reflowed_vpos_ladder_is_anchored(paragraphs))
-    });
-    (explained && whole && placed && rows.iter().all(|&row| row > 0)).then(|| {
-        (rows.iter())
-            .map(|&row| row as f64 * dpi / HWPUNIT_PER_INCH)
-            .collect()
-    })
+        })
 }
 
 /// 규칙으로 정한 표 높이(HWPUNIT).

@@ -6478,6 +6478,34 @@ impl LayoutEngine {
         if let Some(rows) = crate::document_core::table_height::rule_rows_px(table, self.dpi) {
             return rows;
         }
+        let mut rows = self.fitted_row_heights(
+            table,
+            col_count,
+            row_count,
+            measured_table,
+            styles,
+            fit_common_height,
+            relaxed_pad,
+            suppress_unused_padding,
+        );
+        crate::document_core::table_height::release_first_piece_rows(
+            table, &mut rows, self.dpi,
+        );
+        rows
+    }
+
+    #[allow(clippy::only_used_in_recursion)]
+    fn fitted_row_heights(
+        &self,
+        table: &crate::model::table::Table,
+        col_count: usize,
+        row_count: usize,
+        measured_table: Option<&MeasuredTable>,
+        styles: &ResolvedStyleSet,
+        fit_common_height: bool,
+        relaxed_pad: bool,
+        suppress_unused_padding: bool,
+    ) -> Vec<f64> {
         // 줄 구성, 중첩 본체 높이 조회와 실제 배치가 같은 재조판 측정을 소비한다.
         // layout_table 진입점에서만 공급하면 중간 높이 조회가 옛 선언으로 되돌린다.
         let inline_measured = measured_table
@@ -6965,7 +6993,7 @@ impl LayoutEngine {
         if !suppress_unused_padding
             && self.unused_padding_overflows_declared_table(table, &row_heights)
         {
-            return self.resolve_row_heights_with_common_fit(
+            return self.fitted_row_heights(
                 table,
                 col_count,
                 row_count,
