@@ -406,6 +406,28 @@ fn tables_inside_several_wrappers_continue_on_the_next_page() {
     });
 }
 
+/// 단이 아주 좁은 문서에서도 감싼 표의 행 높이는 그냥 붙인 표와 같다. 칸 줄이 저장되지 않으면 단 너비로 접힌다.
+#[test]
+fn wrapped_rows_keep_their_height_in_a_narrow_column() {
+    let bytes =
+        std::fs::read("tests/fixtures/semanticist21_20261015/pr7671-body-page-field-size20.hwpx")
+            .expect("표본");
+    let html = long(10).replace(".</td>", ".12345678</td>");
+    let wrapped = format!("<table><tr><td>{html}</td></tr></table>");
+    let [plain, wrapped] = [html, wrapped].map(|html| {
+        let mut core = DocumentCore::from_bytes(&bytes).expect("문서");
+        core.paste_html_native(0, 0, 1, &html).expect("paste");
+        // 이 문서는 글자마다 따로 그린다.
+        let tops: Vec<f64> = (pages(&core)[0].iter())
+            .filter(|run| run.0.starts_with('r'))
+            .map(|run| run.2)
+            .collect();
+        assert_eq!(tops.len(), 10, "{tops:?}");
+        tops[9] - tops[0]
+    });
+    assert!((plain - wrapped).abs() < 0.5, "{plain} {wrapped}");
+}
+
 fn numbered_paragraphs(rows: std::ops::Range<usize>) -> String {
     rows.map(|row| format!("<p>r{row}.</p>")).collect()
 }
@@ -430,7 +452,8 @@ fn assert_wrapped(kind: &str, inner: impl Fn(usize) -> String) {
 #[test]
 fn pasted_table_keeps_the_reserve_at_the_page_bottom() {
     let mut core = blank();
-    let html = long(80).replace("<td>", r#"<td style="font-size:17pt">"#);
+    let html = (long(80).replace("<td>", r#"<td><span style="font-size:17pt">"#))
+        .replace("</td>", "</span></td>");
     core.paste_html_native(0, 0, 0, &html).expect("paste");
     let live = pages(&core);
     for (row, page) in [(31, 0), (32, 1), (63, 1), (64, 2)] {
@@ -569,6 +592,28 @@ fn typing_right_after_a_pasted_table_keeps_the_text_below_it() {
                 assert_eq!(find(&pages(&core), text), drawn, "{case}");
                 assert_rows(&core, rows, 1, &case);
             }
+        }
+    }
+}
+
+/// 문단 끝에 붙이면 캐럿이 표가 든 문단에 남는다. 이어 쓴 글과 그 아래 문단도 표 아래에 저장된다.
+#[test]
+fn typing_in_the_pasted_tables_paragraph_keeps_the_next_text_below_it() {
+    for rows in [3, 60, 97] {
+        let mut core = with_text("갑을뒷");
+        core.split_paragraph_native(0, 0, 2, None).expect("split");
+        core.paste_html_native(0, 0, 2, &long(rows)).expect("paste");
+        let next = |core: &DocumentCore| {
+            let paragraphs = &core.document().sections[0].paragraphs;
+            let next = paragraphs.iter().find(|para| para.text.contains('뒷'));
+            next.expect("para").line_segs[0].vertical_pos
+        };
+        let before = next(&core);
+        for typed in 1..=2 {
+            let case = format!("{rows}행 {typed}글자");
+            core.insert_text_native(0, 1, 0, "ㅋ").expect("type");
+            assert_eq!(next(&core), before + 1600, "{case}");
+            assert_rows(&core, rows, 1, &case);
         }
     }
 }

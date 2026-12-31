@@ -10746,6 +10746,11 @@ pub(crate) fn recalculate_section_vpos_with_start(
         if let Some(end) = orig_end {
             next_vpos = end.saturating_add(tail_delta);
         }
+        // 띄운 표가 든 문단에 글을 쓰면 그 줄은 문단 위끝에 적히고 표 높이는 들지 않는다. 뒤 문단은 표만큼 더 내린다.
+        if pi == start_para && !is_ignored(pi) {
+            let height = float_table_box(&paragraphs[pi]);
+            next_vpos = next_vpos.saturating_add(i32::try_from(height).unwrap_or(i32::MAX));
+        }
         orig_prev_first = Some(orig_first);
         orig_prev_end = orig_end;
         prev_modified = para_modified;
