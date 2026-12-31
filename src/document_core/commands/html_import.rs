@@ -395,13 +395,9 @@ fn begins_with_inline_paragraph(html: &str) -> bool {
 }
 
 /// 붙일 자리에서 문단을 나눈다. 이 세션에서 띄운 표만 든 문단에는 글줄이 없다. 나누며 생긴 줄이 남으면 그 표가 줄에
-/// 매여 앞 표와 겹치거나, 붙인 글이 쪽 맨 위 자리로 저장된다.
+/// 매여 앞 표와 겹친다.
 fn split_for_paste(paragraph: &mut Paragraph, offset: usize) -> Paragraph {
-    let unlined = paragraph.line_segs.is_empty() && new_float_table_box(paragraph) > 0;
     let mut right = paragraph.split_at(offset);
-    if unlined {
-        paragraph.line_segs.clear();
-    }
     if right.text.is_empty() && new_float_table_box(&right) > 0 {
         right.line_segs.clear();
     }
@@ -839,6 +835,9 @@ impl DocumentCore {
         }
 
         // 다중 문단 삽입 (컨트롤 없는 텍스트만)
+        // 줄 없이 띄운 표만 있던 문단에는 글이 들어올 때 줄을 새로 짓는다. 나누며 생긴 줄은 쪽 맨 위 자리라 쓰지 않는다.
+        let host = &self.document.sections[section_idx].paragraphs[para_idx];
+        let unlined = host.line_segs.is_empty() && new_float_table_box(host) > 0;
         let right_half = split_for_paste(
             &mut self.document.sections[section_idx].paragraphs[para_idx],
             char_offset,
@@ -858,7 +857,10 @@ impl DocumentCore {
             host.para_shape_id = parsed_paras[0].para_shape_id;
         }
 
-        self.document.sections[section_idx].paragraphs[para_idx].merge_from(&parsed_paras[0]);
+        host.merge_from(&parsed_paras[0]);
+        if unlined {
+            host.line_segs.clear();
+        }
 
         let mut insert_idx = para_idx + 1;
         for i in 1..clip_count {

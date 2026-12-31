@@ -10376,8 +10376,10 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut prev_idx: Option<usize> = paragraphs[..start_para]
         .iter()
         .rposition(|p| !p.line_segs.is_empty());
+    // 앞줄이 든 문단에 이 세션에서 띄운 표가 있으면 그 상자도 앞 흐름에 든다.
+    let previous_box = prev_idx.map_or(0, |pp| new_float_table_box(&paragraphs[pp]));
     let mut next_vpos = match prev_idx {
-        Some(pp) => seg_end(&paragraphs[pp]).unwrap_or(0),
+        Some(pp) => (seg_end(&paragraphs[pp]).unwrap_or(0)).saturating_add(previous_box),
         // 첫 문단은 기존 vpos 를 유지하되, 이번에 바꾼 위 간격만큼은 옮긴다. 한컴 12.30은 구역 첫 문단의 위
         // 간격도 저장 자리에 담는다(간격 1000 → `vertpos=1000`).
         None => {
@@ -10413,7 +10415,9 @@ pub(crate) fn recalculate_section_vpos_with_start(
     // 직전 줄 보유 문단과 현재 문단 사이에 저장 줄이 없는 문단이 있었는가.
     let mut skipped_unlined = false;
     // 건너뛴 문단에 이 세션에서 띄운 표가 있으면 그 상자 높이. 새로 잇는 뒤 문단은 그만큼 내려간다.
-    let mut skipped_box = 0i32;
+    let mut skipped_box = (paragraphs[prev_idx.map_or(0, |pp| pp + 1)..start_para].iter())
+        .map(new_float_table_box)
+        .fold(0, i32::saturating_add);
     // 그런 표만 남아 줄이 없어진 편집 문단의 편집 전 저장 끝.
     let mut emptied_end: Option<i32> = None;
     // start_para 에서 이어지는 변조 구간 안인가 — 구간 뒤 첫 원본 문단에서 false 가 된다.
@@ -10445,7 +10449,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
         if paragraphs[pi].line_segs.is_empty() {
             skipped_unlined = true;
             if pi == start_para && start_box > 0 {
-                emptied_end = previous.end;
+                emptied_end = previous.end.map(|end| end.saturating_sub(skipped_box));
             }
             skipped_box = skipped_box.saturating_add(new_float_table_box(&paragraphs[pi]));
             continue;
@@ -10532,7 +10536,8 @@ pub(crate) fn recalculate_section_vpos_with_start(
                 .checked_sub(1)
                 .map(|host| float_table_box(&paragraphs[host]))
                 .is_some_and(|height| {
-                    height > 0 && i64::from(current_start) - i64::from(next_vpos) >= height
+                    let above = i64::from(next_vpos) - i64::from(previous_box);
+                    height > 0 && i64::from(current_start) - above >= height
                 });
         let retained_start = below_float_box
             || (pi == start_para
@@ -10771,7 +10776,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
         };
 
         // 다음 문단의 시작 vpos 계산 (이동 후 end = 저장 end + delta)
-        let flow_top = next_vpos;
+        let flow_top = next_vpos.saturating_add(skipped_box);
         if let Some(end) = orig_end {
             next_vpos = end.saturating_add(tail_delta);
         }
