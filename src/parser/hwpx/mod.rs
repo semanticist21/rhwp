@@ -212,7 +212,7 @@ impl crate::model::bin_data::BinDataResolver for HwpxBinResolver {
         match reader.raw_deflated_entry(key) {
             Some(entry) if entry.uncompressed_size <= MAX_BIN_DATA_BYTES as u64 => {
                 *budget = budget.saturating_sub(entry.compressed_bytes.len());
-                BinDataProbe::Inflate(BinDataInflate::zip(entry))
+                BinDataProbe::Inflate(Box::new(BinDataInflate::zip(entry)))
             }
             _ => {
                 let size = reader

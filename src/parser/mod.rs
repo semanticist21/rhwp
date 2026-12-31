@@ -2451,10 +2451,8 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
         *budget = budget.saturating_sub(raw.as_ref().map_or(0, Vec::len));
         match raw {
             Err(_) => BinDataProbe::Known { damaged: true },
-            Ok(raw) if self.is_compressed(key) => BinDataProbe::Inflate(BinDataInflate::hwp(
-                raw,
-                self.password,
-                damaged_bin_data::is_stored,
+            Ok(raw) if self.is_compressed(key) => BinDataProbe::Inflate(Box::new(
+                BinDataInflate::hwp(raw, self.password, damaged_bin_data::is_stored),
             )),
             Ok(_) => BinDataProbe::Known { damaged: false },
         }

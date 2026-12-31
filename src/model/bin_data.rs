@@ -300,7 +300,7 @@ impl BinDataStates {
 #[doc(hidden)]
 pub enum BinDataProbe {
     Known { damaged: bool },
-    Inflate(BinDataInflate),
+    Inflate(Box<BinDataInflate>),
 }
 
 /// 압축된 원본을 앞에서부터 읽는다. 암호 문서면 읽는 만큼만 복호화한다.

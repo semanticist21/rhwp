@@ -18,7 +18,7 @@ use crate::model::style::HeadType;
 #[derive(Default)]
 pub struct BinDataCheck {
     queue: VecDeque<BinDataBytes>,
-    current: Option<BinDataInflate>,
+    current: Option<Box<BinDataInflate>>,
     lost: Vec<String>,
 }
 
