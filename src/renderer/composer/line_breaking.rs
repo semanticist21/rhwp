@@ -10289,17 +10289,28 @@ pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32>
 ///
 /// [`owns_place_below`]: crate::renderer::float_placement::owns_place_below
 fn float_table_box(para: &Paragraph) -> i64 {
+    table_boxes(para, |table| {
+        crate::renderer::float_placement::owns_place_below(para, table)
+    })
+}
+
+/// 이 세션에서 넣은 띄운 표만의 상자 높이. 연 파일의 표는 세지 않아 그 문서의 저장 자리가 그대로 남는다.
+fn new_float_table_box(para: &Paragraph) -> i32 {
+    let height = table_boxes(para, |table| {
+        table.loaded_frame.is_none()
+            && crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+    });
+    i32::try_from(height).unwrap_or(i32::MAX)
+}
+
+fn table_boxes(para: &Paragraph, owns: impl Fn(&crate::model::table::Table) -> bool) -> i64 {
     (para.controls.iter())
         .filter_map(|control| match control {
-            Control::Table(table)
-                if crate::renderer::float_placement::owns_place_below(para, table) =>
-            {
-                Some(
-                    i64::from(table.common.height)
-                        + i64::from(table.outer_margin_top)
-                        + i64::from(table.outer_margin_bottom),
-                )
-            }
+            Control::Table(table) if owns(table) => Some(
+                i64::from(table.common.height)
+                    + i64::from(table.outer_margin_top)
+                    + i64::from(table.outer_margin_bottom),
+            ),
             _ => None,
         })
         .sum()
@@ -10315,10 +10326,15 @@ pub(crate) fn recalculate_section_vpos_with_start(
     is_hwp3_variant: bool,
 ) {
     let previous = start.previous;
-    let start_stored_end = previous.end;
     if paragraphs.is_empty() || start_para >= paragraphs.len() {
         return;
     }
+    // 이 세션에서 띄운 표가 든 문단은 줄이 문단 위끝에 적히고 표 높이는 들지 않는다. 뒤 문단은 표만큼 더 내린다.
+    let start_box = match &ignore_reset_range {
+        Some(range) if range.contains(&start_para) => 0,
+        _ => new_float_table_box(&paragraphs[start_para]),
+    };
+    let start_stored_end = (previous.end).map(|end| end.saturating_add(start_box));
     // 한컴은 위에서 넣은 내용만큼 뒤 쪽을 다시 흘린다. 편집으로 옮긴 줄이 본문 바닥을 넘으면
     // 그 뒤 저장 쪽 원점(되감김)은 옛 쪽 경계일 뿐이므로 보존하지 않고 흐름에 잇는다.
     // 바닥 안에 머문 이동은 옛 경계가 그대로 맞으므로 종전처럼 보존한다.
@@ -10396,6 +10412,10 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut prev_delta: i32 = 0;
     // 직전 줄 보유 문단과 현재 문단 사이에 저장 줄이 없는 문단이 있었는가.
     let mut skipped_unlined = false;
+    // 건너뛴 문단에 이 세션에서 띄운 표가 있으면 그 상자 높이. 새로 잇는 뒤 문단은 그만큼 내려간다.
+    let mut skipped_box = 0i32;
+    // 그런 표만 남아 줄이 없어진 편집 문단의 편집 전 저장 끝.
+    let mut emptied_end: Option<i32> = None;
     // start_para 에서 이어지는 변조 구간 안인가 — 구간 뒤 첫 원본 문단에서 false 가 된다.
     let mut in_start_run = true;
     // 이번 재계산에서 바닥을 넘겨 흐름에 이은 첫 저장 쪽 원점의 편집 이동량.
@@ -10424,6 +10444,10 @@ pub(crate) fn recalculate_section_vpos_with_start(
     for pi in start_para..paragraphs.len() {
         if paragraphs[pi].line_segs.is_empty() {
             skipped_unlined = true;
+            if pi == start_para && start_box > 0 {
+                emptied_end = previous.end;
+            }
+            skipped_box = skipped_box.saturating_add(new_float_table_box(&paragraphs[pi]));
             continue;
         }
 
@@ -10571,7 +10595,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
             let stored_prev_end = if prev_idx == Some(start_para) && !is_ignored(start_para) {
                 start_stored_end.or(orig_prev_end)
             } else {
-                orig_prev_end
+                emptied_end.or(orig_prev_end)
             };
             stored_prev_end.map_or(0, |end| next_vpos - end)
         } else if para_modified || prev_modified {
@@ -10613,6 +10637,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
                 .saturating_add(gap)
                 .saturating_add(occupied)
                 .saturating_add(band_lead)
+                .saturating_add(skipped_box)
                 - current_start
         } else {
             // 미변조 연속 경계 — 직전 delta 캐리로 기존 간격을 정확히 보존.
@@ -10657,6 +10682,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
             prev_delta = restore_shift;
             prev_idx = Some(pi);
             skipped_unlined = false;
+            (skipped_box, emptied_end) = (0, None);
             in_start_run = false;
             restoring = Some(restore_shift);
             continue;
@@ -10743,21 +10769,23 @@ pub(crate) fn recalculate_section_vpos_with_start(
         };
 
         // 다음 문단의 시작 vpos 계산 (이동 후 end = 저장 end + delta)
+        let flow_top = next_vpos;
         if let Some(end) = orig_end {
             next_vpos = end.saturating_add(tail_delta);
         }
-        // 띄운 표가 든 문단에 글을 쓰면 그 줄은 문단 위끝에 적히고 표 높이는 들지 않는다. 뒤 문단은 표만큼 더 내린다.
-        if pi == start_para && !is_ignored(pi) {
-            let height = float_table_box(&paragraphs[pi]);
-            next_vpos = next_vpos.saturating_add(i32::try_from(height).unwrap_or(i32::MAX));
-        }
         orig_prev_first = Some(orig_first);
         orig_prev_end = orig_end;
+        if pi == start_para && start_box > 0 {
+            next_vpos = next_vpos.saturating_add(start_box);
+            // 편집 전에 줄이 없던 문단은 표만 차지했다.
+            orig_prev_end = Some(flow_top.saturating_add(start_box));
+        }
         prev_modified = para_modified;
         prev_restored = false;
         prev_delta = tail_delta;
         prev_idx = Some(pi);
         skipped_unlined = false;
+        (skipped_box, emptied_end) = (0, None);
         if !para_modified {
             in_start_run = false;
             // The stored end and flow end now agree. Every following

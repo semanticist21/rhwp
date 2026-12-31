@@ -596,25 +596,44 @@ fn typing_right_after_a_pasted_table_keeps_the_text_below_it() {
     }
 }
 
-/// 문단 끝에 붙이면 캐럿이 표가 든 문단에 남는다. 이어 쓴 글과 그 아래 문단도 표 아래에 저장된다.
+/// 문단 끝에 붙이면 캐럿이 표가 든 문단에 남는다. 거기서 글을 쓰고 지우고 문단을 나눠도 아래 문단은 표 아래에 저장된다.
 #[test]
-fn typing_in_the_pasted_tables_paragraph_keeps_the_next_text_below_it() {
-    for rows in [3, 60, 97] {
-        let mut core = with_text("갑을뒷");
-        core.split_paragraph_native(0, 0, 2, None).expect("split");
-        core.paste_html_native(0, 0, 2, &long(rows)).expect("paste");
-        let next = |core: &DocumentCore| {
-            let paragraphs = &core.document().sections[0].paragraphs;
-            let next = paragraphs.iter().find(|para| para.text.contains('뒷'));
-            next.expect("para").line_segs[0].vertical_pos
+fn editing_the_pasted_tables_paragraph_keeps_the_next_text_below_it() {
+    let next = |core: &DocumentCore| {
+        let paragraphs = &core.document().sections[0].paragraphs;
+        let next = paragraphs.iter().find(|para| para.text.contains('뒷'));
+        next.expect("para").line_segs[0].vertical_pos
+    };
+    for (rows, copies) in [(3, 1), (60, 1), (97, 1), (3, 2)] {
+        let pasted = || {
+            let mut core = with_text("갑을뒷");
+            core.split_paragraph_native(0, 0, 2, None).expect("split");
+            core.paste_html_native(0, 0, 2, &long(rows).repeat(copies))
+                .expect("paste");
+            core
         };
+        let mut core = pasted();
         let before = next(&core);
-        for typed in 1..=2 {
-            let case = format!("{rows}행 {typed}글자");
-            core.insert_text_native(0, 1, 0, "ㅋ").expect("type");
-            assert_eq!(next(&core), before + 1600, "{case}");
-            assert_rows(&core, rows, 1, &case);
-        }
+        let check = |core: &DocumentCore, lines: i32, step: &str| {
+            let case = format!("{rows}행 표 {copies}개 {step}");
+            assert_eq!(next(core), before + 1600 * lines, "{case}");
+            assert_rows(core, rows, copies, &case);
+        };
+        core.insert_text_native(0, 1, 0, "ㅋ").expect("type");
+        check(&core, 1, "한 글자");
+        core.insert_text_native(0, 1, 1, "ㅋ").expect("type");
+        check(&core, 1, "두 글자");
+        core.split_paragraph_native(0, 1, 2, None).expect("split");
+        check(&core, 2, "글자와 엔터");
+
+        let mut core = pasted();
+        core.insert_text_native(0, 1, 0, "ㅋ").expect("type");
+        core.delete_text_native(0, 1, 0, 1).expect("delete");
+        check(&core, 0, "쓰고 지움");
+
+        let mut core = pasted();
+        core.split_paragraph_native(0, 1, 0, None).expect("split");
+        check(&core, 1, "엔터");
     }
 }
 
