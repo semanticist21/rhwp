@@ -4805,6 +4805,7 @@ impl DocumentCore {
         self.canvas_metrics = None;
         self.render_normalization.text_reflowed_tables.clear();
         self.bump_bin_data_epoch();
+        self.capture_loaded_table_frames();
         self.rebuild_derived_state();
         self.capture_loaded_source_frames();
     }

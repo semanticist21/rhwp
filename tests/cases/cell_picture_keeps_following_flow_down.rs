@@ -218,14 +218,15 @@ fn pages_pushed_by_a_growing_table_break_alike_after_reopening() {
         else {
             panic!("표");
         };
-        let to_content = table.common.height - table.cells[0].height;
-        let delta = growth.map_or(1000, |growth| to_content + growth);
+        let height = growth.map_or(table.cells[0].height + 1000, |growth| {
+            table.common.height + growth
+        });
         let (pages, before) = (doc.page_count(), body_flow(&doc));
         doc.resize_table_cells_by_cell_path_native(
             0,
             para,
             &[(control, 0, 0)],
-            &format!("[{{\"cellIdx\":0,\"heightDelta\":{delta}}}]"),
+            &format!("[{{\"cellIdx\":0,\"height\":{height}}}]"),
         )
         .expect("칸 키우기");
         let moved = body_flow(&doc)
