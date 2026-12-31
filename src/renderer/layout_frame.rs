@@ -1333,14 +1333,14 @@ mod tests {
     /// fails if the pitch is ever applied to the wrong coordinate system.
     ///
     /// The contrast is one misaligned full column width with a one-unit left
-    /// paragraph margin. Native first truncates the full width `1002 → 1000`,
-    /// then applies the margin, producing `1..1000`. It does not independently
-    /// snap those post-margin edges to `4..1000`. An explicit `content()` range
+    /// paragraph margin. Native first truncates the full width `10002 → 10000`,
+    /// then applies the margin, producing `1..10000`. It does not independently
+    /// snap those post-margin edges to `4..10000`. An explicit `content()` range
     /// is published exactly as stated; a cell width handed over in pixels
-    /// (`content_width_px`) takes the same full-width truncation `1002 → 1000`
+    /// (`content_width_px`) takes the same full-width truncation `10002 → 10000`
     /// that Hancom applies to stored cell rows (#7412).
     fn the_column_solver_quantizes_before_paragraph_margins() {
-        let misaligned = 1..1_002;
+        let misaligned = 1..10_002;
         let column = ParagraphBox::column(misaligned.clone());
         let content = ParagraphBox::content(misaligned.clone());
 
@@ -1348,7 +1348,7 @@ mod tests {
         assert_eq!(column.effective(), misaligned);
         assert_eq!(
             content.effective(),
-            1..1_002,
+            1..10_002,
             "a content box is published exactly as the caller stated it"
         );
 
@@ -1360,20 +1360,20 @@ mod tests {
         assert_eq!(carved(&content), vec![misaligned.clone()]);
 
         // The production body constructor owns the column-solver quantization.
-        let body = ParagraphBox::body(1_002.0, 1.0, 0.0, crate::renderer::HWPUNIT_PER_INCH);
-        assert_eq!(body.effective(), 1..1_000);
-        assert_eq!(carved(&body), vec![1..1_000]);
-        let cell = ParagraphBox::content_width_px(1_002.0, crate::renderer::HWPUNIT_PER_INCH);
+        let body = ParagraphBox::body(10_002.0, 1.0, 0.0, crate::renderer::HWPUNIT_PER_INCH);
+        assert_eq!(body.effective(), 1..10_000);
+        assert_eq!(carved(&body), vec![1..10_000]);
+        let cell = ParagraphBox::content_width_px(10_002.0, crate::renderer::HWPUNIT_PER_INCH);
         assert_eq!(
             cell.effective(),
-            0..1_000,
+            0..10_000,
             "content_width_px() truncates the full cell width to the 4-unit grid (#7412)"
         );
-        assert_eq!(carved(&cell), vec![0..1_000]);
+        assert_eq!(carved(&cell), vec![0..10_000]);
 
         // Withholding the origin still changes only the origin.
         let width_only = ParagraphBox::column(misaligned).with_derivable_origin(false);
-        assert_eq!(width_only.effective(), 0..1_001);
+        assert_eq!(width_only.effective(), 0..10_001);
     }
 
     /// The snap must be total over its whole domain, including the two points
