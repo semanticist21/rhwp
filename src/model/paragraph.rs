@@ -1490,41 +1490,25 @@ impl Paragraph {
         if count == 0 {
             return 0;
         }
-        let slots = CTRL_CHAR_CODE_UNITS * count as u32;
-        let char_count = self.char_count.saturating_sub(slots);
-        // 이력은 저장 원문 줄까지 함께 옮긴다.
-        let mut tracking = self.tracking.take();
-        if let Some(tracking) = &mut tracking {
-            tracking.delete(0, slots);
-        }
         self.detach_leading_definitions(count);
-        self.tracking = tracking;
-        self.char_count = char_count;
         count
     }
 
     /// 맨 앞 정의 `count`개를 컨트롤 자료와 함께 떼고 그 자리를 거둔다.
     fn detach_leading_definitions(&mut self, count: usize) -> Vec<(Control, Option<Vec<u8>>)> {
         self.align_ctrl_data_records();
-        let definitions = self
-            .controls
-            .drain(..count)
-            .zip(self.ctrl_data_records.drain(..count))
-            .collect();
-        for range in &mut self.field_ranges {
-            range.control_idx -= count;
-        }
         // 파일에서 읽은 HWPX 첫 문단의 줄 시작은 정의 자리 일부를 세지 않는 축이다(#5961).
         // 정의를 떼면 그 차이가 없어지므로 HWP5 축으로 올린 뒤 정의 자리를 거둔다.
         let axis_shift = std::mem::take(&mut self.hwpx_axis_shift);
         for seg in &mut self.line_segs {
             seg.text_start += axis_shift;
         }
-        self.release_leading_extended_control_slots(count);
-        self.control_mask =
-            Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
-        self.forget_para_text_if_emptied();
-        definitions
+        (0..count)
+            .map(|_| {
+                let record = self.ctrl_data_records[0].take();
+                (self.take_control(0), record)
+            })
+            .collect()
     }
 
     /// 선행 확장 제어문자가 들어갈 만큼 첫 텍스트 앞 스트림 좌표를 확보한다.
@@ -1548,54 +1532,6 @@ impl Paragraph {
         }
 
         self.open_stream(existing_room, shift);
-    }
-
-    /// [`Self::reserve_leading_extended_control_slots`] 의 역연산 — 떼어낸 선행 확장
-    /// 제어문자의 자리를 첫 텍스트 앞에서 거둔다.
-    ///
-    /// 자리를 남기면 `char_offsets` 만 그만큼 뒤로 밀린 채 남는다. 다른 문단에 병합하면
-    /// `char_count`(텍스트 + 남은 컨트롤로 다시 셈)보다 뒤의 글자가 줄 밖으로 밀려
-    /// 그려지지 않는다.
-    ///
-    /// 호출 전에 제어문자를 `controls` 에서 빼고, 뺀 선두 연속 개수를 넘긴다. 선행 공간이
-    /// 그보다 작으면 있는 만큼만 거둔다.
-    pub(crate) fn release_leading_extended_control_slots(&mut self, control_count: usize) {
-        let released = u32::try_from(control_count)
-            .unwrap_or(u32::MAX)
-            .saturating_mul(8)
-            .min(self.char_offsets.first().copied().unwrap_or(0));
-        if released == 0 {
-            return;
-        }
-
-        // 거둔 자리 안에서 시작한 글자모양 중 첫 글자에 닿는 마지막 것만 남긴다.
-        if let Some(first_kept) = self
-            .char_shapes
-            .iter()
-            .rposition(|cs| cs.start_pos <= released)
-        {
-            self.char_shapes.drain(..first_kept);
-        }
-        for cs in &mut self.char_shapes {
-            cs.start_pos = cs.start_pos.saturating_sub(released);
-        }
-        for rt in &mut self.range_tags {
-            rt.start = rt.start.saturating_sub(released);
-            rt.end = rt.end.saturating_sub(released);
-        }
-        if let Some(tracking) = &mut self.tracking {
-            tracking.map(|pos| pos.saturating_sub(released));
-        }
-        for mark in &mut self.markpen_marks {
-            if let Some(pos) = &mut mark.utf16_pos {
-                *pos = pos.saturating_sub(released);
-            }
-        }
-        for seg in &mut self.line_segs {
-            seg.text_start = seg.text_start.saturating_sub(released);
-        }
-        self.each_stream_pos(|pos| *pos = pos.saturating_sub(released));
-        self.char_count = self.char_count.saturating_sub(released);
     }
 
     /// 구역 첫 자리에 들어서는 문단(`self`)이 밀려난 옛 첫 문단에서 구역 시작을 넘겨받는다.
@@ -3300,7 +3236,7 @@ impl Paragraph {
                     end_char_idx: fr.end_char_idx.min(split_pos),
                     ..fr.clone()
                 });
-            } else if moves[fr.control_idx] {
+            } else if moves.get(fr.control_idx).copied().unwrap_or(true) {
                 // 완전히 새 문단 쪽 → 인덱스 조정 후 이관 (control_idx는 5-2에서 리매핑)
                 new_field_ranges.push(FieldRange {
                     start_char_idx: fr.start_char_idx - split_pos,
@@ -3316,8 +3252,8 @@ impl Paragraph {
                     begin_id_ref: field_id,
                     field_id: fr.end_field_id,
                     begin_ctrl_id: ctrl_id,
-                    memo_index: match &self.controls[fr.control_idx] {
-                        Control::Field(field) => {
+                    memo_index: match self.controls.get(fr.control_idx) {
+                        Some(Control::Field(field)) => {
                             crate::parser::body_text::field_end_identity(field).1
                         }
                         _ => 0,
