@@ -608,7 +608,8 @@ fn extend_clipped_cell_horizontal_clip_to_nested_table_borders(
         };
         let table_left = table_node.bbox.x;
         let table_right = table_node.bbox.x + table_node.bbox.width;
-        // [#5587] 부모 셀보다 넓게 저장된 중첩표는 clip 확장 대상이 아니다.
+        // [#5587] 칸의 오른쪽 테두리를 넘어간 안쪽 표는 clip 확장 대상이 아니다. 칸보다 좁아도 안 여백만큼 밀려
+        // 넘어가면 한컴 2024는 칸의 테두리에서 자른다(칸 20000, 안쪽 표 19928, 보이는 끝 20000).
         // [#6861] 단, **저장 사다리가 그 폭만큼 자리를 잡아 준** 경우는 예외다 —
         // 한글도 그때는 부모 경계를 넘겨 그린다(위 헬퍼의 판별).
         let ladder_reserved = cell_meta
@@ -620,10 +621,9 @@ fn extend_clipped_cell_horizontal_clip_to_nested_table_borders(
             });
         // 사다리가 잡아 준 자리라도 본문 우단을 넘어서까지 열어 주지는 않는다.
         let ladder_reserved = ladder_reserved
-            && table_node.bbox.x + table_node.bbox.width
-                <= ladder_reserved_clip_right_limit + NESTED_OVER_WIDE_EPSILON_PX;
-        let over_wide = table_node.bbox.width > host_clip_width + NESTED_OVER_WIDE_EPSILON_PX
-            && !ladder_reserved;
+            && table_right <= ladder_reserved_clip_right_limit + NESTED_OVER_WIDE_EPSILON_PX;
+        let over_wide =
+            table_right > host_clip_right + NESTED_OVER_WIDE_EPSILON_PX && !ladder_reserved;
         let mut found_outer_vertical_border = false;
 
         if !over_wide {

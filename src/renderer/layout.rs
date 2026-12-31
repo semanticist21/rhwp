@@ -10062,7 +10062,7 @@ impl LayoutEngine {
         (*inner, cell)
     }
 
-    /// 칸 안 글 앞/뒤 표 가운데 쪽·종이 기준으로 놓이는 표의 (칸 밖에 그리는가, 본체 왼끝, 본체 위끝).
+    /// 칸을 떠나는 표와 쪽·종이 기준으로 놓이는 글 앞/뒤 표의 (칸 밖에 그리는가, 본체 왼끝, 본체 위끝).
     /// `overlay_top`은 문단 기준 표의 바깥 상자 위끝이다. 도형·그림과 같은 기준을 쓴다.
     pub(crate) fn nested_page_table_origin(
         &self,
@@ -10075,12 +10075,15 @@ impl LayoutEngine {
         let common = &table.common;
         let paragraph = common.vert_rel_to == VertRelTo::Para;
         let on_page = matches!(common.horz_rel_to, HorzRelTo::Paper | HorzRelTo::Page);
+        // '쪽 영역 안으로 제한'을 끈 자리차지 표도 칸을 떠나 표를 둔 바깥 문단에서 잰다.
+        let leaves_cell = crate::renderer::float_placement::unrestricted_cell_float(common);
         if common.treat_as_char
-            || !matches!(
-                common.text_wrap,
-                TextWrap::BehindText | TextWrap::InFrontOfText
-            )
-            || (paragraph && !on_page)
+            || !(leaves_cell
+                || matches!(
+                    common.text_wrap,
+                    TextWrap::BehindText | TextWrap::InFrontOfText
+                ))
+            || (paragraph && !on_page && !leaves_cell)
         {
             return None;
         }
@@ -10091,6 +10094,9 @@ impl LayoutEngine {
             * self.render_table_width_scale(table);
         if let Some((x, y)) = self.cell_object_host_origin(common, width) {
             return Some((true, x + left, y + top));
+        }
+        if leaves_cell {
+            return None;
         }
         let (page, paper) = self.cell_object_reference_rects(common, cell_node, inner);
         let across = match common.horz_rel_to {

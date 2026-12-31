@@ -7,12 +7,15 @@
 use rhwp::document_core::DocumentCore;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
-/// 안쪽 표의 세로줄 자리와 가로줄이 보이는 오른쪽 끝(HWPUNIT).
-fn inner_table(core: &DocumentCore) -> (Vec<f64>, f64) {
-    fn walk(node: &RenderNode, tables: usize, clip: f64, out: &mut (Vec<f64>, f64)) {
+/// 안쪽 표의 세로줄 자리, 가로줄이 보이는 오른쪽 끝, 바깥 표와 안쪽 표의 윗줄 자리(HWPUNIT).
+fn inner_table(core: &DocumentCore) -> (Vec<f64>, f64, [f64; 2]) {
+    fn walk(node: &RenderNode, tables: usize, clip: f64, out: &mut (Vec<f64>, f64, [f64; 2])) {
         let (mut tables, mut clip) = (tables, clip);
         match &node.node_type {
-            RenderNodeType::Table(_) => tables += 1,
+            RenderNodeType::Table(_) => {
+                out.2[tables] = node.bbox.y * 75.0;
+                tables += 1;
+            }
             RenderNodeType::TableCell(cell) if cell.clip => {
                 clip = clip.min((node.bbox.x + node.bbox.width) * 75.0)
             }
@@ -29,7 +32,7 @@ fn inner_table(core: &DocumentCore) -> (Vec<f64>, f64) {
             walk(child, tables, clip, out);
         }
     }
-    let mut out = (Vec::new(), 0.0);
+    let mut out = (Vec::new(), 0.0, [0.0; 2]);
     walk(
         &core.build_page_render_tree(0).unwrap().root,
         0,
@@ -43,38 +46,61 @@ fn inner_table(core: &DocumentCore) -> (Vec<f64>, f64) {
 
 #[test]
 fn a_nested_table_wider_than_its_cell_keeps_its_width_and_is_cut_at_the_cell() {
-    // (문서, 안쪽 표의 세로줄, 가로줄이 보이는 끝)
-    let cases: [(&str, &[f64], f64); 6] = [
-        ("flt-105-0-0", &[9295.0, 19250.0, 29216.0], 28650.0),
+    // (문서, 안쪽 표의 세로줄, 가로줄이 보이는 끝, 바깥 표와 안쪽 표의 윗줄)
+    let cases: [(&str, &[f64], f64, [f64; 2]); 6] = [
+        (
+            "flt-105-0-0",
+            &[9295.0, 19250.0, 29216.0],
+            28650.0,
+            [11651.0, 11939.0],
+        ),
         (
             "inl-105-600-600",
             &[9895.0, 10494.0, 20449.0, 21049.0, 31015.0, 31615.0],
             29250.0,
+            [11651.0, 12538.0],
         ),
         (
             "sq-150-0-600",
             &[9295.0, 9895.0, 24119.0, 24719.0, 38955.0, 39555.0],
             28650.0,
+            [11651.0, 11939.0],
         ),
-        ("flt-300-600-0", &[9895.0, 38355.0, 66815.0], 29250.0),
-        ("wb-flt-150", &[29288.0, 43513.0, 57737.0], 48640.0),
-        ("free-150-0-0", &[8647.0, 22872.0, 37096.0], 37120.0),
+        (
+            "flt-300-600-0",
+            &[9895.0, 38355.0, 66815.0],
+            29250.0,
+            [11651.0, 12538.0],
+        ),
+        (
+            "wb-flt-150",
+            &[29288.0, 43513.0, 57737.0],
+            48640.0,
+            [11651.0, 11939.0],
+        ),
+        (
+            "free-150-0-0",
+            &[8647.0, 22872.0, 37096.0],
+            37120.0,
+            [14816.0, 11651.0],
+        ),
     ];
     let mut wrong = Vec::new();
-    for (name, lines, end) in cases {
+    for (name, lines, end, tops) in cases {
         let path = format!(
             "{}/tests/fixtures/wide_nested_table/{name}.hwpx",
             env!("CARGO_MANIFEST_DIR")
         );
         let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
         let mut check = |when: &str, core: &DocumentCore| {
-            let (found, visible) = inner_table(core);
+            let (found, visible, top) = inner_table(core);
             if found.len() != lines.len()
                 || found.iter().zip(lines).any(|(a, b)| (a - b).abs() > 40.0)
                 || (visible - end).abs() > 40.0
+                || top.iter().zip(&tops).any(|(a, b)| (a - b).abs() > 40.0)
             {
                 wrong.push(format!(
-                    "{name} {when}: {found:.0?} 끝 {visible:.0}, 한컴 {lines:?} 끝 {end}"
+                    "{name} {when}: {found:.0?} 끝 {visible:.0} 위 {top:.0?}, 한컴 {lines:?} 끝 {end} 위 {tops:?}"
                 ));
             }
         };
