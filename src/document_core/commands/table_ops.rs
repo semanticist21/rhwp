@@ -97,25 +97,33 @@ pub(super) fn equalize_answer(
 }
 
 /// 한컴은 합치기로 셀이 시작하지 않게 된 행을 바로 지운다(한글 2024). 셀이 없는 열은 한컴이 저장한
-/// 문서에도 흔하므로 두고, 여러 행과 열을 모두 합친 표만 열도 하나로 줄인다(#9803).
+/// 문서에도 흔하므로 두고, 모든 행이 표 너비의 셀 하나가 된 표만 열도 하나로 줄인다(#9803, 한글 2024에서 3×3 표의
+/// 행을 하나씩 합치고, 한 줄뿐인 1×3 표를 합쳐 확인).
 /// 공개 Table::merge_cells/split_cell 모델 API의 기존 격자 계약은 유지한다.
 pub(super) fn collapse_merged_grid(
     table: &mut crate::model::table::Table,
     (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
 ) {
-    let whole = table.cells.len() == 1
-        && table.row_count > 1
-        && start_row == 0
-        && start_col == 0
-        && end_row + 1 == table.row_count
-        && end_col + 1 == table.col_count;
+    let columns = table.col_count;
+    let one_column = columns > 1
+        && (start_col, end_col + 1) == (0, columns)
+        && (table.cells.iter()).all(|cell| (cell.col, cell.col_span) == (0, columns));
     table.remove_rows_without_cells(start_row..end_row + 1);
-    if whole {
-        table.col_count = 1;
-        table.cells[0].col_span = 1;
-        table.rebuild_grid();
+    if one_column {
         let zones = table.zone_areas();
-        table.place_zones(zones);
+        table.col_count = 1;
+        for cell in &mut table.cells {
+            cell.col_span = 1;
+        }
+        table.rebuild_grid();
+        // 셀의 일부만 덮던 이전 판의 영역은 적을 자리가 없다.
+        table.place_zones(zones.into_iter().map(|[top, left, bottom, right]| {
+            if (left, right) == (0, columns) {
+                [top, 0, bottom, 1]
+            } else {
+                [0; 4]
+            }
+        }));
     }
 }
 
@@ -489,12 +497,19 @@ impl DocumentCore {
         col_idx: u16,
         right: bool,
     ) -> Result<String, HwpError> {
-        let (row_count, col_count) = self.mutate_table_structure(
-            section_idx,
-            parent_para_idx,
-            control_idx,
-            super::border_paint_structure::StructureEdit::InsertColumn(col_idx, right),
-        )?;
+        let path = [(control_idx, 0, 0)];
+        let measurer = self.table_content_measurer();
+        let heights = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
+        let edit = super::border_paint_structure::StructureEdit::InsertColumn(col_idx, right);
+        let (row_count, col_count) =
+            self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
+        // 새 칸에 걸친 병합 셀은 넓어진다. 한글 2024는 그 글을 새 너비로 다시 짜고 줄이 준 만큼 표를 낮춘다.
+        let reflow = super::table_path_ops::Reflow::Lines(edit);
+        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        if !Self::reflow_targets(table, reflow).is_empty() {
+            self.reflow_body_cells(section_idx, parent_para_idx, control_idx, reflow);
+            self.settle_path_heights(section_idx, parent_para_idx, &path, &measurer, &heights);
+        }
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_table_host(section_idx, parent_para_idx);
@@ -534,6 +549,8 @@ impl DocumentCore {
             para: parent_para_idx,
             ctrl: control_idx,
         });
+        // 한글 2024는 줄을 지우면 바로 다시 계산한다. 셀 합치기는 다음에 글을 고칠 때까지 옛 값을 둔다.
+        self.recalculate_table_formulas(section_idx, parent_para_idx, control_idx, true)?;
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"rowCount\":{},\"colCount\":{}",
             row_count, col_count
@@ -554,6 +571,9 @@ impl DocumentCore {
             control_idx,
             super::border_paint_structure::StructureEdit::DeleteColumn(col_idx),
         )?;
+        // 지운 칸에 걸친 병합 셀은 좁아진다. 옛 너비의 줄이 남으면 글이 셀을 넘치고, 다시 열 때 그 줄의 너비로 셀을
+        // 넓힌다(`restore_stored_cell_frame_widths`).
+        self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_table_host(section_idx, parent_para_idx);
@@ -6829,9 +6849,11 @@ fn evaluate_formula_on_table(
             .and_then(|cell| cell.paragraphs.first())
             .and_then(|p| parse_cell_number(&p.text))
     };
-    let target_cell_idx = cells
-        .iter()
-        .position(|cell| cell.row as usize == target_row && cell.col as usize == target_col);
+    let position = |col: usize, row: usize| {
+        (cells.iter()).position(|cell| cell.row as usize == row && cell.col as usize == col)
+    };
+    let target_cell_idx = position(target_col, target_row);
+    let exists = |col: usize, row: usize| position(col, row).is_some();
 
     let ctx = crate::document_core::table_calc::TableContext {
         row_count,
@@ -6840,9 +6862,13 @@ fn evaluate_formula_on_table(
         current_col: target_col,
     };
 
-    let (result, references) =
-        crate::document_core::table_calc::evaluate_formula_with_cells(formula, &ctx, &get_cell)
-            .map_err(|e| HwpError::RenderError(format!("계산식 오류: {}", e)))?;
+    let (result, references) = crate::document_core::table_calc::evaluate_formula_with_cells(
+        formula,
+        &ctx,
+        &get_cell,
+        Some(&exists),
+    )
+    .map_err(|e| HwpError::RenderError(format!("계산식 오류: {}", e)))?;
     Ok((result, references, target_cell_idx))
 }
 

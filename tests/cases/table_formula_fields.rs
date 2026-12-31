@@ -82,11 +82,7 @@ fn retype(doc: &mut DocumentCore, name: &str, text: &str) {
 
 fn recalculate(doc: &mut DocumentCore) -> Value {
     let (pi, ci) = first_table(doc);
-    serde_json::from_str(
-        &doc.recalculate_table_formulas(0, pi, ci, None, true)
-            .unwrap(),
-    )
-    .unwrap()
+    serde_json::from_str(&doc.recalculate_table_formulas(0, pi, ci, true).unwrap()).unwrap()
 }
 
 /// 한/글 12.30이 `stale.hwpx`의 F1에 7을 치자 다시 계산해 저장한 결과(`cprobe1-hc.hwpx`).
@@ -310,8 +306,7 @@ fn set_formula_writes_a_hancom_formula_field_that_survives_hwp_and_hwpx() {
     // 원본 셀을 고치면 결과가 따라온다.
     doc.insert_text_in_cell_native(0, pi, ci, 0, 0, 2, "0")
         .unwrap();
-    doc.recalculate_table_formulas(0, pi, ci, None, true)
-        .unwrap();
+    doc.recalculate_table_formulas(0, pi, ci, true).unwrap();
     assert_eq!(cell(&doc, "D1").1, "150");
     assert_eq!(cell(&doc, "E1").1, "50.00");
 
@@ -357,14 +352,12 @@ fn typing_after_a_result_stays_outside_and_removal_keeps_the_text() {
     doc.insert_text_in_cell_native(0, pi, ci, 2, 0, 1, "9")
         .unwrap();
     assert_eq!(cell(&doc, "C1").1, "39");
-    doc.recalculate_table_formulas(0, pi, ci, None, true)
-        .unwrap();
+    doc.recalculate_table_formulas(0, pi, ci, true).unwrap();
     // D1은 C1의 계산식 결과 3을 읽는다.
     assert_eq!(cell(&doc, "D1").1, "6");
     doc.insert_text_in_cell_native(0, pi, ci, 0, 0, 1, "0")
         .unwrap();
-    doc.recalculate_table_formulas(0, pi, ci, None, true)
-        .unwrap();
+    doc.recalculate_table_formulas(0, pi, ci, true).unwrap();
     assert_eq!(cell(&doc, "C1").1, "129");
     assert_eq!(cell(&doc, "D1").1, "24");
 
@@ -375,8 +368,7 @@ fn typing_after_a_result_stays_outside_and_removal_keeps_the_text() {
     assert_eq!(formula_commands(&doc), ["=SUM(LEFT)??%g,;;12"]);
     doc.insert_text_in_cell_native(0, pi, ci, 1, 0, 1, "0")
         .unwrap();
-    doc.recalculate_table_formulas(0, pi, ci, None, true)
-        .unwrap();
+    doc.recalculate_table_formulas(0, pi, ci, true).unwrap();
     assert_eq!(cell(&doc, "C1").1, "309");
     assert_eq!(cell(&doc, "D1").1, "24");
 }
@@ -389,8 +381,7 @@ fn wildcard_formulas_ending_in_a_question_mark_keep_their_formula() {
     assert_eq!(formula_commands(&doc), ["=A?+B???%g,;;3"]);
     doc.insert_text_in_cell_native(0, pi, ci, 0, 0, 1, "0")
         .unwrap();
-    doc.recalculate_table_formulas(0, pi, ci, Some(0), true)
-        .unwrap();
+    doc.recalculate_table_formulas(0, pi, ci, true).unwrap();
     assert_eq!(cell(&doc, "C1").1, "12");
     let hwpx = doc.export_hwpx_native().unwrap();
     let reopened = DocumentCore::from_bytes(&hwpx).unwrap();
@@ -453,8 +444,7 @@ fn split_formula_result_roundtrips_and_rejoins_when_a_source_changes() {
         .unwrap();
     doc.split_paragraph_in_cell_native(0, pi, ci, 2, 0, 1, None)
         .unwrap();
-    doc.recalculate_table_formulas(0, pi, ci, Some(2), true)
-        .unwrap();
+    doc.recalculate_table_formulas(0, pi, ci, true).unwrap();
     for bytes in [
         doc.export_hwp_native().unwrap(),
         doc.export_hwpx_native().unwrap(),
@@ -473,14 +463,14 @@ fn split_formula_result_roundtrips_and_rejoins_when_a_source_changes() {
             .insert_text_in_cell_native(0, pi, ci, 3, 0, 1, "Y")
             .unwrap();
         reopened
-            .recalculate_table_formulas(0, pi, ci, Some(3), true)
+            .recalculate_table_formulas(0, pi, ci, true)
             .unwrap();
         assert_eq!(cell(&reopened, "C1").1, "1");
         reopened
             .insert_text_in_cell_native(0, pi, ci, 0, 0, 3, "9")
             .unwrap();
         reopened
-            .recalculate_table_formulas(0, pi, ci, Some(0), true)
+            .recalculate_table_formulas(0, pi, ci, true)
             .unwrap();
         assert_eq!(cell(&reopened, "C1").1, "1032");
         assert_eq!(formula_commands(&reopened), ["=A1+B1??%g;;1032"]);
@@ -529,30 +519,90 @@ fn split_formula_edit_and_unwrap_preserve_surrounding_text() {
     }
 }
 
+/// 한글 2024(pc-1231g): 새 값이 저장된 마지막 결과와 다를 때만 셀 글을 바꾼다. 손으로 고친 결과를 읽는 식은 보이는 글을 쓴다.
 #[test]
-fn a_hand_edited_result_waits_for_its_own_source_cells() {
-    // 한/글 도움말: 손으로 고친 결과는 그 식이 쓰는 셀을 고칠 때까지 다시 계산하지 않는다.
-    let (mut doc, pi, ci) = new_table(&[&["1", "2", "", "5"]]);
-    doc.set_table_cell_formula(0, pi, ci, 2, "=A1+B1", "%g,")
-        .unwrap();
-    // 결과 3을 지운다.
-    doc.delete_text_in_cell_native(0, pi, ci, 2, 0, 0, 1)
-        .unwrap();
-    doc.recalculate_table_formulas(0, pi, ci, Some(2), true)
-        .unwrap();
-    assert_eq!(cell(&doc, "C1").1, "");
-    // 식이 쓰지 않는 D1을 고쳐도 그대로다.
-    doc.insert_text_in_cell_native(0, pi, ci, 3, 0, 1, "0")
-        .unwrap();
-    doc.recalculate_table_formulas(0, pi, ci, Some(3), true)
-        .unwrap();
-    assert_eq!(cell(&doc, "C1").1, "");
-    // 식이 쓰는 A1을 고치면 다시 계산한다.
-    doc.insert_text_in_cell_native(0, pi, ci, 0, 0, 1, "0")
-        .unwrap();
-    doc.recalculate_table_formulas(0, pi, ci, Some(0), true)
-        .unwrap();
-    assert_eq!(cell(&doc, "C1").1, "12");
+fn a_hand_edited_result_stays_until_the_formula_gives_another_value() {
+    let (mut doc, pi, ci) = new_table(&[&["1"], &["20"], &["300"], &[""], &[""], &[""]]);
+    for (index, formula) in [(3, "=SUM(A1:A3)"), (4, "=A4*2")] {
+        doc.set_table_cell_formula(0, pi, ci, index, formula, "%g")
+            .unwrap();
+    }
+    let edit = |doc: &mut DocumentCore, index: usize, old: usize, text: &str| {
+        // 첫 글자 뒤에 넣고 옛 글을 지워 계산식 필드 안에 남긴다.
+        let at = old.min(1);
+        doc.insert_text_in_cell_native(0, pi, ci, index, 0, at, text)
+            .unwrap();
+        for (from, count) in [(at + text.chars().count(), old - at), (0, at)] {
+            if count > 0 {
+                doc.delete_text_in_cell_native(0, pi, ci, index, 0, from, count)
+                    .unwrap();
+            }
+        }
+        doc.recalculate_table_formulas(0, pi, ci, true).unwrap();
+        (cell(doc, "A4").1, cell(doc, "A5").1)
+    };
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // A5를 손으로 고친 뒤 식이 안 쓰는 칸, 값이 그대로인 A1, 값이 바뀐 A1.
+    assert_eq!(edit(&mut doc, 4, 3, "777"), pair("321", "777"));
+    assert_eq!(edit(&mut doc, 5, 0, "글"), pair("321", "777"));
+    assert_eq!(edit(&mut doc, 0, 1, "01"), pair("321", "777"));
+    assert_eq!(edit(&mut doc, 0, 2, "12"), pair("332", "664"));
+    // A4를 손으로 고치면 A5는 보이는 글을 쓰고, 저장하고 다시 열어도 A4가 남는다.
+    assert_eq!(edit(&mut doc, 3, 3, "777"), pair("777", "1554"));
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let mut doc = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(first_table(&doc), (pi, ci));
+        assert_eq!(edit(&mut doc, 5, 1, "다른 글"), pair("777", "1554"));
+        assert_eq!(edit(&mut doc, 0, 2, "1"), pair("321", "642"));
+    }
+}
+
+/// 한글 2024(pc-1231g): 빈 칸이나 글 칸 하나는 0인 칸 하나로 세고, 범위 안에서는 건너뛴다. 범위에 숫자가 없으면
+/// AVERAGE만 오류다. C2만 5고 A2가 비었든 글이든 값이 같았다.
+#[test]
+fn list_functions_count_a_single_empty_cell_and_skip_it_in_a_range() {
+    let wrong = "잘못된 계산식";
+    for (formula, want) in [
+        ("=PRODUCT(A2)*5", "0"),
+        ("=COUNT(A2)*2", "2"),
+        ("=MIN(A2)+1", "1"),
+        ("=MAX(A2)+1", "1"),
+        ("=SUM(A2)+1", "1"),
+        ("=AVERAGE(A2)+1", "1"),
+        ("=AVG(A2)+1", "1"),
+        ("=C2/PRODUCT(A2)", wrong),
+        ("=C2/A2", wrong),
+        ("=SUM(A2,C2)*2", "10"),
+        ("=COUNT(A2,C2)", "2"),
+        ("=PRODUCT(A2,C2)", "0"),
+        ("=AVG(A2,C2)", "2.5"),
+        ("=MIN(A2,C2)", "0"),
+        ("=A2+1", "1"),
+        ("=SUM(A2:B2)", "0"),
+        ("=PRODUCT(A2:B2)", "0"),
+        ("=COUNT(A2:B2)", "0"),
+        ("=AVG(A2:B2)", "0"),
+        ("=MIN(A2:B2)", "0"),
+        ("=MAX(A2:B2)", "0"),
+        ("=PRODUCT(A2:B2)+1", "1"),
+        ("=MAX(A2:B2)+1", "1"),
+        ("=AVERAGE(A2:B2)", wrong),
+        ("=AVERAGE(A2:B2)+1", wrong),
+        ("=C2/SUM(A2:B2)", wrong),
+        ("=COUNT(A2:C2)", "1"),
+        ("=AVG(A2:C2)", "5"),
+        ("=PRODUCT(A2:C2)", "5"),
+    ] {
+        for text in ["", "가"] {
+            let (mut doc, pi, ci) = new_table(&[&["", "", ""], &[text, text, "5"]]);
+            doc.set_table_cell_formula(0, pi, ci, 0, formula, "%g")
+                .unwrap();
+            assert_eq!(cell(&doc, "A1").1, want, "{formula} {text}");
+        }
+    }
 }
 
 #[test]

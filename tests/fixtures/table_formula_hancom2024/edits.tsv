@@ -1,0 +1,79 @@
+case	formula	rows	before edit	result	edits	right after	recalculated
+a1-merge-A1C2	=SUM(A2:C2)	2	-	31	merge 0 0 1 2	31	0
+a2-merge-row12-all	=SUM(A2:C2)	2	-	31	merge 0 0 1 2; merge 0 3 1 3	31	0
+a3-delrow2	=SUM(A2:C2)	2	-	31	delete 1	0	0
+a4-merge-row34	=SUM(A4:C4)	4	-	97	merge 2 0 3 2; merge 2 3 3 3	97	0
+a5-delrow4	=SUM(A4:C4)	4	-	97	delete 3	0	0
+a6-merge-row23-shift	=SUM(A2:C2)	4	-	31	merge 1 0 2 2; merge 1 3 2 3	31	7
+a7-delrow2-shift	=SUM(A2:C2)	4	-	31	delete 1	59	59
+b1-delrow4	=SUM(A2:C4)	4	-	187	delete 3	90	90
+b2-merge-row34	=SUM(A2:C4)	4	-	187	merge 2 0 3 2; merge 2 3 3 3	187	48
+b3-cover-A2	=SUM(A2:C2)	4	-	31	merge 0 0 1 0	31	24
+b4-cover-B2	=SUM(A2:C2)	4	-	31	merge 0 1 1 1	31	20
+b5-cover-C2	=SUM(A2:C2)	4	-	31	merge 0 2 1 2	31	18
+b6-delrows34	=SUM(A3:C4)	4	-	156	delete 3; delete 2	0	0
+b7-merge-A3C4-only	=SUM(A2:C4)	4	-	187	merge 2 0 3 2	187	48
+c1-delrow4	=SUM(A2,B4)	4	-	38	delete 3	잘못된 계산식	잘못된 계산식
+c2-merge-row34	=SUM(A2,B4)	4	-	38	merge 2 0 3 2; merge 2 3 3 3	38	잘못된 계산식
+c3-cover-A4B4	=SUM(A2,B4)	4	-	38	merge 3 0 3 1	38	잘못된 계산식
+c4-cover-B3B4	=SUM(A2,B4)	4	-	38	merge 2 1 3 1	38	잘못된 계산식
+c5-cover-A2	=SUM(A2,B4)	4	-	38	merge 0 0 1 0	38	잘못된 계산식
+c6-both-gone	=SUM(A3,B4)	4	-	48	delete 3; delete 2	잘못된 계산식	잘못된 계산식
+d1-merge56	=PRODUCT(A6:C6,B4)	6	-	5,913,157	merge 4 0 5 2; merge 4 3 5 3	5,913,157	31
+d2-merge56-cover-B4	=PRODUCT(A6:C6,B4)	6	-	5,913,157	merge 4 0 5 2; merge 4 3 5 3; merge 3 0 3 1	5,913,157	잘못된 계산식
+d3-cover-B4	=PRODUCT(A6:C6,B4)	6	-	5,913,157	merge 3 0 3 1	5,913,157	잘못된 계산식
+d4-delrow6	=PRODUCT(A6:C6,B4)	6	-	5,913,157	delete 5	31	31
+d5-delrow6-cover-B4	=PRODUCT(A6:C6,B4)	6	-	5,913,157	delete 5; merge 3 0 3 1	31	잘못된 계산식
+d6-sum-delrow6-cover-B4	=SUM(A6:C6,B4)	6	-	204	delete 5; merge 3 0 3 1	31	잘못된 계산식
+e1-delrow3	=A2+A3	3	-	24	delete 2	잘못된 계산식	잘못된 계산식
+e2-delrows23	=A2+A3	3	-	24	delete 2; delete 1	잘못된 계산식	잘못된 계산식
+e3-merge-row23	=A2+A3	3	-	24	merge 1 0 2 2; merge 1 3 2 3	24	잘못된 계산식
+e4-cover-B3	=B2+B3	3	-	30	merge 2 0 2 1	30	잘못된 계산식
+e5-cover-B2	=B2+B3	3	-	30	merge 1 0 1 1	30	잘못된 계산식
+e6-delrow2	=A2*2	2	-	14	delete 1	잘못된 계산식	잘못된 계산식
+e7-cover-B2	=B2*2	2	-	22	merge 1 0 1 1	22	잘못된 계산식
+e8-delrow2	=SUM(A2)+1	2	-	8	delete 1	잘못된 계산식	잘못된 계산식
+e9-cover-B2	=SUM(B2)+1	2	-	12	merge 1 0 1 1	12	잘못된 계산식
+e10-sum-only-delrow2	=SUM(A2)	2	-	7	delete 1	잘못된 계산식	잘못된 계산식
+e11-sum-only-cover-B2	=SUM(B2)	2	-	11	merge 1 0 1 1	11	잘못된 계산식
+e12-minus-delrow3	=A2-A3	3	-	-10	delete 2	잘못된 계산식	잘못된 계산식
+e13-divide-delrow3	=A2/A3	3	-	0.411765	delete 2	잘못된 계산식	잘못된 계산식
+e14-sumrange-plus1-delrow2	=SUM(A2:C2)+1	2	-	32	delete 1	1	1
+f1-abs-delrow2	=ABS(A2)	2	-	7	delete 1	잘못된 계산식	잘못된 계산식
+f2-abs-cover-B2	=ABS(B2)	2	-	11	merge 1 0 1 1	11	잘못된 계산식
+f3-sqrt-delrow2	=SQRT(A2)	2	-	2.645751	delete 1	잘못된 계산식	잘못된 계산식
+f4-sqrt-cover-B2	=SQRT(B2)	2	-	3.316625	merge 1 0 1 1	3.316625	잘못된 계산식
+f5-round-delrow2	=ROUND(A2,1)	2	-	7	delete 1	잘못된 계산식	잘못된 계산식
+f6-round-cover-B2	=ROUND(B2,1)	2	-	11	merge 1 0 1 1	11	잘못된 계산식
+f7-if-delrow2	=IF(A2,10,20)	2	-	잘못된 계산식	delete 1	잘못된 계산식	잘못된 계산식
+f8-if-cover-B2	=IF(B2,10,20)	2	-	잘못된 계산식	merge 1 0 1 1	잘못된 계산식	잘못된 계산식
+g-empty-SUM	=SUM(A2)	2	A2=	0	-	0	0
+g-empty-AVG	=AVG(A2)	2	A2=	0	-	0	0
+g-empty-COUNT	=COUNT(A2)	2	A2=	1	-	1	1
+g-empty-PRODUCT	=PRODUCT(A2)	2	A2=	0	-	0	0
+g-empty-MIN	=MIN(A2)	2	A2=	0	-	0	0
+g-empty-MAX	=MAX(A2)	2	A2=	0	-	0	0
+g-text-SUM	=SUM(A2)	2	A2=가나	0	-	0	0
+g-text-AVG	=AVG(A2)	2	A2=가나	0	-	0	0
+g-text-COUNT	=COUNT(A2)	2	A2=가나	1	-	1	1
+g-text-PRODUCT	=PRODUCT(A2)	2	A2=가나	0	-	0	0
+g-text-MIN	=MIN(A2)	2	A2=가나	0	-	0	0
+g-text-MAX	=MAX(A2)	2	A2=가나	0	-	0	0
+x1-avg-delrow2	=AVG(A2:C2)	2	-	10.333333	delete 1	0	0
+x2-count-delrow2	=COUNT(A2:C2)	2	-	3	delete 1	0	0
+x3-product-delrow2	=PRODUCT(A2:C2)	2	-	1,001	delete 1	0	0
+x4-min-delrow2	=MIN(A2:C2)	2	-	7	delete 1	0	0
+x5-max-delrow2	=MAX(A2:C2)	2	-	13	delete 1	0	0
+x6-count-one-empty	=COUNT(A2:C2)	2	A2=	2	-	2	2
+x7-count-one-text	=COUNT(A2:C2)	2	A2=가나	2	-	2	2
+x8-product-one-empty	=PRODUCT(A2:C2)	2	A2=	143	-	143	143
+x9-min-one-empty	=MIN(A2:C2)	2	A2=	11	-	11	11
+x10-avg-one-empty	=AVG(A2:C2)	2	A2=	12	-	12	12
+x11-plus-empty	=A2+B2	2	A2=	11	-	11	11
+x12-plus-text	=A2+B2	2	A2=가나	11	-	11	11
+h1-self	=D1+1	-	-	-	-	잘못된 계산식	잘못된 계산식
+h2-self-in-sum	=SUM(A1:D1)	-	-	-	-	잘못된 계산식	잘못된 계산식
+h3-pair	D1: =D2+1 ; D2: =D1+1	-	-	-	-	1|	잘못된 계산식|1
+h4-pair-vertical	D1: =D2+1 ; D2: =D1+1	-	-	-	-	1|	잘못된 계산식|잘못된 계산식
+h5-pair-sum	D1: =SUM(A1,D2) ; D2: =SUM(A2,D1)	-	-	-	-	2|	잘못된 계산식|7
+h6-pair-delrow	D1: =D2+1 ; D2: =D1+1	-	-	-	-	잘못된 계산식	잘못된 계산식

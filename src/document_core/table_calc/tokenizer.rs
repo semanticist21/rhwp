@@ -1,6 +1,6 @@
 //! 계산식 토크나이저: 문자열 → 토큰 스트림
 
-use super::evaluator::{formula_references, TableContext};
+use super::evaluator::{stored_formula_references, TableContext};
 use std::ops::Range;
 
 /// 와일드카드 행을 나타내는 내부 센티널 값. 실제 행 번호(1부터 시작)와
@@ -206,185 +206,94 @@ fn tokenize_with_spans(input: &str) -> Vec<(Token, Range<usize>)> {
     tokens
 }
 
+/// 셀이 없어진 주소를 옮길 0부터 센 행. 행의 수가 `u16`이라 표는 이 행(`A65536`)에 닿지 못한다.
+const GONE_ROW: u16 = u16::MAX;
+
 /// 표에서 셀이 시작하지 않는 행을 지울 때 식의 셀 주소가 같은 셀을 가리키게 고친 식. 고칠 것이 없으면 없다.
-/// `ctx`는 지우기 전의 표와 식이 든 셀이고, `above`는 경계 번호마다 그 위에 남는 행의 수다. 지운 행에는 값이
-/// 없었으므로 범위는 남은 행으로 좁히고, 지운 행만 가리키던 주소는 0으로 쓴다. 인수를 여럿 받아 빈 셀을 건너뛰는 함수(SUM·AVG 등)의
-/// 인수면 그 인수를 뺀다. 표 밖 주소처럼 읽을 수 없던 식은 그대로 두어, 다시 계산한 값과 오류가 모두 그대로다.
+/// `ctx`는 지우기 전의 표와 식이 든 셀이고, `above`는 경계 번호마다 그 위에 남는 행의 수다. 범위는 남은 행으로 좁히고,
+/// 지운 행만 가리키던 주소와 범위는 어느 표에도 없는 행(`GONE_ROW`)으로 옮긴다. 셀이 없던 자리는 옮겨도 셀이 없으므로
+/// 다시 계산한 값과 오류가 모두 그대로고, 아래에 행을 더해도 되살아나지 않는다. 표 밖 주소와 읽을 수 없는 식은 그대로 둔다.
+///
+/// 지운 행의 자리는 모두 위에서 시작한 병합 셀이 덮는다. 범위로 자기 셀이나 서로 참조해 값을 내지 않는 식
+/// (`refers_back`)은 범위를 그 병합 셀이 남은 가장 가까운 윗행으로 옮겨 참조를 지킨다. 그러지 않으면 오류나 멈춘 결과가
+/// 그럴듯한 숫자로 바뀐다.
 pub(crate) fn formula_after_row_removal(
     formula: &str,
     ctx: &TableContext,
     above: &[u16],
+    refers_back: bool,
 ) -> Option<String> {
-    formula_references(formula, ctx).ok()?;
+    stored_formula_references(formula, ctx, &|_, _| true).ok()?;
     let tokens = tokenize_with_spans(formula);
     let chars: Vec<char> = formula.chars().collect();
+    let rows = ctx.row_count;
+    // 남은 행은 제 번호, 지운 행은 바로 위에 남은 행의 번호.
+    let kept_at_or_above = |row: usize| above[row + 1].saturating_sub(1);
     let row_of = |at: usize| match tokens.get(at) {
         Some((Token::CellRef(_, WILDCARD_ROW), _)) => Some(ctx.current_row),
-        Some((Token::CellRef(_, row), _)) => Some(*row as usize - 1),
+        Some((Token::CellRef(_, row), _)) => (*row as usize).checked_sub(1),
         _ => None,
     };
     let rewritten = |at: usize, row: u16| {
         let (token, span) = &tokens[at];
         let text = &chars[span.clone()];
-        if matches!(token, Token::CellRef(_, WILDCARD_ROW)) {
+        if matches!(token, Token::CellRef(_, WILDCARD_ROW)) || row_of(at) >= Some(rows) {
             return text.iter().collect::<String>();
         }
         let column = text.iter().take_while(|ch| !ch.is_ascii_digit());
-        format!("{}{}", column.collect::<String>(), row + 1)
+        format!("{}{}", column.collect::<String>(), u32::from(row) + 1)
     };
-    let span =
-        |tokens_in: &Range<usize>| tokens[tokens_in.start].1.start..tokens[tokens_in.end - 1].1.end;
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    // 인수가 빠지는 함수마다 (함수 이름 토큰, 인수들, 빠지는 인수 번호들).
-    let mut calls: Vec<(usize, Vec<Range<usize>>, Vec<usize>)> = Vec::new();
+    let mut out = String::new();
+    let mut copied = 0;
     let mut at = 0;
     while at < tokens.len() {
         let first = at;
         at += 1;
-        let Some(start) = row_of(first) else {
-            continue;
-        };
-        let end = match tokens.get(at) {
-            Some((Token::Colon, _)) => {
-                at += 2;
-                row_of(at - 1)?
-            }
-            _ => start,
-        };
-        let (low, high) = (start.min(end), start.max(end));
-        let (top, below) = (above[low], above[high + 1]);
-        if top < below {
-            let place = |row: usize| if row == low { top } else { below - 1 };
+        let text = if let Some(start) = row_of(first) {
+            let end = match tokens.get(at) {
+                Some((Token::Colon, _)) => {
+                    at += 2;
+                    row_of(at - 1)?
+                }
+                _ => start,
+            };
+            let (low, high) = (start.min(end), start.max(end).min(rows - 1));
+            let gone = low > high || above[low] == above[high + 1];
+            let range = at - first > 1;
+            let place = |row: usize| match row {
+                _ if row >= rows || gone && !(refers_back && range) => GONE_ROW,
+                _ if row == low && !refers_back => above[low],
+                _ => kept_at_or_above(row),
+            };
             let mut text = rewritten(first, place(start));
-            if at - first > 1 {
+            if range {
                 text = format!("{text}:{}", rewritten(at - 1, place(end)));
             }
-            edits.push((span(&(first..at)), text));
-            continue;
-        }
-        match skipping_call(&tokens, first..at) {
-            Some((name, args, gone)) => match calls.iter_mut().find(|call| call.0 == name) {
-                Some(call) => call.2.push(gone),
-                None => calls.push((name, args, vec![gone])),
-            },
-            None if at - first == 1 => edits.push((span(&(first..at)), "0".to_string())),
-            // 함수 인수가 아닌 범위는 오류다. 남은 행의 범위로 바꾸어도 오류다.
-            None => {
-                let row = top.min(above[above.len() - 1] - 1);
-                let text = format!("{}:{}", rewritten(first, row), rewritten(at - 1, row));
-                edits.push((span(&(first..at)), text));
+            text
+        } else {
+            // 바로 아래 행이 없어지면 식이 든 병합 셀이 그 행을 덮고 있었다. `BELOW`는 새 표에서 자기 셀을 빼므로 자기
+            // 행부터 끝까지의 범위로 쓴다.
+            let next = ctx.current_row + 1;
+            if !refers_back
+                || !matches!(tokens[first].0, Token::Direction(DirectionKind::Below))
+                || next >= rows
+                || above[next] < above[next + 1]
+            {
+                continue;
             }
-        }
-    }
-    for (name, args, gone) in calls {
-        let whole = |value: &str| {
-            let close = args[args.len() - 1].end;
-            (span(&(name..close + 1)), value.to_string())
+            format!("?{}:?{}", above[next], above[rows])
         };
-        match &tokens[name].0 {
-            _ if gone.len() < args.len() => {
-                let kept = (0..args.len()).find(|arg| !gone.contains(arg)).unwrap_or(0);
-                edits.extend(gone.into_iter().map(|arg| {
-                    let taken = if arg < kept {
-                        span(&args[arg]).start..span(&args[arg + 1]).start
-                    } else {
-                        span(&args[arg - 1]).end..span(&args[arg]).end
-                    };
-                    (taken, String::new())
-                }));
-            }
-            // 셀 값이 하나도 없는 MIN·MAX는 오류다.
-            Token::Function(function) if matches!(function.as_str(), "MIN" | "MAX") => {
-                edits.push((
-                    span(&args[0]).start..span(&args[args.len() - 1]).end,
-                    String::new(),
-                ));
-            }
-            Token::Function(function) if function == "PRODUCT" => edits.push(whole("1")),
-            _ => edits.push(whole("0")),
-        }
-    }
-    edits.sort_by_key(|(span, _)| span.start);
-    let mut out = String::new();
-    let mut copied = 0;
-    for (span, text) in edits {
-        out.extend(&chars[copied..span.start]);
+        out.extend(&chars[copied..tokens[first].1.start]);
         out.push_str(&text);
-        copied = span.end;
+        copied = tokens[at - 1].1.end;
     }
     out.extend(&chars[copied..]);
     (out != formula).then_some(out)
 }
 
-/// 토큰 `address`(셀 주소나 범위)가 빈 셀을 건너뛰는 함수의 인수 하나를 통째로 이루면 (함수 이름 토큰, 인수들,
-/// 그 인수 번호). 식은 읽을 수 있는 식이어야 한다.
-fn skipping_call(
-    tokens: &[(Token, Range<usize>)],
-    address: Range<usize>,
-) -> Option<(usize, Vec<Range<usize>>, usize)> {
-    let token = |at: usize| tokens.get(at).map(|(token, _)| token);
-    let opens_call = |at: usize| matches!(token(at.wrapping_sub(1)), Some(Token::Function(_)));
-    // 주소만 감싼 괄호와 앞에 붙은 + 부호는 값을 바꾸지 않는다.
-    let Range { mut start, mut end } = address;
-    loop {
-        let before = start.wrapping_sub(1);
-        let sign = matches!(
-            token(before.wrapping_sub(1)),
-            Some(Token::LParen | Token::Comma | Token::Plus)
-        );
-        match (token(before), token(end)) {
-            (Some(Token::Plus), _) if sign => start = before,
-            (Some(Token::LParen), Some(Token::RParen)) if !opens_call(before) => {
-                (start, end) = (before, end + 1);
-            }
-            _ => break,
-        }
-    }
-    // 둘러싼 괄호를 찾는다.
-    let mut depth = 0;
-    let open = (0..start).rev().find(|&at| {
-        match token(at) {
-            Some(Token::RParen) => depth += 1,
-            Some(Token::LParen) if depth == 0 => return true,
-            Some(Token::LParen) => depth -= 1,
-            _ => {}
-        }
-        false
-    })?;
-    let name = open.checked_sub(1)?;
-    let Some(Token::Function(function)) = token(name) else {
-        return None;
-    };
-    if !matches!(
-        function.as_str(),
-        "SUM" | "AVERAGE" | "AVG" | "PRODUCT" | "MIN" | "MAX" | "COUNT"
-    ) {
-        return None;
-    }
-    let mut args = Vec::new();
-    let mut from = open + 1;
-    for at in open + 1..tokens.len() {
-        match token(at) {
-            Some(Token::LParen) => depth += 1,
-            Some(Token::Comma) if depth == 0 => {
-                args.push(from..at);
-                from = at + 1;
-            }
-            Some(Token::RParen) if depth == 0 => {
-                args.push(from..at);
-                break;
-            }
-            Some(Token::RParen) => depth -= 1,
-            _ => {}
-        }
-    }
-    let gone = args.iter().position(|arg| *arg == (start..end))?;
-    Some((name, args, gone))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::evaluator::evaluate_formula;
+    use super::super::evaluator::evaluate_formula_in_table;
     use super::*;
 
     #[test]
@@ -479,27 +388,48 @@ mod tests {
             ("=SUM(A5:A2)", Some("=SUM(A3:A2)")),
             ("=SUM(?1:?6)+A?", Some("=SUM(?1:?4)+A?")),
             ("=SUM(A?:A3)", Some("=SUM(A?:A2)")),
-            ("=A2+A3", Some("=0+A2")),
+            ("=A2+A3", Some("=A65536+A2")),
             // 함수 이름·방향·표 밖 주소·읽을 수 없는 식은 그대로다.
             ("=LOG10(A6)+SUM(ABOVE)", Some("=LOG10(A4)+SUM(ABOVE)")),
             ("=A7", None),
             ("=A6#", None),
             // 읽지 못하던 식은 읽을 수 있게 되지 않는다.
-            ("=Z2", None),
-            ("=MIN(Z2,A3)", None),
-            ("=A2:A2", Some("=A2:A2")),
-            ("=ABS(A5:A5)", Some("=ABS(A4:A4)")),
-            // 빈 셀을 건너뛰는 함수는 인수를 뺀다.
-            ("=PRODUCT(A2,B3)", Some("=PRODUCT(B2)")),
-            ("=PRODUCT(A2:B2, B3)", Some("=PRODUCT(B2)")),
-            ("=avg(B3, A2, A5, C6)", Some("=avg(B2, C4)")),
-            ("=COUNT(B1,A2)*2", Some("=COUNT(B1)*2")),
-            ("=MAX((A2),+A5,-A2,B4)", Some("=MAX(-0,B3)")),
-            ("=MIN(A2+1,SUM(A5,A3))", Some("=MIN(0+1,SUM(A2))")),
-            ("=SUM(A2:A2,B3)", Some("=SUM(B2)")),
-            ("=SUM(A2,A5:C5)", Some("=0")),
-            ("=MIN(A2, A5)+MAX(A2)", Some("=MIN()+MAX()")),
-            ("=COUNT(A2)+AVG(A2:C2)+PRODUCT(A5,A2)", Some("=0+0+1")),
+            ("=Z2", Some("=Z65536")),
+            ("=MIN(Z2,A3)", Some("=MIN(Z65536,A2)")),
+            ("=A2:A2", Some("=A65536:A65536")),
+            ("=ABS(A5:A5)", Some("=ABS(A65536:A65536)")),
+            // 지운 행만 가리키던 주소와 범위는 어느 표에도 없는 행으로 옮긴다.
+            (
+                "=SUM(A2:C2)+PRODUCT(A5:C5)",
+                Some("=SUM(A65536:C65536)+PRODUCT(A65536:C65536)"),
+            ),
+            ("=SUM(A3:C9)+MAX(C9:A5)", Some("=SUM(A2:C9)+MAX(C9:A4)")),
+            ("=PRODUCT(A2,B3)", Some("=PRODUCT(A65536,B2)")),
+            ("=PRODUCT(A2:B2, B3)", Some("=PRODUCT(A65536:B65536, B2)")),
+            ("=avg(B3, A2, A5, C6)", Some("=avg(B2, A65536, A65536, C4)")),
+            ("=COUNT(B1,A2)*2", Some("=COUNT(B1,A65536)*2")),
+            (
+                "=MAX((A2),+A5,-A2,B4)",
+                Some("=MAX((A65536),+A65536,-A65536,B3)"),
+            ),
+            (
+                "=MIN(A2+1,SUM(A5,A3))",
+                Some("=MIN(A65536+1,SUM(A65536,A2))"),
+            ),
+            ("=SUM(A2:A2,B3)", Some("=SUM(A65536:A65536,B2)")),
+            ("=SUM(A2,A5:C5)", Some("=SUM(A65536,A65536:C65536)")),
+            (
+                "=MIN(A2, A5)+MAX(A2)",
+                Some("=MIN(A65536, A65536)+MAX(A65536)"),
+            ),
+            ("=SUM(A2)", Some("=SUM(A65536)")),
+            ("=+count((a5))", Some("=+count((a65536))")),
+            ("=PRODUCT(+B2)", Some("=PRODUCT(+B65536)")),
+            ("=MAX(A3)", Some("=MAX(A2)")),
+            (
+                "=COUNT(A2)+AVG(A2:C2)+PRODUCT(A5,A2)",
+                Some("=COUNT(A65536)+AVG(A65536:C65536)+PRODUCT(A65536,A65536)"),
+            ),
         ] {
             let ctx = TableContext {
                 row_count: 6,
@@ -507,7 +437,7 @@ mod tests {
                 current_row: 5,
                 current_col: 0,
             };
-            let got = formula_after_row_removal(formula, &ctx, &above);
+            let got = formula_after_row_removal(formula, &ctx, &above, false);
             assert_eq!(
                 got.as_deref(),
                 want.filter(|want| *want != formula),
@@ -516,20 +446,45 @@ mod tests {
             // 지운 행의 셀에는 값이 없다. 고친 식의 값이나 오류가 고치기 전과 같다.
             let value = |col: usize, row: usize| Some((row * 10 + col + 2) as f64);
             let kept = [0, 2, 3, 5];
-            let before = evaluate_formula(formula, &ctx, &|col, row| {
-                kept.contains(&row).then(|| value(col, row)).flatten()
-            });
+            let before = evaluate_formula_in_table(
+                formula,
+                &ctx,
+                &|col, row| kept.contains(&row).then(|| value(col, row)).flatten(),
+                &|_, _, _| false,
+                &|col, row| col < 3 && kept.contains(&row),
+            );
             let after_ctx = TableContext {
                 row_count: 4,
                 current_row: 3,
                 ..ctx
             };
-            let after = evaluate_formula(
+            let after = evaluate_formula_in_table(
                 got.as_deref().unwrap_or(formula),
                 &after_ctx,
                 &|col, row| value(col, kept[row]),
+                &|_, _, _| false,
+                &|col, row| col < 3 && row < 4,
             );
-            assert_eq!(before.ok(), after.ok(), "{formula} 값");
+            let [before, after] = [before, after].map(|value| value.map(|(value, _)| value));
+            assert_eq!(before, after, "{formula} 값");
+        }
+        // 값을 내지 않는 식은 지운 행의 자리를 덮던 윗행의 병합 셀을 계속 참조한다. 식은 0부터 0·3행에 있다.
+        for (current_row, formula, want) in [
+            (0, "=SUM(A2:A3)", "=SUM(A1:A2)"),
+            (0, "=A2+A3", "=A65536+A2"),
+            (0, "=SUM(A2,A2:A3)", "=SUM(A65536,A1:A2)"),
+            (0, "=SUM(BELOW)", "=SUM(?1:?4)"),
+            (3, "=SUM(A3:B5)+SUM(BELOW)", "=SUM(A2:B3)+SUM(?3:?4)"),
+            (3, "=SUM(A5:A5,ABOVE)", "=SUM(A3:A3,ABOVE)"),
+        ] {
+            let ctx = TableContext {
+                row_count: 6,
+                col_count: 3,
+                current_row,
+                current_col: 0,
+            };
+            let got = formula_after_row_removal(formula, &ctx, &above, true);
+            assert_eq!(got.as_deref(), Some(want), "{formula}");
         }
     }
 }
