@@ -656,10 +656,7 @@ pub(super) fn move_block_below(
     };
     let old_bottom =
         i64::from(first.vertical_pos) + i64::from(table.common.vertical_offset as i32) + declared;
-    let below = |seg: &LineSeg| {
-        seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-            && i64::from(seg.vertical_pos) >= old_bottom
-    };
+    let below = |seg: &LineSeg| i64::from(seg.vertical_pos) >= old_bottom;
     // 앵커와 같은 흐름에 있는 줄만 옮긴다. 다음 문단을 따로 시작하면 앵커 끝과의 비교가 빠진다.
     let mut row = 0;
     while let Some(seg) = para.line_segs.get(row) {
