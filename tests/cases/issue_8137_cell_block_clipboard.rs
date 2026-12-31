@@ -207,7 +207,7 @@ fn an_inserted_block_keeps_the_size_of_tracks_only_a_merged_cell_covers() {
             .unwrap();
         // 병합 셀만 있는 줄은 한컴처럼 한 줄로 줄어든다. 칸은 아직 줄이지 않는다.
         let (row, col, spans) = if mode == "left" {
-            (0, 1, (2, 2))
+            (0, 1, (4, 2))
         } else {
             (1, 0, (1, 4))
         };
