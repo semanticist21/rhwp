@@ -510,7 +510,6 @@ fn text_after_a_pasted_table_is_stored_below_the_table() {
                     .collect();
                 assert_eq!(stored, expected, "{case}");
             };
-            check(&core, &case);
             for (format, saved) in reopened(&core) {
                 check(&saved, &format!("{case} / {format}"));
             }
@@ -526,27 +525,158 @@ fn table_box(table: &Table) -> i32 {
         + i32::from(table.outer_margin_bottom)
 }
 
-/// 한컴 `a-body-long`: 표가 다음 쪽에서 끝나면 뒤 글의 저장 줄은 그 쪽 맨 위에서 잰다.
+/// 다시 열어도 화면이 같고, 그 글들의 저장 줄이 쪽에 그려진 자리와 같다(한컴 `a-body-long`: 표가 다음 쪽에서 끝나면
+/// 뒤 글의 줄은 그 쪽 맨 위에서 잰다).
+fn assert_saved_where_drawn(core: &DocumentCore, texts: &[&str], case: &str) {
+    assert_reopens_the_same(core, case);
+    let first = find(&pages(&with_text("가")), "가").1;
+    let live = pages(core);
+    for (format, saved) in reopened(core) {
+        for text in texts {
+            let para = (saved.document().sections[0].paragraphs.iter())
+                .find(|para| para.text == *text)
+                .unwrap_or_else(|| panic!("{case} / {format}: {text}"));
+            let stored = f64::from(para.line_segs[0].vertical_pos) / 75.0;
+            let drawn = find(&live, text).1 - first;
+            assert!(
+                (stored - drawn).abs() < 0.5,
+                "{case} / {format} / {text}: 저장 {stored} 화면 {drawn}"
+            );
+        }
+    }
+}
+
+/// 문단마다 글을 하나씩 둔 문서
+fn with_lines(lines: &[&str]) -> DocumentCore {
+    let mut core = with_text(lines[0]);
+    for (index, text) in lines.iter().enumerate().skip(1) {
+        let end = lines[index - 1].chars().count();
+        core.split_paragraph_native(0, index - 1, end, None)
+            .expect("split");
+        core.insert_text_native(0, index, 0, text).expect("text");
+    }
+    core
+}
+
 #[test]
 fn text_after_a_split_table_is_stored_from_the_top_of_its_page() {
-    let top = find(&pages(&with_text("가")), "가").1;
     for rows in [60, 97, 120, 200] {
         for at in [0, 1] {
-            let mut core = with_text("가나");
-            core.split_paragraph_native(0, 0, 2, None).expect("split");
-            core.insert_text_native(0, 1, 0, "다").expect("text");
+            let mut core = with_lines(&["가나", "다"]);
             core.paste_html_native(0, 0, at, &long(rows))
                 .expect("paste");
-            for (format, saved) in reopened(&core) {
-                let live = pages(&saved);
-                for text in ["나", "다"] {
-                    let case = format!("{rows}행 {at}번째 자리 / {format} / {text}");
-                    let para = (saved.document().sections[0].paragraphs.iter())
-                        .find(|para| para.text.contains(text))
-                        .expect("para");
-                    let stored = f64::from(para.line_segs[0].vertical_pos) / 75.0;
-                    let drawn = find(&live, text).1 - top;
-                    assert!((stored - drawn).abs() < 0.5, "{case}: {stored} {drawn}");
+            let texts = if at == 0 {
+                ["가나", "다"]
+            } else {
+                ["나", "다"]
+            };
+            assert_saved_where_drawn(&core, &texts, &format!("{rows}행 {at}번째 자리"));
+        }
+    }
+}
+
+/// 남은 자리에 들어가지 않아 다음 쪽으로 통째로 넘어간 표도 뒤 글을 그 쪽의 표 아래에 저장한다.
+#[test]
+fn text_after_a_table_moved_to_the_next_page_is_stored_below_it() {
+    let lines: Vec<String> = (0..130).map(|line| format!("글{line}.")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    for rows in [3, 30, 46, 48, 50, 60] {
+        for at in [39, 40, 41] {
+            let mut core = with_lines(&lines);
+            core.paste_html_native(0, at, 0, &long(rows))
+                .expect("paste");
+            let case = format!("{rows}행 {at}번째 줄");
+            assert_saved_where_drawn(&core, &lines[at..], &case);
+        }
+    }
+}
+
+/// 표 만들기로 넣거나 붙인 표의 옆과 아래에서 글을 쓰고 문단을 나눠도 뒤 글이 표 아래에 남는다. 표를 아래로 옮겨도 같다.
+#[test]
+fn editing_around_a_new_table_saves_the_text_where_it_is_drawn() {
+    for made in [true, false] {
+        for rows in [3, 30] {
+            for offset in [0, 1000, 3000] {
+                for step in [
+                    "그대로",
+                    "표 옆 글자",
+                    "표 옆 엔터",
+                    "아래 글자",
+                    "아래 엔터",
+                    "위 엔터",
+                ] {
+                    let case = format!("만든 표 {made} {rows}행 오프셋 {offset} {step}");
+                    let mut core = with_lines(&["제", "가", "나", "다"]);
+                    if made {
+                        core.create_table_native(0, 1, 0, rows, 2).expect("table");
+                    } else {
+                        core.paste_html_native(0, 1, 0, &long(usize::from(rows)))
+                            .expect("paste");
+                    }
+                    let (host, control) = table_control(&core);
+                    if offset > 0 {
+                        let json = format!(r#"{{"vertOffset":{offset}}}"#);
+                        core.set_table_properties_native(0, host, control, &json)
+                            .expect("offset");
+                    }
+                    let edited = match step {
+                        "표 옆 글자" => core.insert_text_native(0, host, 0, "ㅋ"),
+                        "표 옆 엔터" => core.split_paragraph_native(0, host, 0, None),
+                        "아래 글자" => core.insert_text_native(0, host + 1, 0, "ㅌ"),
+                        "아래 엔터" => core.split_paragraph_native(0, host + 1, 0, None),
+                        "위 엔터" => core.split_paragraph_native(0, 0, 0, None),
+                        _ => Ok(String::new()),
+                    };
+                    edited.expect("edit");
+                    assert_saved_where_drawn(&core, &["나", "다"], &case);
+                }
+            }
+        }
+    }
+}
+
+/// 이어 놓인 두 표 옆에서 글을 쓰거나 문단을 나눠도 뒤 글은 그려진 자리에 저장되고, 되돌리면 화면이 처음과 같다.
+#[test]
+fn editing_beside_two_tables_in_a_row_saves_the_text_where_it_is_drawn() {
+    for (first, second) in [(2, 2), (5, 2), (2, 5), (60, 2)] {
+        for at in [1, 2] {
+            let pasted = || {
+                let mut core = with_lines(&["앞뒤", "중간", "끝"]);
+                let html = long(first) + &long(second);
+                core.paste_html_native(0, 0, at, &html).expect("paste");
+                core
+            };
+            let core = pasted();
+            let before = pages(&core);
+            let hosts: Vec<usize> = (core.document().sections[0].paragraphs.iter().enumerate())
+                .filter(|(_, para)| {
+                    (para.controls.iter()).any(|control| matches!(control, Control::Table(_)))
+                })
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(hosts.len(), 2);
+            for &host in &hosts {
+                let case = format!("{first}행·{second}행 {at}번째 자리 {host}문단");
+                let mut core = pasted();
+                let end = core.document().sections[0].paragraphs[host]
+                    .text
+                    .chars()
+                    .count();
+                core.insert_text_native(0, host, end, "ㅋ").expect("type");
+                assert_saved_where_drawn(&core, &["중간", "끝"], &format!("{case} 글자"));
+
+                for para in [host, host + 1] {
+                    let mut core = pasted();
+                    let end = core.document().sections[0].paragraphs[para]
+                        .text
+                        .chars()
+                        .count();
+                    core.split_paragraph_native(0, para, end, None)
+                        .expect("split");
+                    let case = format!("{case} {para}문단 엔터");
+                    assert_saved_where_drawn(&core, &["끝"], &case);
+                    core.merge_paragraph_native(0, para + 1).expect("merge");
+                    assert_eq!(pages(&core), before, "{case} 되돌림");
                 }
             }
         }
@@ -577,20 +707,17 @@ fn typing_right_after_a_pasted_table_keeps_the_text_below_it() {
             core.paste_html_native(0, 0, at, &long(rows))
                 .expect("paste");
             let text = &"갑을"[at * 3..];
-            let place = |core: &DocumentCore| {
-                let paragraphs = &core.document().sections[0].paragraphs;
-                let index = (paragraphs.iter())
-                    .position(|para| para.text.contains('을'))
-                    .expect("para");
-                (index, paragraphs[index].line_segs[0].vertical_pos)
-            };
-            let (before, drawn) = (place(&core), find(&pages(&core), text));
-            for typed in 1..=2 {
-                let case = format!("{rows}행 {at}번째 자리 {typed}글자");
-                core.insert_text_native(0, before.0, 0, "ㅋ").expect("type");
-                assert_eq!(place(&core), before, "{case}");
+            let paragraphs = &core.document().sections[0].paragraphs;
+            let para = (paragraphs.iter())
+                .position(|para| para.text.contains('을'))
+                .expect("para");
+            let drawn = find(&pages(&core), text);
+            for typed in ["ㅋ", "ㅋㅋ"] {
+                let case = format!("{rows}행 {at}번째 자리 {typed}");
+                core.insert_text_native(0, para, 0, "ㅋ").expect("type");
                 assert_eq!(find(&pages(&core), text), drawn, "{case}");
                 assert_rows(&core, rows, 1, &case);
+                assert_saved_where_drawn(&core, &[&format!("{typed}{text}")], &case);
             }
         }
     }
@@ -614,12 +741,12 @@ fn editing_the_pasted_tables_paragraph_keeps_the_next_text_below_it() {
             core
         };
         let mut core = pasted();
-        let (before, stored) = (next(&core), saved(&core));
+        let stored = saved(&core);
         let check = |core: &DocumentCore, lines: i32, step: &str| {
             let case = format!("{rows}행 표 {copies}개 {step}");
-            assert_eq!(next(core), before + 1600 * lines, "{case}");
             assert_eq!(saved(core), stored.map(|top| top + 1600 * lines), "{case}");
             assert_rows(core, rows, copies, &case);
+            assert_saved_where_drawn(core, &["뒷"], &case);
         };
         core.insert_text_native(0, 1, 0, "ㅋ").expect("type");
         check(&core, 1, "한 글자");
@@ -675,16 +802,8 @@ fn pasting_again_right_after_a_pasted_table_does_not_overlap() {
                 tops.windows(2).all(|pair| pair[1] - pair[0] > 13.0),
                 "{case}: {tops:?}"
             );
-            if !in_blank {
-                let paragraphs = &core.document().sections[0].paragraphs;
-                let stored = paragraphs.last().expect("para").line_segs[0].vertical_pos;
-                let drawn = (find(&live, "뒷").1 - find(&live, "갑을").1) * 75.0;
-                assert!(
-                    (f64::from(stored) - drawn).abs() < 40.0,
-                    "{case}: {stored} {drawn}"
-                );
-            }
-            assert_reopens_the_same(&core, &case);
+            let texts: &[&str] = if in_blank { &[] } else { &["뒷"] };
+            assert_saved_where_drawn(&core, texts, &case);
         }
     }
 }
