@@ -10425,10 +10425,22 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut prev_delta: i32 = 0;
     // 직전 줄 보유 문단과 현재 문단 사이에 저장 줄이 없는 문단이 있었는가.
     let mut skipped_unlined = false;
-    // 건너뛴 문단에 이 세션에서 띄운 표가 있으면 그 상자 높이. 새로 잇는 뒤 문단은 그만큼 내려간다.
-    let mut skipped_box = (paragraphs[prev_idx.map_or(0, |pp| pp + 1)..start_para].iter())
-        .map(new_table_box)
-        .fold(0, i32::saturating_add);
+    // 건너뛴 문단에 이 세션에서 띄운 표가 있으면 그 상자와 앞 문단 간격. 새로 잇는 뒤 문단은 그만큼 내려간다.
+    let mut skipped_box = 0i32;
+    // 문단 간격을 잴 바로 앞 문단. 건너뛴 표 문단도 흐름에 든다.
+    let mut flow_prev = prev_idx;
+    let skip_table = |paragraphs: &[Paragraph], pi: usize, flow_prev: &mut Option<usize>| {
+        let height = new_table_box(&paragraphs[pi]);
+        if height == 0 {
+            return 0;
+        }
+        let gap = flow_prev.map_or(0, |pp| boundary_gap(&paragraphs[pp], &paragraphs[pi]));
+        *flow_prev = Some(pi);
+        height.saturating_add(gap)
+    };
+    for pi in prev_idx.map_or(0, |pp| pp + 1)..start_para {
+        skipped_box = skipped_box.saturating_add(skip_table(paragraphs, pi, &mut flow_prev));
+    }
     // 그런 표만 남아 줄이 없어진 편집 문단의 편집 전 저장 끝.
     let mut emptied_end: Option<i32> = None;
     // start_para 에서 이어지는 변조 구간 안인가 — 구간 뒤 첫 원본 문단에서 false 가 된다.
@@ -10458,11 +10470,13 @@ pub(crate) fn recalculate_section_vpos_with_start(
 
     for pi in start_para..paragraphs.len() {
         if paragraphs[pi].line_segs.is_empty() {
-            skipped_unlined = true;
             if pi == start_para && start_box > 0 {
                 emptied_end = previous.end.map(|end| end.saturating_sub(skipped_box));
             }
-            skipped_box = skipped_box.saturating_add(new_table_box(&paragraphs[pi]));
+            let height = skip_table(paragraphs, pi, &mut flow_prev);
+            skipped_box = skipped_box.saturating_add(height);
+            // 새로 넣은 문단은 옛 끝이 없어 이동량을 모른다. 그 아래 표는 높이를 알므로 뒤 문단을 새로 잇는다.
+            skipped_unlined |= height == 0 || !prev_idx.is_some_and(is_ignored);
             continue;
         }
 
@@ -10618,7 +10632,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
             // 표 높이를 더한 자리는 여러 쪽을 이어 잰 값이다. 저장할 때 표가 끝난 쪽에서 다시 적게 표시한다.
             paragraphs[pi].stored_flow_shifted |= skipped_box > 0;
             // 변조 인접 경계 — 이동 후 흐름에 스타일 여백 gap 으로 다시 잇는다.
-            let gap = prev_idx
+            let gap = flow_prev
                 .map(|pp| boundary_gap(&paragraphs[pp], &paragraphs[pi]))
                 .unwrap_or(0);
             // [#8440] 변조 구간 바로 뒤 원본 문단: 편집 전 저장 경계에서 스타일 gap 을
@@ -10701,6 +10715,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
             prev_idx = Some(pi);
             skipped_unlined = false;
             (skipped_box, emptied_end) = (0, None);
+            flow_prev = Some(pi);
             in_start_run = false;
             restoring = Some(restore_shift);
             continue;
@@ -10804,6 +10819,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
         prev_idx = Some(pi);
         skipped_unlined = false;
         (skipped_box, emptied_end) = (0, None);
+        flow_prev = Some(pi);
         if !para_modified {
             in_start_run = false;
             // The stored end and flow end now agree. Every following
