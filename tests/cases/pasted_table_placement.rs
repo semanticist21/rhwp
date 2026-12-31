@@ -276,9 +276,10 @@ fn pasted_table_is_placed_where_hancom_places_it() {
     }
 }
 
-/// 글상자에 붙인 표는 한컴에서 재지 않아 글자처럼 둔다.
+/// 한컴 2024 `a-box-small`, `a-box-long`: 글상자에서도 문단에 띄운다. 글상자는 쪽을 넘지 않아 긴 표도 나뉘지 않는다.
 #[test]
-fn table_pasted_into_a_text_box_stays_inline() {
+fn table_pasted_into_a_text_box_floats_there() {
+    let expected = placement(body_tables(&hancom("p1.hwpx"))[0]);
     let mut core = with_text("본문");
     let made = core
         .create_shape_control_native(
@@ -298,22 +299,18 @@ fn table_pasted_into_a_text_box_stays_inline() {
         )
         .expect("text box");
     let path = [(field(&made, "controlIdx"), 0, 0)];
-    core.paste_html_in_cell_by_path_native(0, field(&made, "paraIdx"), &path, 0, TWO)
+    let para = field(&made, "paraIdx");
+    core.paste_html_in_cell_by_path_native(0, para, &path, 0, TWO)
         .expect("paste");
-    let found = body_tables(&core);
-    assert_eq!(found.len(), 1);
-    assert!(found[0].common.treat_as_char);
-    assert_eq!(found[0].page_break, TablePageBreak::None);
-    assert_eq!(found[0].outer_margin_top, 283);
-    core.paste_html_native(0, 0, 0, TWO).expect("paste");
-    assert_eq!(
-        body_tables(&core)
-            .iter()
-            .filter(|table| table.common.treat_as_char)
-            .count(),
-        1,
-        "본문 붙이기까지 글자처럼 두지 않는다"
-    );
+    assert_eq!(body_tables(&core).len(), 1);
+    assert_eq!(placement(body_tables(&core)[0]), expected);
+    assert_reopens_the_same(&core, "글상자");
+    let live = pages(&core);
+    assert!(find(&live, "r0.") < find(&live, "r1."));
+
+    core.paste_html_in_cell_by_path_native(0, para, &path, 0, &long(90))
+        .expect("paste");
+    assert_eq!(core.page_count(), 1);
 }
 
 #[test]
@@ -333,19 +330,16 @@ fn long_pasted_table_continues_on_the_next_page() {
         assert_rows(&empty, rows, 1, &format!("빈 문서 {rows}행"));
         assert_eq!(empty.page_count() > 1, rows > 2, "{rows}행");
 
-        // 종이 위끝이 아니라 앞 글 아래에 놓이고, 뒤 글은 표 뒤에 온다.
+        // 한컴 2024 `a-body-long`: 표는 캐럿 문단을 나누지 않고 그 문단 위끝에 놓이며, 글은 표가 끝난 쪽에 이어진다.
         for at in [0, 2, 4] {
             let case = format!("글 {at}번째 자리 {rows}행");
             let core = paste("가나다라", at, &html);
             assert_rows(&core, rows, 1, &case);
             let live = pages(&core);
-            let (first, last) = (find(&live, "r0."), find(&live, &format!("r{}.", rows - 1)));
-            if at > 0 {
-                assert!(find(&live, &"가나다라"[..at * 3]) < first, "{case}");
-            }
-            if at < 4 {
-                assert!(find(&live, &"가나다라"[at * 3..]) > last, "{case}");
-            }
+            let last = find(&live, &format!("r{}.", rows - 1));
+            assert_eq!(core.document().sections[0].paragraphs[0].text, "가나다라");
+            let text = find(&live, if at == 2 { "가나" } else { "가나다라" });
+            assert!(last < text, "{case}: {last:?} {text:?}");
         }
 
         let two = paste("위", 1, &format!("{html}{html}"));
