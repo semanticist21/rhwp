@@ -6,8 +6,6 @@ pub(crate) struct RowColumnGeometry {
     widths: Vec<Vec<f64>>,
     spacing: f64,
     cell_widths: Vec<Vec<(usize, usize, f64)>>,
-    /// 부모 안쪽 폭에 맞추느라 줄인 배율.
-    fit: f64,
 }
 
 impl RowColumnGeometry {
@@ -17,14 +15,7 @@ impl RowColumnGeometry {
             widths,
             spacing,
             cell_widths: Vec::new(),
-            fit: 1.0,
         }
-    }
-
-    /// 표가 정한 문단 폭을 이 격자에 그리는 폭으로 바꾼다. 줄인 표에서 그대로 쓰면 오른쪽에 맞춘 글이 테두리를
-    /// 넘는다.
-    pub(crate) fn drawn_paragraph_width(&self, width: f64) -> f64 {
-        width * self.fit
     }
 
     /// 누적 끝점의 차이로 폭을 다시 구하면 동일한 원본 열도 서로 다른
@@ -60,7 +51,6 @@ impl RowColumnGeometry {
             }
         }
         self.spacing *= factor;
-        self.fit *= factor;
         for row in &mut self.cell_widths {
             for (_, _, width) in row {
                 *width *= factor;

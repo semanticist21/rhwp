@@ -12752,7 +12752,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             let cell_w = row_col_x.cell_width(r, c, end_col, cell_spacing);
             let frame_cell_w = self
                 .paragraph_frame_width_override(cell, table)
-                .map_or(cell_w, |width| row_col_x.drawn_paragraph_width(width));
+                .unwrap_or(cell_w);
             let raw_cell_h = cell_col_y
                 .and_then(|cy| {
                     let start = cy.get(r).copied()?;
