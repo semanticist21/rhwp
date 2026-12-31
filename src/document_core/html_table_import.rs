@@ -88,6 +88,10 @@ fn html_dimension(pt: f64) -> Option<u32> {
         .then_some((hu as u32).max(1))
 }
 
+fn html_percent(value: &str) -> Option<f64> {
+    value.trim().strip_suffix('%')?.trim().parse().ok()
+}
+
 fn html_padding(css: &str, defaults: [i16; 4]) -> (crate::model::Padding, bool) {
     let mut values = defaults;
     let mut explicit = false;
@@ -243,6 +247,7 @@ impl DocumentCore {
             col_span: u16,
             row_span: u16,
             width_pt: f64,
+            width_percent: Option<f64>,
             height_pt: f64,
             padding: crate::model::Padding,
             apply_inner_margin: bool,
@@ -316,6 +321,11 @@ impl DocumentCore {
 
                     // 크기 파싱
                     let width_pt = parse_css_dimension_pt(&css_lower, "width");
+                    let width_percent = parse_css_value(&css_lower, "width")
+                        .as_deref()
+                        .or(html_attribute(tag_str, "width", false))
+                        .and_then(html_percent)
+                        .filter(|percent| foreign && *percent > 0.0);
                     let height_pt = height_of(tag_str, &css_lower);
 
                     // 패딩 파싱
@@ -395,6 +405,7 @@ impl DocumentCore {
                         col_span,
                         row_span,
                         width_pt,
+                        width_percent,
                         height_pt,
                         padding,
                         apply_inner_margin,
@@ -557,6 +568,7 @@ impl DocumentCore {
                     col_span,
                     row_span: 1,
                     width_pt: 0.0,
+                    width_percent: None,
                     height_pt: 0.0,
                     padding: blank_padding.clone(),
                     apply_inner_margin: blank_inner_margin,
@@ -625,6 +637,23 @@ impl DocumentCore {
         // 높이를 적지 않은 줄은 내용에 맞춘다(아래 reserve_content_heights).
         let default_row_height: u32 = if foreign { 282 } else { 1000 };
 
+        let tag = &table_html[..table_html.find('>').map_or(0, |end| end + 1)];
+        let css = parse_inline_style(tag).to_lowercase();
+        // 일반 CSS는 최소 치수다. 원문 기하를 명시한 복사 조각만 셀별 저장 치수를 그대로 읽는다.
+        // 한컴 2024는 width 속성을 화소(400 → 30000)나 본문 폭의 비율(50% → 21260)로 읽는다.
+        let requested_width = match parse_css_value(&css, "width") {
+            None if !exact_geometry => html_attribute(tag, "width", false)
+                .and_then(html_percent)
+                .map(|percent| f64::from(width) * percent / 100.0)
+                .or_else(|| parse_html_attr_f64(tag, "width").map(|px| px * 75.0))
+                .unwrap_or(0.0),
+            value => value
+                .as_deref()
+                .and_then(html_percent)
+                .map(|percent| available_width as f64 * percent / 100.0)
+                .unwrap_or_else(|| parse_css_dimension_pt(&css, "width") * 100.0),
+        };
+
         let dimension = html_dimension;
         // 병합 칸도 미지정 열의 기준 폭을 제공한다. 전체 병합 표에는 한 열짜리 셀이 없다.
         let widths: Vec<_> = cell_positions
@@ -634,7 +663,13 @@ impl DocumentCore {
                 (
                     usize::from(cp.col),
                     usize::from(cp.col_span),
-                    dimension(pc.width_pt),
+                    // 칸의 비율은 한컴 2024처럼 표 너비가 있을 때만 쓴다(본문 폭 표의 30% → 12756).
+                    dimension(match pc.width_percent {
+                        Some(percent) if requested_width > 0.0 => {
+                            requested_width * percent / 10000.0
+                        }
+                        _ => pc.width_pt,
+                    }),
                 )
             })
             .collect();
@@ -655,26 +690,6 @@ impl DocumentCore {
             html_table_tracks(usize::from(col_count), &widths, default_col_width)?;
         let mut col_widths = base_col_widths.clone();
 
-        let tag = &table_html[..table_html.find('>').map_or(0, |end| end + 1)];
-        let css = parse_inline_style(tag).to_lowercase();
-        let percent = |value: &str| {
-            let number = value.trim().strip_suffix('%')?;
-            number.trim().parse::<f64>().ok()
-        };
-        // 일반 CSS는 최소 치수다. 원문 기하를 명시한 복사 조각만 셀별 저장 치수를 그대로 읽는다.
-        // 한컴 2024는 width 속성을 화소(400 → 30000)나 본문 폭의 비율(50% → 21260)로 읽는다.
-        let requested_width = match parse_css_value(&css, "width") {
-            None if !exact_geometry => html_attribute(tag, "width", false)
-                .and_then(percent)
-                .map(|percent| f64::from(width) * percent / 100.0)
-                .or_else(|| parse_html_attr_f64(tag, "width").map(|px| px * 75.0))
-                .unwrap_or(0.0),
-            value => value
-                .as_deref()
-                .and_then(percent)
-                .map(|percent| available_width as f64 * percent / 100.0)
-                .unwrap_or_else(|| parse_css_dimension_pt(&css, "width") * 100.0),
-        };
         let total: u64 = col_widths.iter().map(|&width| u64::from(width)).sum();
         if total == 0 {
             return Err(crate::error::HwpError::RenderError(
