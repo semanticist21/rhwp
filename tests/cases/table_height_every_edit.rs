@@ -26,6 +26,15 @@ fn at(json: &str, key: &str) -> usize {
     value[key].as_u64().unwrap() as usize
 }
 
+fn path_json(path: &Path) -> String {
+    let steps: Vec<String> = (path.iter())
+        .map(|(control, cell, para)| {
+            format!(r#"{{"controlIdx":{control},"cellIdx":{cell},"cellParaIdx":{para}}}"#)
+        })
+        .collect();
+    format!("[{}]", steps.join(","))
+}
+
 impl Nested {
     fn new(inline: bool) -> Self {
         let mut doc = HwpDocument::create_empty();
@@ -75,10 +84,7 @@ impl Nested {
     }
 
     fn host_json(&self) -> String {
-        format!(
-            r#"[{{"controlIdx":{},"cellIdx":1,"cellParaIdx":0}}]"#,
-            self.outer
-        )
+        path_json(&self.host())
     }
 
     fn inner_path(&self) -> [(usize, usize, usize); 2] {
@@ -111,15 +117,42 @@ impl Nested {
     }
 
     fn insert_picture(&mut self, height: u32) {
+        self.insert_picture_at(&self.host(), height);
+        self.inner = self.control(|control| matches!(control, Control::Table(_)));
+    }
+
+    fn insert_picture_at(&mut self, path: &Path, height: u32) {
         let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/issue665/img/second.png");
-        let (png, path) = (std::fs::read(png).unwrap(), self.host());
+        let png = std::fs::read(png).unwrap();
         self.doc
             .insert_picture_in_cell_native(
-                0, self.para, 0, &path, &png, 3000, height, 40, 67, "png", "", None, None,
+                0, self.para, 0, path, &png, 3000, height, 40, 67, "png", "", None, None,
             )
             .unwrap();
-        self.inner = self.control(|control| matches!(control, Control::Table(_)));
+    }
+
+    /// 안쪽 칸에 하나 놓인 그림을 고친다.
+    fn inner_picture(&mut self, json: &str) {
+        let host = path_json(&self.inner_path());
+        (self
+            .doc
+            .set_cell_picture_properties_by_path_native(0, self.para, &host, 0, json))
+        .unwrap();
+    }
+
+    /// 바깥 첫 칸에 세 문단을 적는다.
+    fn type_three_lines(&mut self) {
+        for para in 0..3 {
+            let path = [(self.outer, 0, para)];
+            self.type_text(&path, "가");
+            if para < 2 {
+                (self
+                    .doc
+                    .split_paragraph_in_cell_by_path(0, self.para, &path, 1, None))
+                .unwrap();
+            }
+        }
     }
 
     fn shape(&mut self, json: &str) {
@@ -229,8 +262,8 @@ impl Nested {
         .unwrap();
     }
 
-    /// 바깥 표의 행마다 (위, 높이) px와 표 높이(HWPUNIT).
-    fn rows(&self) -> (Vec<(f64, f64)>, u32) {
+    /// 바깥 표의 행마다 (위, 높이) px와 바깥, 안쪽 표의 높이(HWPUNIT).
+    fn rows(&self) -> (Vec<(f64, f64)>, Vec<u32>) {
         fn walk(node: &RenderNode, out: &mut Vec<(f64, f64)>) {
             if let RenderNodeType::Table(table) = &node.node_type {
                 if table.cell_context.is_none() {
@@ -254,7 +287,14 @@ impl Nested {
                 &mut out,
             );
         }
-        (out, self.outer_table().common.height)
+        let outer = self.outer_table();
+        let mut heights = vec![outer.common.height];
+        for control in &outer.cells[1].paragraphs[0].controls {
+            if let Control::Table(inner) = control {
+                heights.push(inner.common.height);
+            }
+        }
+        (out, heights)
     }
 
     /// 저장했다 다시 연 문서. 불러온 표에서도 같은 규칙이어야 한다.
@@ -563,6 +603,59 @@ fn every_kind_of_edit_settles_the_outer_table_at_once() {
     assert_settled(edits);
 }
 
+/// 안쪽 표 칸에 붙인 글과 그 칸의 그림도 편집 하나로 안쪽 표와 바깥 표의 높이를 함께 정한다.
+#[test]
+fn an_edit_inside_the_inner_cell_settles_both_tables() {
+    const PICTURE: Edit = |t| {
+        let path = t.inner_path();
+        t.insert_picture_at(&path, 5000)
+    };
+    assert_settled(&[
+        ("안쪽 칸에 붙이기", Nested::type_three_lines, |t| {
+            let (first, path) = ([(t.outer, 0, 0)], t.inner_path());
+            (t.doc
+                .copy_selection_in_cell_by_path_native(0, t.para, &first, 0, 0, 2, 1))
+            .unwrap();
+            (t.doc
+                .paste_internal_in_cell_by_path_native(0, t.para, &path, 0))
+            .unwrap();
+        }),
+        (
+            "안쪽 칸에 HTML 붙이기",
+            |_| {},
+            |t| {
+                let path = t.inner_path();
+                (t.doc.paste_html_in_cell_by_path_native(
+                    0,
+                    t.para,
+                    &path,
+                    0,
+                    "<p>가</p><p>나</p>",
+                ))
+                .unwrap();
+            },
+        ),
+        ("안쪽 칸에 그림 넣기", |_| {}, PICTURE),
+        ("안쪽 칸 그림 키우기", PICTURE, |t| {
+            t.inner_picture(r#"{"height":9000}"#)
+        }),
+        ("안쪽 칸 그림 바깥 여백", PICTURE, |t| {
+            t.inner_picture(r#"{"outerMarginTop":1500,"outerMarginBottom":1500}"#)
+        }),
+        ("안쪽 칸 그림 돌리기", PICTURE, |t| {
+            t.inner_picture(r#"{"rotationAngle":90}"#)
+        }),
+        (
+            "안쪽 글에 스타일 글자 키우기",
+            |t| {
+                let path = t.inner_path();
+                t.type_text(&path, "나")
+            },
+            |t| assert!(t.doc.update_style_shapes(0, r#"{"fontSize":4000}"#, "{}")),
+        ),
+    ]);
+}
+
 /// 번호 글자 크기를 바꾸면 그 번호를 쓰는 문단의 줄을 다시 나누지 않아, 문단을 고칠 때까지 옛 줄이 남는다.
 /// 표 높이와 별개인 줄 나눔 문제이고 본문 문단도 같은 명령을 거친다.
 #[test]
@@ -602,7 +695,7 @@ fn assert_settled(edits: &[(&str, Edit, Edit)]) {
             }
             let after = nested.rows();
             let same = settled.0.len() == after.0.len()
-                && settled.1.abs_diff(after.1) <= 10
+                && (settled.1.iter().zip(&after.1)).all(|(a, b)| a.abs_diff(*b) <= 10)
                 && (settled.0.iter().zip(&after.0))
                     .all(|(a, b)| (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5);
             if !same {
