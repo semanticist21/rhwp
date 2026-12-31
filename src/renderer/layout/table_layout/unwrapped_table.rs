@@ -118,7 +118,8 @@ pub(crate) fn publish(tree: &mut PageRenderTree) {
     restore(&mut tree.root, &mut || frame.next_id());
 }
 
-/// 아직 씌우지 않은 래퍼를 돌려준다. 마지막이 가장 안쪽이다.
+/// 아직 씌우지 않은 래퍼를 돌려준다. 마지막이 가장 안쪽이다. 래퍼는 싼 노드의 글 배치 층을 이어받아
+/// 그리는 차례를 바꾸지 않는다.
 fn restore(
     node: &mut RenderNode,
     next_id: &mut impl FnMut() -> u32,
@@ -128,12 +129,13 @@ fn restore(
         open.extend(restore(child, next_id));
     }
     if let RenderNodeType::TableCell(cell) = &mut node.node_type {
-        if let Some((wrapper, _)) = open.pop() {
+        if let Some((mut wrapper, _)) = open.pop() {
             cell.model_cell_index = Some(0);
+            wrapper.layer = node.layer;
             wrap(node, wrapper);
         }
     }
-    while let Some((wrapper, step)) = open.pop_if(|(_, step)| !step.has_viewport) {
+    while let Some((mut wrapper, step)) = open.pop_if(|(_, step)| !step.has_viewport) {
         let mut cell = RenderNode::new(
             next_id(),
             RenderNodeType::TableCell(TableCellNode {
@@ -152,6 +154,7 @@ fn restore(
             wrapper.bbox,
         );
         cell.transparent_wrapper = true;
+        wrapper.layer = node.layer;
         std::mem::swap(node, &mut cell);
         node.children.push(cell);
         wrap(node, wrapper);
@@ -215,7 +218,6 @@ fn wrappers(
             ),
         );
         wrapper.visible = node.visible;
-        wrapper.layer = node.layer;
         wrapper.header_footer_source = node.header_footer_source.clone();
         wrapper.transparent_wrapper = true;
         wrappers.push((wrapper, step.clone()));

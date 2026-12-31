@@ -198,3 +198,22 @@ fn path_query_stays_in_its_section() {
     assert_eq!(cells(0), [0, 1, 2, 3, 4, 5]);
     assert_eq!(cells(1), [0]);
 }
+
+#[test]
+fn unwrapped_table_is_drawn_in_its_place_in_the_text() {
+    // 래퍼의 칸은 글 흐름 차례로 그린다. 되살린 래퍼가 안쪽 표의 글 배치를 달면 뒤 문단보다 늦게 그린다.
+    let (mut core, host) = nested(1, ROWS);
+    core.insert_text_in_cell_by_path(0, host, &[(0, 0, 0), (0, 0, 0)], 0, "안")
+        .unwrap();
+    let last = core.document().sections[0].paragraphs.len() - 1;
+    assert!(last > host);
+    core.insert_text_native(0, last, 0, "뒤").unwrap();
+    let svg = core.render_page_svg_native(0).unwrap();
+    let drawn: String = roxmltree::Document::parse(&svg)
+        .unwrap()
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .filter_map(|node| node.text())
+        .collect();
+    assert!(drawn.ends_with("안뒤"), "{drawn}");
+}
