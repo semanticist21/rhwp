@@ -639,6 +639,55 @@ fn editing_the_pasted_tables_paragraph_keeps_the_next_text_below_it() {
     }
 }
 
+/// 표를 붙인 자리에 이어서 붙여도 서로 겹치지 않고, 뒤 글은 그려진 자리에 저장된다.
+#[test]
+fn pasting_again_right_after_a_pasted_table_does_not_overlap() {
+    let table = long(2);
+    let pastes = [
+        table.clone(),
+        format!("{table}<p>밑</p>"),
+        format!("<p>위</p>{table}"),
+        "<p>가</p><p>나</p>".to_string(),
+        "<p>가</p>".to_string(),
+    ];
+    for in_blank in [false, true] {
+        for html in &pastes {
+            let case = format!("빈 문서 {in_blank}: {html}");
+            let (mut core, host) = if in_blank {
+                (blank(), 0)
+            } else {
+                let mut core = with_text("갑을뒷");
+                core.split_paragraph_native(0, 0, 2, None).expect("split");
+                (core, 1)
+            };
+            core.paste_html_native(0, 0, 2 * host, &table)
+                .expect("paste");
+            for _ in 0..2 {
+                core.paste_html_native(0, host, 0, html).expect("paste");
+            }
+            let live = pages(&core);
+            assert_eq!(live.len(), 1, "{case}");
+            let mut tops: Vec<f64> = live[0].iter().map(|run| run.2).collect();
+            tops.sort_by(f64::total_cmp);
+            tops.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+            assert!(
+                tops.windows(2).all(|pair| pair[1] - pair[0] > 13.0),
+                "{case}: {tops:?}"
+            );
+            if !in_blank {
+                let paragraphs = &core.document().sections[0].paragraphs;
+                let stored = paragraphs.last().expect("para").line_segs[0].vertical_pos;
+                let drawn = (find(&live, "뒷").1 - find(&live, "갑을").1) * 75.0;
+                assert!(
+                    (f64::from(stored) - drawn).abs() < 40.0,
+                    "{case}: {stored} {drawn}"
+                );
+            }
+            assert_reopens_the_same(&core, &case);
+        }
+    }
+}
+
 /// 첫 쪽 조각의 높이가 표 전체 높이와 5% 안에서 비슷한 표도 다시 열 때 한 쪽에 눌러 담지 않는다.
 #[test]
 fn table_just_longer_than_the_page_reopens_split() {

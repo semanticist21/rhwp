@@ -11,6 +11,7 @@ use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::{LineSeg, Paragraph};
+use crate::renderer::composer::new_float_table_box;
 use crate::renderer::page_layout::PageLayoutInfo;
 
 /// parse_inline_content 가 서식으로 읽는 span·b·strong·i·em·u 태그면
@@ -393,25 +394,18 @@ fn begins_with_inline_paragraph(html: &str) -> bool {
             .is_some_and(|inner| inline_paragraph_runs(inner).is_some())
 }
 
-/// 이번에 붙인, 문단에 띄운 자리차지 표가 바깥 여백까지 차지하는 높이.
-fn pasted_float_height(
-    paragraph: &Paragraph,
-    existing: &std::collections::HashSet<crate::document_core::TableTextReflowKey>,
-) -> i32 {
-    let heights = paragraph.controls.iter().map(|control| match control {
-        Control::Table(table)
-            if crate::renderer::float_placement::is_para_topbottom_float(&table.common)
-                && !existing
-                    .contains(&crate::document_core::TableTextReflowKey::from_table(table)) =>
-        {
-            i32::try_from(table.common.height)
-                .unwrap_or(i32::MAX)
-                .saturating_add(i32::from(table.outer_margin_top))
-                .saturating_add(i32::from(table.outer_margin_bottom))
-        }
-        _ => 0,
-    });
-    heights.fold(0, i32::saturating_add)
+/// 붙일 자리에서 문단을 나눈다. 이 세션에서 띄운 표만 든 문단에는 글줄이 없다. 나누며 생긴 줄이 남으면 그 표가 줄에
+/// 매여 앞 표와 겹치거나, 붙인 글이 쪽 맨 위 자리로 저장된다.
+fn split_for_paste(paragraph: &mut Paragraph, offset: usize) -> Paragraph {
+    let unlined = paragraph.line_segs.is_empty() && new_float_table_box(paragraph) > 0;
+    let mut right = paragraph.split_at(offset);
+    if unlined {
+        paragraph.line_segs.clear();
+    }
+    if right.text.is_empty() && new_float_table_box(&right) > 0 {
+        right.line_segs.clear();
+    }
+    right
 }
 
 /// 글로 바꾸어 버리는 파서 폴백과 누락된 개체를 순수 글로 오인하지 않는다.
@@ -552,6 +546,54 @@ impl DocumentCore {
             return Ok("{\"ok\":false,\"error\":\"not a text HTML fragment\"}".into());
         }
         self.paste_html_at_caret_native(section_idx, para_idx, logical_offset, html, true)
+    }
+
+    /// 붙인 문단 `fresh`와 그 뒤 문단의 저장 자리를 흐름에 잇는다.
+    fn place_pasted_paragraphs(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        fresh: std::ops::Range<usize>,
+    ) {
+        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
+        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+        // 띄운 표는 줄 높이에 들지 않는다. 표 상자를 임시 줄로 세워 뒤 문단이 한컴처럼 표 아래 자리를 갖게 한다.
+        let boxes: Vec<usize> = (fresh.clone())
+            .filter(|&index| {
+                let paragraph = &mut paragraphs[index];
+                let height = new_float_table_box(paragraph);
+                if height > 0 {
+                    let top = crate::renderer::composer::paragraph_flow_end(paragraph);
+                    paragraph.line_segs.push(LineSeg {
+                        vertical_pos: top.unwrap_or(0),
+                        line_height: height,
+                        text_height: height,
+                        ..Default::default()
+                    });
+                }
+                height > 0
+            })
+            .collect();
+        let top = |para: &Paragraph| para.line_segs.first().map(|line| line.vertical_pos);
+        let tops: Vec<_> = paragraphs.iter().map(top).collect();
+        crate::renderer::composer::recalculate_section_vpos(
+            paragraphs,
+            para_idx,
+            Some(fresh),
+            None,
+            &self.styles,
+            self.dpi,
+            doc_hwp3_layout,
+        );
+        if let Some(&first) = boxes.first() {
+            for &index in &boxes {
+                paragraphs[index].line_segs.pop();
+            }
+            // 줄을 넣은 표처럼 옮긴 문단을 표시한다. 저장할 때 표가 끝난 쪽에서 잰 자리로 적는다.
+            for (para, old) in paragraphs.iter_mut().zip(tops).skip(first + 1) {
+                para.stored_flow_shifted |= top(para) != old;
+            }
+        }
     }
 
     fn paste_html_at_caret_native(
@@ -700,8 +742,10 @@ impl DocumentCore {
 
         if has_controls {
             // 컨트롤 포함 문단은 merge 불가 → 직접 삽입
-            let right_half =
-                self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
+            let right_half = split_for_paste(
+                &mut self.document.sections[section_idx].paragraphs[para_idx],
+                char_offset,
+            );
 
             // 현재 문단 (왼쪽 반)이 비어있으면 첫 번째 파싱 문단으로 대체
             let left_empty = self.document.sections[section_idx].paragraphs[para_idx]
@@ -767,47 +811,7 @@ impl DocumentCore {
             // 좌표를 방치하면 이후 편집의 vpos 재계산이 저장 단/쪽 리셋으로 오인해
             // 고착시킨다. left_empty 면 host 자체가 클론이라 신규 구간에 포함한다.
             let fresh_start = if left_empty { para_idx } else { para_idx + 1 };
-            let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-            // 띄운 표는 줄 높이에 들지 않는다. 표 상자를 임시 줄로 세워 뒤 문단이 한컴처럼 표 아래 자리를 갖게 한다.
-            let boxes: Vec<usize> = (para_idx..=last_para_idx)
-                .filter(|&index| {
-                    let paragraph = &mut self.document.sections[section_idx].paragraphs[index];
-                    let height = pasted_float_height(paragraph, &existing_tables);
-                    if height > 0 {
-                        let top = crate::renderer::composer::paragraph_flow_end(paragraph);
-                        paragraph.line_segs.push(LineSeg {
-                            vertical_pos: top.unwrap_or(0),
-                            line_height: height,
-                            text_height: height,
-                            ..Default::default()
-                        });
-                    }
-                    height > 0
-                })
-                .collect();
-            let top = |para: &Paragraph| para.line_segs.first().map(|line| line.vertical_pos);
-            let tops: Vec<_> = (self.document.sections[section_idx].paragraphs.iter())
-                .map(top)
-                .collect();
-            crate::renderer::composer::recalculate_section_vpos(
-                &mut self.document.sections[section_idx].paragraphs,
-                para_idx,
-                Some(fresh_start..last_para_idx + 1),
-                None,
-                &self.styles,
-                self.dpi,
-                doc_hwp3_layout,
-            );
-            if let Some(&first) = boxes.first() {
-                let paragraphs = &mut self.document.sections[section_idx].paragraphs;
-                for &index in &boxes {
-                    paragraphs[index].line_segs.pop();
-                }
-                // 줄을 넣은 표처럼 옮긴 문단을 표시한다. 저장할 때 표가 끝난 쪽에서 잰 자리로 적는다.
-                for (para, old) in paragraphs.iter_mut().zip(tops).skip(first + 1) {
-                    para.stored_flow_shifted |= top(para) != old;
-                }
-            }
+            self.place_pasted_paragraphs(section_idx, para_idx, fresh_start..last_para_idx + 1);
 
             self.mark_pasted_tables_reflowed(
                 section_idx,
@@ -835,8 +839,10 @@ impl DocumentCore {
         }
 
         // 다중 문단 삽입 (컨트롤 없는 텍스트만)
-        let right_half =
-            self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
+        let right_half = split_for_paste(
+            &mut self.document.sections[section_idx].paragraphs[para_idx],
+            char_offset,
+        );
 
         // 인라인 문단 표시가 있는 조각만 빈 본문 호스트의 문단 모양을 따른다.
         let host = &mut self.document.sections[section_idx].paragraphs[para_idx];
@@ -881,16 +887,7 @@ impl DocumentCore {
         }
         // [Task #2299] 삽입/변경 문단들의 vpos 를 흐름에 연결한다 — placeholder 를
         // 방치하면 이후 편집의 vpos 재계산이 저장 단/쪽 리셋으로 오인해 고착시킨다.
-        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-        crate::renderer::composer::recalculate_section_vpos(
-            &mut self.document.sections[section_idx].paragraphs,
-            para_idx,
-            Some(para_idx + 1..last_para_idx + 1),
-            None,
-            &self.styles,
-            self.dpi,
-            doc_hwp3_layout,
-        );
+        self.place_pasted_paragraphs(section_idx, para_idx, para_idx + 1..last_para_idx + 1);
 
         self.mark_pasted_tables_reflowed(section_idx, para_idx..=last_para_idx, &existing_tables)?;
         // 선택적 재구성: 원본 문단 재구성 + 삽입 문단 composed 추가

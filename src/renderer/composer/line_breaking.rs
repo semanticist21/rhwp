@@ -10295,7 +10295,7 @@ fn float_table_box(para: &Paragraph) -> i64 {
 }
 
 /// 이 세션에서 넣은 띄운 표만의 상자 높이. 연 파일의 표는 세지 않아 그 문서의 저장 자리가 그대로 남는다.
-fn new_float_table_box(para: &Paragraph) -> i32 {
+pub(crate) fn new_float_table_box(para: &Paragraph) -> i32 {
     let height = table_boxes(para, |table| {
         table.loaded_frame.is_none()
             && crate::renderer::float_placement::is_para_topbottom_float(&table.common)
