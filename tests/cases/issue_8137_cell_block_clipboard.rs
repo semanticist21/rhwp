@@ -193,19 +193,24 @@ fn an_inserted_block_keeps_the_size_of_tracks_only_a_merged_cell_covers() {
                 panic!("표가 아닙니다");
             };
             let cell = table.cell_at(row, col).unwrap();
-            assert!(cell.row_span > 1 && cell.col_span > 1, "{mode}");
-            if mode == "left" {
+            let size = if mode == "left" {
                 cell.width
             } else {
                 cell.height
-            }
+            };
+            ((cell.row_span, cell.col_span), size)
         };
-        let own = merged(&core, 1, 1);
+        let (_, own) = merged(&core, 1, 1);
         core.copy_table_cell_range_native(0, para, &[(ctrl, 0, 0)], block)
             .unwrap();
         core.paste_table_cells_native(0, para, ctrl, 0, 0, mode)
             .unwrap();
-        let (row, col) = if mode == "left" { (0, 1) } else { (1, 0) };
-        assert_eq!(merged(&core, row, col), own, "{mode}");
+        // 병합 셀만 있는 줄은 한컴처럼 한 줄로 줄어든다. 칸은 아직 줄이지 않는다.
+        let (row, col, spans) = if mode == "left" {
+            (0, 1, (2, 2))
+        } else {
+            (1, 0, (1, 4))
+        };
+        assert_eq!(merged(&core, row, col), (spans, own), "{mode}");
     }
 }
