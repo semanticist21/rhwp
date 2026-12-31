@@ -784,7 +784,10 @@ impl DocumentCore {
                 .controls
                 .iter()
                 .all(|control| matches!(control, Control::SectionDef(_) | Control::ColumnDef(_)))
-            && (first_inline_paragraph || parsed_paras[0].controls.iter().any(is_floating_table))
+            && (first_inline_paragraph
+                || parsed_paras
+                    .iter()
+                    .any(|para| para.controls.iter().any(is_floating_table)))
         {
             host.para_shape_id = parsed_paras[0].para_shape_id;
         }
