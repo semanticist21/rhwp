@@ -3820,7 +3820,7 @@ pub(crate) fn control_line_seg_index_with_storage<S: crate::storage::Storage>(
             // 매기는 것과 같은 축 — 앞 컨트롤의 제어 슬롯과 `controls[]` 밖 슬롯 수 — 으로 센다.
             // 글자 없는 문단의 논리 위치 `p` 는 모든 컨트롤에서 0 이라, 필드 뒤 다음 줄로 넘긴
             // 표도 첫 줄에 붙었다.
-            let auxiliary_slots = para.trailing_auxiliary_slots()[control_index] as usize;
+            let auxiliary_slots = para.trailing_auxiliary_slots(0, 0)[control_index] as usize;
             let stream_pos = para
                 .empty_control_stream_position(control_index)
                 .map(|pos| pos as usize)

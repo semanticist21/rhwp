@@ -1,6 +1,6 @@
 //! 원문 글자를 차지하는 제어와 글자 앞 갭에 있는 제어의 공통 주소.
 
-use super::{Paragraph, StreamSlot, CTRL_CHAR_CODE_UNITS};
+use super::{Paragraph, CTRL_CHAR_CODE_UNITS};
 
 pub(crate) struct ControlSourcePosition {
     pub char_index: usize,
@@ -9,31 +9,6 @@ pub(crate) struct ControlSourcePosition {
 }
 
 impl Paragraph {
-    /// 제어마다, 마지막 글자 뒤(글자 없는 문단이면 문단 전체)에서 그 제어보다 앞에 놓이는 `controls[]` 밖
-    /// 8유닛 슬롯의 수.
-    ///
-    /// 누름틀 끝·다단락 누름틀 끝·제목 차례 표시는 CTRL_HEADER 없이 원시 스트림의 8유닛을
-    /// 차지한다. 한/글이 저장한 줄 시작(`LineSeg::text_start`)도 이 슬롯을 센 값이다.
-    pub(crate) fn trailing_auxiliary_slots(&self) -> Vec<u32> {
-        let mut before = vec![0; self.controls.len()];
-        let text_len = self.text.chars().count();
-        let trails = (self.field_ranges.iter().map(|r| r.end_char_idx))
-            .chain(self.orphan_field_ends.iter().map(|e| e.char_idx))
-            .chain(self.title_marks.iter().map(|m| m.char_idx))
-            .any(|at| at >= text_len);
-        if before.is_empty() || !trails {
-            return before;
-        }
-        let mut seen = 0;
-        for entry in self.stream_slots(&mut Vec::new()) {
-            match entry.slot {
-                StreamSlot::Control(index) => before[index] = seen,
-                _ => seen += u32::from(entry.char_idx >= text_len),
-            }
-        }
-        before
-    }
-
     pub(crate) fn control_source_positions(&self) -> Vec<ControlSourcePosition> {
         match self.control_source_positions_with_storage(&crate::storage::Unbounded) {
             Ok(value) => value,
@@ -68,7 +43,8 @@ impl Paragraph {
         let complete_empty_stream = chars.is_empty()
             && self.char_offsets.is_empty()
             && self.char_count >= (self.controls.len() as u32).saturating_mul(CTRL_CHAR_CODE_UNITS);
-        let trailing = self.trailing_auxiliary_slots();
+        let after_text = positions.partition_point(|&at| at < chars.len());
+        let trailing = self.trailing_auxiliary_slots(after_text, text_end);
         let mut result = storage.vec(positions.len())?;
         let mut group_start = 0;
         while group_start < positions.len() {

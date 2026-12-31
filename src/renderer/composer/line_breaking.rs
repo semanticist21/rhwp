@@ -9365,7 +9365,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
         // [#9058] 줄 시작은 제어 위치(`control_source_positions`)와 같은 축으로 센다. 제어 앞에
         // 놓인 `controls[]` 밖 슬롯(누름틀 끝·제목 차례 표시)을 빼면 그 뒤 개체가 저장 줄보다
         // 8유닛 앞에서 시작하고, 제어 위치와 비교할 때 한 줄 뒤로 판정된다.
-        let auxiliary = para.trailing_auxiliary_slots();
+        let auxiliary = para.trailing_auxiliary_slots(0, 0);
         let mut seen_object = false;
         let inline_sizes = storage.collect(
             para.controls
