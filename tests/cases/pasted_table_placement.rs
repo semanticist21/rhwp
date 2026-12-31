@@ -478,6 +478,33 @@ fn table_box(table: &Table) -> i32 {
         + i32::from(table.outer_margin_bottom)
 }
 
+/// 한컴 `a-body-long`: 표가 다음 쪽에서 끝나면 뒤 글의 저장 줄은 그 쪽 맨 위에서 잰다.
+#[test]
+fn text_after_a_split_table_is_stored_from_the_top_of_its_page() {
+    let top = find(&pages(&with_text("가")), "가").1;
+    for rows in [60, 97, 120, 200] {
+        for at in [0, 1] {
+            let mut core = with_text("가나");
+            core.split_paragraph_native(0, 0, 2, None).expect("split");
+            core.insert_text_native(0, 1, 0, "다").expect("text");
+            core.paste_html_native(0, 0, at, &long(rows))
+                .expect("paste");
+            for (format, saved) in reopened(&core) {
+                let live = pages(&saved);
+                for text in ["나", "다"] {
+                    let case = format!("{rows}행 {at}번째 자리 / {format} / {text}");
+                    let para = (saved.document().sections[0].paragraphs.iter())
+                        .find(|para| para.text.contains(text))
+                        .expect("para");
+                    let stored = f64::from(para.line_segs[0].vertical_pos) / 75.0;
+                    let drawn = find(&live, text).1 - top;
+                    assert!((stored - drawn).abs() < 0.5, "{case}: {stored} {drawn}");
+                }
+            }
+        }
+    }
+}
+
 /// 표의 끝 조각이 쪽을 거의 채워도 뒤 글이 그 쪽에 들어가면 표 바로 아래에 남는다.
 #[test]
 fn text_stays_below_a_table_that_almost_fills_its_last_page() {

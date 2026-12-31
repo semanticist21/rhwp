@@ -785,6 +785,10 @@ impl DocumentCore {
                     height > 0
                 })
                 .collect();
+            let top = |para: &Paragraph| para.line_segs.first().map(|line| line.vertical_pos);
+            let tops: Vec<_> = (self.document.sections[section_idx].paragraphs.iter())
+                .map(top)
+                .collect();
             crate::renderer::composer::recalculate_section_vpos(
                 &mut self.document.sections[section_idx].paragraphs,
                 para_idx,
@@ -794,10 +798,15 @@ impl DocumentCore {
                 self.dpi,
                 doc_hwp3_layout,
             );
-            for index in boxes {
-                self.document.sections[section_idx].paragraphs[index]
-                    .line_segs
-                    .pop();
+            if let Some(&first) = boxes.first() {
+                let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+                for &index in &boxes {
+                    paragraphs[index].line_segs.pop();
+                }
+                // 줄을 넣은 표처럼 옮긴 문단을 표시한다. 저장할 때 표가 끝난 쪽에서 잰 자리로 적는다.
+                for (para, old) in paragraphs.iter_mut().zip(tops).skip(first + 1) {
+                    para.stored_flow_shifted |= top(para) != old;
+                }
             }
 
             self.mark_pasted_tables_reflowed(

@@ -21,6 +21,7 @@ use crate::renderer::height_measurer::{
 use crate::renderer::layout::{control_line_seg_index, stored_page_square_origin};
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
+use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 use crate::renderer::style_resolver::{ResolvedParaStyle, ResolvedStyleSet};
 use crate::renderer::{hwpunit_to_px, para_has_no_stored_line_segs, px_to_hwpunit};
 
@@ -579,6 +580,12 @@ impl DocumentCore {
                 {
                     starts.push((section_idx, (next, 0), Some(above)));
                 }
+                if let Some((next, above)) = (saving && page_idx > 0)
+                    .then(|| self.saved_below_continued_table(section_idx, page_idx, &column.items))
+                    .flatten()
+                {
+                    starts.push((section_idx, (next, 0), Some(above)));
+                }
                 for (index, item) in column.items.iter().enumerate() {
                     let next = item.para_index();
                     // 미주는 본문 문단 번호 밖의 자리를 쓴다.
@@ -695,6 +702,54 @@ impl DocumentCore {
         let end = self.stack_unlined(section_idx, paragraphs, top + 1..next, end);
         let after = self.spacing_hu(&paragraphs[next - 1], |style| style.spacing_after);
         Some((next, end.saturating_add(after)))
+    }
+
+    /// 앞 쪽에서 이어진 띄운 표로 시작한 쪽에서 편집으로 옮긴 첫 저장 문단과, 쪽 맨 앞에서 그 문단 위까지의 높이.
+    /// 편집 중인 줄은 표 전체 높이 아래에 있지만, 한컴은 표가 끝난 쪽의 맨 위에서 잰 자리를 적는다.
+    fn saved_below_continued_table(
+        &self,
+        section_idx: usize,
+        page_idx: usize,
+        items: &[PageItem],
+    ) -> Option<(usize, i32)> {
+        let paragraphs = &self.document.sections[section_idx].paragraphs;
+        let PageItem::PartialTable {
+            para_index: host,
+            control_index,
+            is_continuation: true,
+            ..
+        } = items.first()?
+        else {
+            return None;
+        };
+        let Control::Table(table) = paragraphs.get(*host)?.controls.get(*control_index)? else {
+            return None;
+        };
+        let next = (items.iter().map(PageItem::para_index)).find(|index| {
+            index > host
+                && (paragraphs.get(*index)).is_some_and(|para| !para_has_no_stored_line_segs(para))
+        })?;
+        let body = &self.pagination[section_idx].pages[page_idx]
+            .layout
+            .body_area;
+        let stored = paragraphs[next].line_segs.first()?.vertical_pos;
+        if !crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+            || !paragraphs[next].stored_flow_shifted
+            // 쪽 안의 자리는 한컴이 적은 값일 수 있다.
+            || stored <= px_to_hwpunit(body.height, self.dpi)
+            || continues_previous(paragraphs, (next, 0)).is_none()
+        {
+            return None;
+        }
+        let before: usize = (self.pagination[..section_idx].iter())
+            .map(|result| result.pages.len())
+            .sum();
+        let tree = self
+            .build_page_render_tree((before + page_idx) as u32)
+            .ok()?;
+        let top = body_line_top(&tree.root, section_idx, next)? - body.y;
+        let above = self.spacing_hu(&paragraphs[next], |style| style.spacing_before);
+        Some((next, px_to_rounded_hu(top, self.dpi) as i32 - above))
     }
 
     /// 저장 줄 없는 문단에서 표 바깥 높이가 `old`에서 `new`로 바뀐 만큼 아래 저장 줄을 옮긴다. 줄이 옛 자리에
@@ -1005,6 +1060,27 @@ impl DocumentCore {
 /// 잰 행 높이 합(px)을 HWPUNIT으로 되돌린다. 행마다 HWPUNIT에서 바꾼 px를 더한 값이라 버리면 1씩 모자란다.
 fn px_to_rounded_hu(px: f64, dpi: f64) -> i64 {
     (px * crate::renderer::HWPUNIT_PER_INCH / dpi).round() as i64
+}
+
+/// 그 쪽에 그린 본문 문단 첫 줄의 위끝(px).
+fn body_line_top(node: &RenderNode, section: usize, para: usize) -> Option<f64> {
+    match &node.node_type {
+        RenderNodeType::TextLine(line)
+            if line.section_index == Some(section)
+                && line.para_index == Some(para)
+                && line.line_index == Some(0) =>
+        {
+            return Some(node.bbox.y);
+        }
+        RenderNodeType::Table(_)
+        | RenderNodeType::TextBox
+        | RenderNodeType::Header
+        | RenderNodeType::Footer
+        | RenderNodeType::MasterPage
+        | RenderNodeType::FootnoteArea => return None,
+        _ => {}
+    }
+    (node.children.iter()).find_map(|child| body_line_top(child, section, para))
 }
 
 /// 본문을 아래로 밀 수 있는 쪽·종이 기준 어울림 개체.
