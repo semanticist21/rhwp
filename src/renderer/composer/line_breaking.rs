@@ -10223,7 +10223,6 @@ pub(crate) fn recalculate_section_vpos(
             previous: start_stored_end.into(),
             retained_origin: None,
             reflow_overflowed_pages: true,
-            count_new_tables: true,
         },
         styles,
         dpi,
@@ -10248,7 +10247,6 @@ pub(crate) fn recalculate_loaded_section_vpos(
             previous: start_stored_end.into(),
             retained_origin: None,
             reflow_overflowed_pages: false,
-            count_new_tables: false,
         },
         styles,
         dpi,
@@ -10261,8 +10259,6 @@ pub(crate) struct SectionReflowStart {
     pub(crate) retained_origin: Option<i32>,
     /// 편집이 흐름을 본문 바닥 너머로 민 쪽의 저장 원점을 흐름에 잇는다.
     pub(crate) reflow_overflowed_pages: bool,
-    /// 이 세션에서 띄운 표 높이를 흐름에 더한다. 불러오는 동안은 파일의 표도 새 표로 보이므로 끈다.
-    pub(crate) count_new_tables: bool,
 }
 
 /// 한 단 가로쓰기 본문 구역의 본문 높이(HWPUNIT). 구역 정의가 없는 문단 목록(셀·글상자)이나
@@ -10289,37 +10285,6 @@ pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32>
         })
 }
 
-/// 이 세션에서 띄운 표([`owns_place_below`])가 바깥 여백까지 차지하는 높이의 합.
-///
-/// [`owns_place_below`]: crate::renderer::float_placement::owns_place_below
-fn float_table_box(para: &Paragraph) -> i64 {
-    table_boxes(para, |table| {
-        crate::renderer::float_placement::owns_place_below(para, table)
-    })
-}
-
-/// 이 세션에서 넣은 띄운 표만의 상자 높이. 연 파일의 표는 세지 않아 그 문서의 저장 자리가 그대로 남는다.
-pub(crate) fn new_float_table_box(para: &Paragraph) -> i32 {
-    let height = table_boxes(para, |table| {
-        table.loaded_frame.is_none()
-            && crate::renderer::float_placement::is_para_topbottom_float(&table.common)
-    });
-    i32::try_from(height).unwrap_or(i32::MAX)
-}
-
-fn table_boxes(para: &Paragraph, owns: impl Fn(&crate::model::table::Table) -> bool) -> i64 {
-    (para.controls.iter())
-        .filter_map(|control| match control {
-            Control::Table(table) if owns(table) => Some(
-                i64::from(table.common.height)
-                    + i64::from(table.outer_margin_top)
-                    + i64::from(table.outer_margin_bottom),
-            ),
-            _ => None,
-        })
-        .sum()
-}
-
 pub(crate) fn recalculate_section_vpos_with_start(
     paragraphs: &mut [Paragraph],
     start_para: usize,
@@ -10330,22 +10295,10 @@ pub(crate) fn recalculate_section_vpos_with_start(
     is_hwp3_variant: bool,
 ) {
     let previous = start.previous;
+    let start_stored_end = previous.end;
     if paragraphs.is_empty() || start_para >= paragraphs.len() {
         return;
     }
-    let new_table_box = |para: &Paragraph| {
-        if start.count_new_tables {
-            new_float_table_box(para)
-        } else {
-            0
-        }
-    };
-    // 이 세션에서 띄운 표가 든 문단은 줄이 문단 위끝에 적히고 표 높이는 들지 않는다. 뒤 문단은 표만큼 더 내린다.
-    let start_box = match &ignore_reset_range {
-        Some(range) if range.contains(&start_para) => 0,
-        _ => new_table_box(&paragraphs[start_para]),
-    };
-    let start_stored_end = (previous.end).map(|end| end.saturating_add(start_box));
     // 한컴은 위에서 넣은 내용만큼 뒤 쪽을 다시 흘린다. 편집으로 옮긴 줄이 본문 바닥을 넘으면
     // 그 뒤 저장 쪽 원점(되감김)은 옛 쪽 경계일 뿐이므로 보존하지 않고 흐름에 잇는다.
     // 바닥 안에 머문 이동은 옛 경계가 그대로 맞으므로 종전처럼 보존한다.
@@ -10387,10 +10340,8 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut prev_idx: Option<usize> = paragraphs[..start_para]
         .iter()
         .rposition(|p| !p.line_segs.is_empty());
-    // 앞줄이 든 문단에 이 세션에서 띄운 표가 있으면 그 상자도 앞 흐름에 든다.
-    let previous_box = prev_idx.map_or(0, |pp| new_table_box(&paragraphs[pp]));
     let mut next_vpos = match prev_idx {
-        Some(pp) => (seg_end(&paragraphs[pp]).unwrap_or(0)).saturating_add(previous_box),
+        Some(pp) => seg_end(&paragraphs[pp]).unwrap_or(0),
         // 첫 문단은 기존 vpos 를 유지하되, 이번에 바꾼 위 간격만큼은 옮긴다. 한컴 12.30은 구역 첫 문단의 위
         // 간격도 저장 자리에 담는다(간격 1000 → `vertpos=1000`).
         None => {
@@ -10425,24 +10376,6 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut prev_delta: i32 = 0;
     // 직전 줄 보유 문단과 현재 문단 사이에 저장 줄이 없는 문단이 있었는가.
     let mut skipped_unlined = false;
-    // 건너뛴 문단에 이 세션에서 띄운 표가 있으면 그 상자와 앞 문단 간격. 새로 잇는 뒤 문단은 그만큼 내려간다.
-    let mut skipped_box = 0i32;
-    // 문단 간격을 잴 바로 앞 문단. 건너뛴 표 문단도 흐름에 든다.
-    let mut flow_prev = prev_idx;
-    let skip_table = |paragraphs: &[Paragraph], pi: usize, flow_prev: &mut Option<usize>| {
-        let height = new_table_box(&paragraphs[pi]);
-        if height == 0 {
-            return 0;
-        }
-        let gap = flow_prev.map_or(0, |pp| boundary_gap(&paragraphs[pp], &paragraphs[pi]));
-        *flow_prev = Some(pi);
-        height.saturating_add(gap)
-    };
-    for pi in prev_idx.map_or(0, |pp| pp + 1)..start_para {
-        skipped_box = skipped_box.saturating_add(skip_table(paragraphs, pi, &mut flow_prev));
-    }
-    // 그런 표만 남아 줄이 없어진 편집 문단의 편집 전 저장 끝.
-    let mut emptied_end: Option<i32> = None;
     // start_para 에서 이어지는 변조 구간 안인가 — 구간 뒤 첫 원본 문단에서 false 가 된다.
     let mut in_start_run = true;
     // 이번 재계산에서 바닥을 넘겨 흐름에 이은 첫 저장 쪽 원점의 편집 이동량.
@@ -10470,13 +10403,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
 
     for pi in start_para..paragraphs.len() {
         if paragraphs[pi].line_segs.is_empty() {
-            if pi == start_para && start_box > 0 {
-                emptied_end = previous.end.map(|end| end.saturating_sub(skipped_box));
-            }
-            let height = skip_table(paragraphs, pi, &mut flow_prev);
-            skipped_box = skipped_box.saturating_add(height);
-            // 새로 넣은 문단은 옛 끝이 없어 이동량을 모른다. 그 아래 표는 높이를 알므로 뒤 문단을 새로 잇는다.
-            skipped_unlined |= height == 0 || !prev_idx.is_some_and(is_ignored);
+            skipped_unlined = true;
             continue;
         }
 
@@ -10553,21 +10480,8 @@ pub(crate) fn recalculate_section_vpos_with_start(
                                 && stored_float_successor_at_box_end(host, table, &paragraphs[pi]))
                     })
             });
-        // 이 세션에서 띄운 표가 바로 위에 있고 이 문단이 그 상자만큼 내려가 있으면 표 아래 자리다. 앞줄 끝에
-        // 다시 이으면 글이 표 위로 올라간 자리를 저장하고, 다시 나눌 때 옛 쪽 경계로 읽힌다.
-        let below_float_box = pi == start_para
-            && !is_ignored(pi)
-            && pi
-                .checked_sub(1)
-                .map(|host| float_table_box(&paragraphs[host]))
-                .is_some_and(|height| {
-                    let above = i64::from(next_vpos) - i64::from(previous_box);
-                    height > 0 && i64::from(current_start) - above >= height
-                });
-        let retained_start = below_float_box
-            || (pi == start_para
-                && !is_ignored(pi)
-                && start.retained_origin == Some(current_start));
+        let retained_start =
+            pi == start_para && !is_ignored(pi) && start.retained_origin == Some(current_start);
         // 편집이 앞 문단을 아래로 밀어 바닥을 넘겼으면 이 저장 쪽 원점은 옛 경계다.
         // 명시적 쪽·단·구역 나눔은 내용 이동과 무관하므로 그대로 둔다. 파서가 HWP3 자연 쪽
         // 경계에서 승격한 합성 쪽 나눔은 저장 당시 쪽 끝일 뿐이라 같은 옛 경계로 본다. 두면
@@ -10625,14 +10539,12 @@ pub(crate) fn recalculate_section_vpos_with_start(
             let stored_prev_end = if prev_idx == Some(start_para) && !is_ignored(start_para) {
                 start_stored_end.or(orig_prev_end)
             } else {
-                emptied_end.or(orig_prev_end)
+                orig_prev_end
             };
             stored_prev_end.map_or(0, |end| next_vpos - end)
         } else if para_modified || prev_modified {
-            // 표 높이를 더한 자리는 여러 쪽을 이어 잰 값이다. 저장할 때 표가 끝난 쪽에서 다시 적게 표시한다.
-            paragraphs[pi].stored_flow_shifted |= skipped_box > 0;
             // 변조 인접 경계 — 이동 후 흐름에 스타일 여백 gap 으로 다시 잇는다.
-            let gap = flow_prev
+            let gap = prev_idx
                 .map(|pp| boundary_gap(&paragraphs[pp], &paragraphs[pi]))
                 .unwrap_or(0);
             // [#8440] 변조 구간 바로 뒤 원본 문단: 편집 전 저장 경계에서 스타일 gap 을
@@ -10669,7 +10581,6 @@ pub(crate) fn recalculate_section_vpos_with_start(
                 .saturating_add(gap)
                 .saturating_add(occupied)
                 .saturating_add(band_lead)
-                .saturating_add(skipped_box)
                 - current_start
         } else {
             // 미변조 연속 경계 — 직전 delta 캐리로 기존 간격을 정확히 보존.
@@ -10714,8 +10625,6 @@ pub(crate) fn recalculate_section_vpos_with_start(
             prev_delta = restore_shift;
             prev_idx = Some(pi);
             skipped_unlined = false;
-            (skipped_box, emptied_end) = (0, None);
-            flow_prev = Some(pi);
             in_start_run = false;
             restoring = Some(restore_shift);
             continue;
@@ -10802,24 +10711,16 @@ pub(crate) fn recalculate_section_vpos_with_start(
         };
 
         // 다음 문단의 시작 vpos 계산 (이동 후 end = 저장 end + delta)
-        let flow_top = next_vpos.saturating_add(skipped_box);
         if let Some(end) = orig_end {
             next_vpos = end.saturating_add(tail_delta);
         }
         orig_prev_first = Some(orig_first);
         orig_prev_end = orig_end;
-        if pi == start_para && start_box > 0 {
-            next_vpos = next_vpos.saturating_add(start_box);
-            // 편집 전에 줄이 없던 문단은 표만 차지했다.
-            orig_prev_end = Some(flow_top.saturating_add(start_box));
-        }
         prev_modified = para_modified;
         prev_restored = false;
         prev_delta = tail_delta;
         prev_idx = Some(pi);
         skipped_unlined = false;
-        (skipped_box, emptied_end) = (0, None);
-        flow_prev = Some(pi);
         if !para_modified {
             in_start_run = false;
             // The stored end and flow end now agree. Every following

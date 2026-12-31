@@ -3378,10 +3378,6 @@ impl DocumentCore {
                 return;
             }
         }
-        let owner = &mut self.document.sections[section_idx].paragraphs[para_idx];
-        if crate::renderer::float_placement::emptied_new_table_host(owner) {
-            owner.line_segs.clear();
-        }
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
         recalculate_section_vpos_with_start(
             &mut self.document.sections[section_idx].paragraphs,
@@ -3391,7 +3387,6 @@ impl DocumentCore {
                 previous: stored_end.into(),
                 retained_origin,
                 reflow_overflowed_pages: true,
-                count_new_tables: true,
             },
             &self.styles,
             self.dpi,

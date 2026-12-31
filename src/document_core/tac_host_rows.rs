@@ -6,6 +6,8 @@
 //! 옮긴다. 표 앞 줄(구역·단 정의만 든 줄 등)과 문단 사이 간격은 저장값 그대로 둔다.
 //! 저장 줄이 옛 높이로 남으면 그 줄을 쓰는 배치가 표를 거절하고, 다시 열면 뒤 문단이
 //! 옛 줄 끝으로 올라붙는다. 높이는 쪽 나누기가 잰 값을 쓰고, 줄을 고치면 쪽을 다시 나눈다.
+use std::collections::HashMap;
+
 use crate::document_core::commands::formatting::body_paragraph_box_for_para_shape;
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
@@ -14,7 +16,7 @@ use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::model::table::{Table, TablePageBreak};
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end, reflow_line_segs};
-use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
+use crate::renderer::float_placement::{is_new_float_table, is_new_table_laid_out_by_rows};
 use crate::renderer::height_measurer::{
     declared_and_object_row_heights, CommandedRows, HeightMeasurer, MeasuredTable,
 };
@@ -25,8 +27,18 @@ use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 use crate::renderer::style_resolver::{ResolvedParaStyle, ResolvedStyleSet};
 use crate::renderer::{hwpunit_to_px, para_has_no_stored_line_segs, px_to_hwpunit};
 
-/// 저장할 때 쪽 자리를 다시 적을 줄: (구역, (문단, 줄), 쪽 맨 앞에서 그 줄 위까지 놓인 높이). 높이가 없으면 앞줄에 잇는다.
-pub(crate) type ShiftedPageEdge = (usize, (usize, usize), Option<i32>);
+/// 저장할 때 쪽 자리를 다시 적을 줄: (구역, (문단, 줄), 적을 자리).
+pub(crate) type ShiftedPageEdge = (usize, (usize, usize), EdgePlace);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EdgePlace {
+    /// 앞줄에 잇는다.
+    Join,
+    /// 쪽 맨 앞에서 그 줄 위까지 놓인 높이. 뒤 줄도 함께 옮긴다.
+    Below(i32),
+    /// 쪽에 그린 그 줄의 자리. 그 문단에서 뒤 줄까지만 옮긴다.
+    Drawn(i32),
+}
 
 /// px 왕복 반올림 오차는 높이 변화로 보지 않는다.
 const ROUNDING_HU: i64 = 10;
@@ -505,7 +517,9 @@ impl DocumentCore {
     /// 표 줄을 맞추며 흐름을 옮긴 뒤 저장 줄의 쪽 경계가 지금 쪽 나누기와 어긋난 자리. 한 단짜리
     /// 쪽에서 맨 앞에 놓였는데 앞 쪽에 이어 있거나, 앞 문단과 같은 쪽인데 쪽 맨 앞으로 적혀 있다.
     pub(crate) fn shifted_page_starts(&self) -> Vec<ShiftedPageEdge> {
-        self.moved_page_edges(true)
+        let mut starts = self.moved_page_edges(true);
+        starts.extend(self.lines_below_new_tables());
+        starts
     }
 
     fn moved_page_edges(&self, saving: bool) -> Vec<ShiftedPageEdge> {
@@ -531,7 +545,7 @@ impl DocumentCore {
                     && self.effective_layout_profile().session_edited()
                     && starts_below_page_top(paragraphs, &column.items)
                 {
-                    starts.push((section_idx, (0, 0), Some(0)));
+                    starts.push((section_idx, (0, 0), EdgePlace::Below(0)));
                 }
                 let at = column.items.first().and_then(|item| match item {
                     // 문단의 앞줄이 앞 쪽에 남았으면 이 쪽은 표가 놓인 줄에서 시작한다.
@@ -571,20 +585,14 @@ impl DocumentCore {
                         && (shifted(at.0) || edited)
                         && continues_previous(paragraphs, at).is_some()
                     {
-                        starts.push((section_idx, at, Some(0)));
+                        starts.push((section_idx, at, EdgePlace::Below(0)));
                     }
                 }
                 if let Some((next, above)) = (saving && page_idx > 0)
                     .then(|| self.saved_below_unlined_top(section_idx, paragraphs, &column.items))
                     .flatten()
                 {
-                    starts.push((section_idx, (next, 0), Some(above)));
-                }
-                if let Some((next, above)) = (saving && page_idx > 0)
-                    .then(|| self.saved_below_continued_table(section_idx, page_idx, &column.items))
-                    .flatten()
-                {
-                    starts.push((section_idx, (next, 0), Some(above)));
+                    starts.push((section_idx, (next, 0), EdgePlace::Below(above)));
                 }
                 for (index, item) in column.items.iter().enumerate() {
                     let next = item.para_index();
@@ -601,13 +609,13 @@ impl DocumentCore {
                     });
                     if follows && above.is_some() && restarts_flow(paragraphs, (next, 0)).is_some()
                     {
-                        starts.push((section_idx, (next, 0), None));
+                        starts.push((section_idx, (next, 0), EdgePlace::Join));
                     }
                     if shifted(next) {
                         starts.extend(
                             item_inner_lines(item, &paragraphs[next])
                                 .filter(|&line| restarts_flow(paragraphs, (next, line)).is_some())
-                                .map(|line| (section_idx, (next, line), None)),
+                                .map(|line| (section_idx, (next, line), EdgePlace::Join)),
                         );
                     }
                 }
@@ -704,49 +712,80 @@ impl DocumentCore {
         Some((next, end.saturating_add(after)))
     }
 
-    /// 앞 쪽에서 이어진 띄운 표로 시작한 쪽에서 편집으로 옮긴 첫 저장 문단과, 쪽 맨 앞에서 그 문단 위까지의 높이.
-    /// 편집 중인 줄은 표 전체 높이 아래에 있지만, 한컴은 표가 끝난 쪽의 맨 위에서 잰 자리를 적는다.
-    fn saved_below_continued_table(
-        &self,
-        section_idx: usize,
-        page_idx: usize,
-        items: &[PageItem],
-    ) -> Option<(usize, i32)> {
-        let paragraphs = &self.document.sections[section_idx].paragraphs;
-        let PageItem::PartialTable {
-            para_index: host,
-            control_index,
-            is_continuation: true,
-            ..
-        } = items.first()?
-        else {
-            return None;
-        };
-        let Control::Table(table) = paragraphs.get(*host)?.controls.get(*control_index)? else {
-            return None;
-        };
-        let next = (items.iter().map(PageItem::para_index)).find(|index| {
-            index > host
-                && (paragraphs.get(*index)).is_some_and(|para| !para_has_no_stored_line_segs(para))
-        })?;
-        let body = &self.pagination[section_idx].pages[page_idx]
-            .layout
-            .body_area;
-        if !crate::renderer::float_placement::owns_place_below(&paragraphs[*host], table)
-            || !paragraphs[next].stored_flow_shifted
-            || continues_previous(paragraphs, (next, 0)).is_none()
-        {
-            return None;
+    /// 이 세션에서 띄운 표 아래에 놓인 줄과, 그 쪽 맨 위에서 잰 그린 자리. 편집 중인 줄 자리에는 띄운 표 높이가 들지
+    /// 않고 조판이 더한다. 한컴은 표 아래 자리를 표가 끝난 쪽의 맨 위에서 재어 적으므로 저장할 때 그린 자리를 그대로 적는다.
+    /// 표에 밀려 쪽 나누기가 달라진 뒤 쪽도 적고, 옛 자리에서 시작하는 쪽을 만나면 멈춘다.
+    fn lines_below_new_tables(&self) -> Vec<ShiftedPageEdge> {
+        let mut starts = Vec::new();
+        let mut section_page = 0;
+        for (section_idx, result) in self.pagination.iter().enumerate() {
+            let first_page = section_page;
+            section_page += result.pages.len();
+            let Some(section) = self.document.sections.get(section_idx) else {
+                continue;
+            };
+            let paragraphs = &section.paragraphs;
+            let new_table = |para_idx: usize, control_idx: usize| {
+                (paragraphs
+                    .get(para_idx)
+                    .and_then(|para| para.controls.get(control_idx)))
+                .is_some_and(
+                    |control| matches!(control, Control::Table(table) if is_new_float_table(table)),
+                )
+            };
+            if crate::renderer::composer::single_column_body_height(paragraphs).is_none() {
+                continue;
+            }
+            let mut pushed = false;
+            for (page_idx, page) in result.pages.iter().enumerate() {
+                let [column] = page.column_contents.as_slice() else {
+                    pushed = false;
+                    continue;
+                };
+                let table = column.items.iter().position(|item| {
+                    matches!(item, PageItem::Table { para_index, control_index }
+                        | PageItem::PartialTable { para_index, control_index, .. }
+                        if new_table(*para_index, *control_index))
+                });
+                if table.is_none() && !pushed {
+                    continue;
+                }
+                let Ok(tree) = self.build_page_render_tree((first_page + page_idx) as u32) else {
+                    return starts;
+                };
+                let mut tops = HashMap::new();
+                body_line_tops(&tree.root, section_idx, &mut tops);
+                let places = (column.items[table.unwrap_or(0)..].iter()).filter_map(|item| {
+                    let at = (
+                        item.para_index(),
+                        item_start(item).map_or(0, |start| start.1),
+                    );
+                    let para = paragraphs.get(at.0)?;
+                    let line = para.line_segs.get(at.1)?;
+                    // 표가 든 문단의 줄은 표 자리를 정한다. 표와 함께 놓인 글의 자리를 적으면 표가 그만큼 더 내려간다.
+                    let holds_table =
+                        (0..para.controls.len()).any(|control_idx| new_table(at.0, control_idx));
+                    let top = tops.get(&at).filter(|_| !holds_table)? - page.layout.body_area.y;
+                    Some((
+                        at,
+                        line.vertical_pos,
+                        px_to_rounded_hu(top, self.dpi) as i32,
+                    ))
+                });
+                let places: Vec<_> = places.collect();
+                pushed = table.is_some()
+                    || places.first().is_some_and(|(_, stored, drawn)| {
+                        i64::from(stored.abs_diff(*drawn)) > ROUNDING_HU
+                    });
+                if pushed {
+                    starts.extend(
+                        (places.into_iter())
+                            .map(|(at, _, drawn)| (section_idx, at, EdgePlace::Drawn(drawn))),
+                    );
+                }
+            }
         }
-        let before: usize = (self.pagination[..section_idx].iter())
-            .map(|result| result.pages.len())
-            .sum();
-        let tree = self
-            .build_page_render_tree((before + page_idx) as u32)
-            .ok()?;
-        let top = body_line_top(&tree.root, section_idx, next)? - body.y;
-        let above = self.spacing_hu(&paragraphs[next], |style| style.spacing_before);
-        Some((next, px_to_rounded_hu(top, self.dpi) as i32 - above))
+        starts
     }
 
     /// 저장 줄 없는 문단에서 표 바깥 높이가 `old`에서 `new`로 바뀐 만큼 아래 저장 줄을 옮긴다. 줄이 옛 자리에
@@ -799,7 +838,7 @@ impl DocumentCore {
             if let Some(section) = document.sections.get_mut(edge.0) {
                 // 위 흐름의 끝은 앞 문단에 다시 잇는 자리만 쓴다. 문단이 많으면 재는 데 오래 걸린다.
                 let above = match edge {
-                    (section_idx, (para_idx, 0), None) => {
+                    (section_idx, (para_idx, 0), EdgePlace::Join) => {
                         self.flow_end_above(section_idx, &section.paragraphs, para_idx)
                     }
                     _ => 0,
@@ -815,7 +854,7 @@ impl DocumentCore {
         let mut joined = false;
         for edge in self.moved_page_edges(false) {
             let (section_idx, at, page_start) = edge;
-            if page_start.is_some() {
+            if page_start != EdgePlace::Join {
                 continue;
             }
             let paragraphs = &self.document.sections[section_idx].paragraphs;
@@ -1059,25 +1098,27 @@ fn px_to_rounded_hu(px: f64, dpi: f64) -> i64 {
     (px * crate::renderer::HWPUNIT_PER_INCH / dpi).round() as i64
 }
 
-/// 그 쪽에 그린 본문 문단 첫 줄의 위끝(px).
-fn body_line_top(node: &RenderNode, section: usize, para: usize) -> Option<f64> {
+/// 그 쪽에 그린 본문 줄 (문단, 줄)의 위끝(px).
+fn body_line_tops(node: &RenderNode, section: usize, tops: &mut HashMap<(usize, usize), f64>) {
     match &node.node_type {
-        RenderNodeType::TextLine(line)
-            if line.section_index == Some(section)
-                && line.para_index == Some(para)
-                && line.line_index == Some(0) =>
-        {
-            return Some(node.bbox.y);
+        RenderNodeType::TextLine(line) if line.section_index == Some(section) => {
+            if let (Some(para), Some(index), None) =
+                (line.para_index, line.line_index, &line.caption_owner)
+            {
+                tops.entry((para, index as usize)).or_insert(node.bbox.y);
+            }
         }
         RenderNodeType::Table(_)
         | RenderNodeType::TextBox
         | RenderNodeType::Header
         | RenderNodeType::Footer
         | RenderNodeType::MasterPage
-        | RenderNodeType::FootnoteArea => return None,
+        | RenderNodeType::FootnoteArea => return,
         _ => {}
     }
-    (node.children.iter()).find_map(|child| body_line_top(child, section, para))
+    for child in &node.children {
+        body_line_tops(child, section, tops);
+    }
 }
 
 /// 본문을 아래로 밀 수 있는 쪽·종이 기준 어울림 개체.
@@ -1205,11 +1246,27 @@ fn write_page_edge(
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> Vec<usize> {
+    if let EdgePlace::Drawn(top) = page_start {
+        let Some(para) = paragraphs.get_mut(at.0) else {
+            return Vec::new();
+        };
+        let Some(stored) = para.line_segs.get(at.1).map(|line| line.vertical_pos) else {
+            return Vec::new();
+        };
+        for line in &mut para.line_segs[at.1..] {
+            line.vertical_pos += top - stored;
+        }
+        // HWPX 저장이 되돌려 쓰는 원본 vpos도 같은 줄만큼 옮긴다.
+        for position in (para.source_line_seg_vertical_pos.iter_mut().flatten()).skip(at.1) {
+            *position += top - stored;
+        }
+        return vec![at.0];
+    }
     let edge = if at == (0, 0) {
         (paragraphs.first())
             .and_then(|para| para.line_segs.first())
             .map(|line| (line.vertical_pos, line.vertical_pos))
-    } else if page_start.is_some() {
+    } else if page_start != EdgePlace::Join {
         continues_previous(paragraphs, at)
     } else {
         restarts_flow(paragraphs, at)
@@ -1226,7 +1283,7 @@ fn write_page_edge(
             .map_or(0, |style| px_to_hwpunit(side(style), dpi).max(0))
     };
     let before = spacing(at.0, |style| style.spacing_before);
-    let (top, limit) = if let Some(placed) = page_start {
+    let (top, limit) = if let EdgePlace::Below(placed) = page_start {
         (placed.saturating_add(before), Some(previous_end))
     } else {
         let after = spacing(at.0.saturating_sub(1), |style| style.spacing_after);

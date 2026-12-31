@@ -10,8 +10,8 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::{LineSeg, Paragraph};
-use crate::renderer::composer::new_float_table_box;
+use crate::model::paragraph::Paragraph;
+use crate::renderer::float_placement::{holds_only_new_float_table, is_unlined_table_host};
 use crate::renderer::page_layout::PageLayoutInfo;
 
 /// parse_inline_content 가 서식으로 읽는 span·b·strong·i·em·u 태그면
@@ -398,7 +398,7 @@ fn begins_with_inline_paragraph(html: &str) -> bool {
 /// 매여 앞 표와 겹친다.
 fn split_for_paste(paragraph: &mut Paragraph, offset: usize) -> Paragraph {
     let mut right = paragraph.split_at(offset);
-    if right.text.is_empty() && new_float_table_box(&right) > 0 {
+    if holds_only_new_float_table(&right) {
         right.line_segs.clear();
     }
     right
@@ -553,41 +553,24 @@ impl DocumentCore {
     ) {
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
         let paragraphs = &mut self.document.sections[section_idx].paragraphs;
-        // 띄운 표는 줄 높이에 들지 않는다. 표 상자를 임시 줄로 세워 뒤 문단이 한컴처럼 표 아래 자리를 갖게 한다.
-        let boxes: Vec<usize> = (fresh.clone())
-            .filter(|&index| {
-                let paragraph = &mut paragraphs[index];
-                let height = new_float_table_box(paragraph);
-                if height > 0 {
-                    let top = crate::renderer::composer::paragraph_flow_end(paragraph);
-                    paragraph.line_segs.push(LineSeg {
-                        vertical_pos: top.unwrap_or(0),
-                        line_height: height,
-                        text_height: height,
-                        ..Default::default()
-                    });
-                }
-                height > 0
-            })
-            .collect();
-        let top = |para: &Paragraph| para.line_segs.first().map(|line| line.vertical_pos);
-        let tops: Vec<_> = paragraphs.iter().map(top).collect();
         crate::renderer::composer::recalculate_section_vpos(
             paragraphs,
             para_idx,
-            Some(fresh),
+            Some(fresh.clone()),
             None,
             &self.styles,
             self.dpi,
             doc_hwp3_layout,
         );
-        if let Some(&first) = boxes.first() {
-            for &index in &boxes {
-                paragraphs[index].line_segs.pop();
-            }
-            // 줄을 넣은 표처럼 옮긴 문단을 표시한다. 저장할 때 표가 끝난 쪽에서 잰 자리로 적는다.
-            for (para, old) in paragraphs.iter_mut().zip(tops).skip(first + 1) {
-                para.stored_flow_shifted |= top(para) != old;
+        // 띄운 표 높이는 줄 자리에 들지 않는다. 바로 아래 글의 줄을 한컴이 적은 쪽 맨 앞으로 읽으면, 표의 끝 조각이 쪽을
+        // 거의 채울 때 글이 다음 쪽으로 간다. 표가 자란 문단처럼 옮긴 줄이라고 표시한다.
+        if let Some(host) = fresh
+            .rev()
+            .find(|&index| holds_only_new_float_table(&paragraphs[index]))
+        {
+            let below = &mut paragraphs[host + 1..];
+            if let Some(next) = below.iter_mut().find(|para| !para.line_segs.is_empty()) {
+                next.stored_flow_shifted = true;
             }
         }
     }
@@ -799,7 +782,7 @@ impl DocumentCore {
             for i in para_idx..=last_para_idx {
                 let paragraph = &self.document.sections[section_idx].paragraphs[i];
                 // 새 빈 블록 표에는 글줄을 합성하지 않고 공통 표 포맷 상자를 유지한다.
-                if !crate::renderer::float_placement::is_unlined_table_host(paragraph) {
+                if !is_unlined_table_host(paragraph) {
                     self.reflow_paragraph(section_idx, i);
                 }
             }
@@ -837,7 +820,7 @@ impl DocumentCore {
         // 다중 문단 삽입 (컨트롤 없는 텍스트만)
         // 줄 없이 띄운 표만 있던 문단에는 글이 들어올 때 줄을 새로 짓는다. 나누며 생긴 줄은 쪽 맨 위 자리라 쓰지 않는다.
         let host = &self.document.sections[section_idx].paragraphs[para_idx];
-        let unlined = host.line_segs.is_empty() && new_float_table_box(host) > 0;
+        let unlined = host.line_segs.is_empty() && holds_only_new_float_table(host);
         let right_half = split_for_paste(
             &mut self.document.sections[section_idx].paragraphs[para_idx],
             char_offset,

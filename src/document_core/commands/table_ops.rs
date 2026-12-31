@@ -303,7 +303,6 @@ impl DocumentCore {
                 previous: paragraph_flow_end(parent).into(),
                 retained_origin: Some(line.vertical_pos),
                 reflow_overflowed_pages: true,
-                count_new_tables: true,
             })
         });
         // 문단 기준 위아래 배치 표는 줄을 소유하지 않고, 표 아래 저장 줄과 뒤 문단 vpos가 옛
