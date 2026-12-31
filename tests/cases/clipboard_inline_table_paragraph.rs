@@ -189,12 +189,10 @@ fn whole_table_export_keeps_inline_tables_in_one_nested_cell_paragraph() {
                 .unwrap();
             assert_eq!(
                 copied.matches("data-rhwp-paragraph=\"inline\"").count(),
-                if nested { 2 } else { 1 }
+                1,
+                "다른 앱에서 온 중첩 표는 띄우므로 글자 취급 표가 든 문단만 센다"
             );
-            assert_eq!(
-                copied.matches("display:inline-table;").count(),
-                if nested { 3 } else { 2 }
-            );
+            assert_eq!(copied.matches("display:inline-table;").count(), 2);
             let mut target = blank();
             target.paste_html_native(0, 0, 0, &copied).unwrap();
             let reopened = saved(&target);

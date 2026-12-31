@@ -12,7 +12,12 @@ use crate::renderer::{
     style_resolver::ResolvedStyleSet,
 };
 
-fn paragraph_minimum_width(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> u32 {
+fn paragraph_minimum_width(
+    para: &Paragraph,
+    nested_floats: bool,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> u32 {
     let style = styles.para_styles.get(para.para_shape_id as usize);
     let chars: Vec<_> = para.text.chars().collect();
     // 재측정 규칙을 만들지 않고 현재 줄 나눔의 동일한 어절·글자 토큰을 소비한다.
@@ -34,17 +39,23 @@ fn paragraph_minimum_width(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64
     let text_width = px_to_hwpunit((text_width + margins).max(0.0), dpi).max(0) as u32;
     // HTML parser는 중첩 표를 독립 문단으로 만든다. 글과 다른 줄의 개체 폭은
     // 글 폭에 합산하지 않으며 부모 셀이 그 바깥 여백까지 담아야 한다.
-    // 떠 있는 개체는 글줄 폭을 쓰지 않으므로 부모 열을 넓히지 않는다.
+    // 떠 있는 개체는 글줄 폭을 쓰지 않으므로 부모 열을 넓히지 않는다. 본문에 띄우는 웹 표(nested_floats)의 안쪽
+    // 표는 부모 칸을 넘지 않게 넓힌다.
     let object_width = para
         .controls
         .iter()
         .filter_map(|control| match control {
-            Control::Table(table) if table.common.treat_as_char => Some(
+            Control::Table(table) if table.common.treat_as_char || nested_floats => Some(
                 table
                     .get_column_widths()
                     .iter()
                     .copied()
                     .sum::<u32>()
+                    .saturating_add(if nested_floats {
+                        table.grid_cell_spacing_hu(table.col_count)
+                    } else {
+                        0
+                    })
                     .saturating_add(table.outer_margin_left.max(0) as u32)
                     .saturating_add(table.outer_margin_right.max(0) as u32),
             ),
@@ -66,6 +77,7 @@ pub(super) fn reserve_content_widths(
     cells: &mut [Cell],
     columns: &mut [u32],
     table_padding: &crate::model::Padding,
+    nested_floats: bool,
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) {
@@ -76,7 +88,7 @@ pub(super) fn reserve_content_widths(
         let required = cell
             .paragraphs
             .iter()
-            .map(|para| paragraph_minimum_width(para, styles, dpi))
+            .map(|para| paragraph_minimum_width(para, nested_floats, styles, dpi))
             .max()
             .unwrap_or(0)
             .saturating_add(padding);

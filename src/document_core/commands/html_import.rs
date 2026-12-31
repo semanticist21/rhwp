@@ -489,6 +489,21 @@ impl DocumentCore {
         char_offset: usize,
         html: &str,
     ) -> Result<String, HwpError> {
+        self.html_paste_in_body = true;
+        let pasted =
+            self.paste_html_at_caret_native(section_idx, para_idx, char_offset, html, false);
+        self.html_paste_in_body = false;
+        pasted
+    }
+
+    /// 머리말·주석·캡션처럼 본문이 아닌 자리로 옮길 HTML을 임시 문서에 붙인다. 표를 글자처럼 둔다.
+    pub fn paste_html_with_inline_tables_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        char_offset: usize,
+        html: &str,
+    ) -> Result<String, HwpError> {
         self.paste_html_at_caret_native(section_idx, para_idx, char_offset, html, false)
     }
 
@@ -1384,13 +1399,18 @@ impl DocumentCore {
                                     let parsed_count = paragraphs.len();
                                     let para_shape_id = para.para_shape_id;
                                     paragraphs.push(para);
-                                    self.parse_table_html_at_depth(
+                                    // 앱이 글줄에 든 표로 적은 것이다. 배치 속성이 없어도 글자처럼 둔다.
+                                    let in_body =
+                                        std::mem::replace(&mut self.html_paste_in_body, false);
+                                    let parsed = self.parse_table_html_at_depth(
                                         &mut paragraphs,
                                         &run,
                                         width,
                                         depth,
                                         Some(para_shape_id),
-                                    )?;
+                                    );
+                                    self.html_paste_in_body = in_body;
+                                    parsed?;
                                     if paragraphs.len() != parsed_count + 2 {
                                         return Err(HwpError::RenderError(
                                             "문단 안 표의 내용이 올바르지 않습니다".to_string(),

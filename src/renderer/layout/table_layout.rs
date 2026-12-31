@@ -13866,10 +13866,14 @@ content_cell_y + pad_top + match cell.vertical_align {
                     {
                         // 새 쪽에서 잘린 변은 원래 셀의 내부 경계가 아니라 표 조각의
                         // 바깥 변이다. 원래 시작 행의 이중선을 새 윗변에 복제하지 않는다.
-                        if frame_start_row != r {
+                        // 선 없는 칸의 변은 잘려도 빈 채로 둔다. 한컴은 선 없는 표에도 표의 실선 정의를 적는다.
+                        let drawn = |line: &crate::model::style::BorderLine| {
+                            line.line_type != crate::model::style::BorderLineType::None
+                        };
+                        if frame_start_row != r && drawn(&bs.borders[2]) {
                             frame_borders[2] = table_bs.borders[2];
                         }
-                        if frame_end_row != cell_end_row {
+                        if frame_end_row != cell_end_row && drawn(&bs.borders[3]) {
                             frame_borders[3] = table_bs.borders[3];
                         }
                     }

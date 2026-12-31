@@ -14987,6 +14987,7 @@ impl HwpDocument {
     /// HTML 문자열을 파싱하여 캐럿 위치에 삽입한다 (본문).
     ///
     /// `char_offset` 과 반환 `charOffset` 은 논리 위치(`insertTextLogical` 과 같은 축)다.
+    /// `inline_tables`면 다른 앱의 표를 띄우지 않고 글자처럼 둔다. 본문이 아닌 자리로 옮길 내용에 쓴다.
     #[wasm_bindgen(js_name = pasteHtml)]
     pub fn paste_html(
         &mut self,
@@ -14994,13 +14995,18 @@ impl HwpDocument {
         para_idx: u32,
         char_offset: u32,
         html: &str,
+        inline_tables: Option<bool>,
     ) -> Result<String, JsValue> {
-        self.paste_html_native(
+        let (section, paragraph, offset) = (
             section_idx as usize,
             para_idx as usize,
             char_offset as usize,
-            html,
-        )
+        );
+        if inline_tables == Some(true) {
+            self.paste_html_with_inline_tables_native(section, paragraph, offset, html)
+        } else {
+            self.paste_html_native(section, paragraph, offset, html)
+        }
         .map_err(|e| e.into())
     }
 
