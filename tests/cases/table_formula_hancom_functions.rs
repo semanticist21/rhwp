@@ -233,7 +233,7 @@ fn formulas_whose_cells_are_gone_follow_hancom() {
             if name.starts_with('h') {
                 check(step, results(&core, at), live);
             }
-            core.recalculate_table_formulas(0, at.0, at.1, None, true)
+            core.recalculate_table_formulas(0, at.0, at.1, true)
                 .unwrap();
             check(
                 &format!("{step} 다시 계산"),

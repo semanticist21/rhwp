@@ -413,11 +413,9 @@ fn collect_values(
             }
             FormulaNode::CellRef { col, row } => {
                 let (c, r) = resolve_cell_ref(col, *row, ctx)?;
-                // 비었거나 글만 든 셀 하나만 받으면 0으로 읽는다(한글 2024: COUNT는 1, 나머지는 0).
-                let only = (args.len() == 1).then_some(0.0);
-                if let Some(v) = (get_cell.value)(c, r).or(only) {
-                    values.push(v);
-                }
+                // 비었거나 글만 든 셀도 셀 하나로 가리키면 0으로 센다(한글 2024: A2가 비고 C2가 5면 =COUNT(A2,C2)는 2,
+                // =AVG(A2,C2)는 2.5).
+                values.push((get_cell.value)(c, r).unwrap_or(0.0));
             }
             _ => {
                 values.push(eval_node(arg, ctx, get_cell)?);
@@ -425,27 +423,6 @@ fn collect_values(
         }
     }
     Ok(values)
-}
-
-/// 인수가 모두 범위이고 그 안에서 시작하는 셀이 하나도 없는가. 한글 2024는 이때 여섯 함수 모두 0을 쓴다.
-fn ranges_are_gone(
-    args: &[FormulaNode],
-    ctx: &TableContext,
-    get_cell: &Cells,
-) -> Result<bool, String> {
-    let Some(exists) = get_cell.exists else {
-        return Ok(false);
-    };
-    for arg in args {
-        if !matches!(arg, FormulaNode::Range { .. })
-            || collect_cells(arg, ctx, true)?
-                .iter()
-                .any(|&(c, r)| exists(c, r))
-        {
-            return Ok(false);
-        }
-    }
-    Ok(!args.is_empty())
 }
 
 /// 시트 함수 평가
@@ -456,8 +433,18 @@ fn eval_function(
     get_cell: &Cells,
 ) -> Result<f64, String> {
     validate_function_args(name, args.len())?;
-    if is_list_function(name) && ranges_are_gone(args, ctx, get_cell)? {
-        return Ok(0.0);
+    // 범위만 받았는데 그 안에 숫자가 없으면(빈 셀·글 셀·없는 셀) AVERAGE만 오류고 나머지는 0이다(한글 2024).
+    if is_list_function(name)
+        && !args.is_empty()
+        && args
+            .iter()
+            .all(|arg| matches!(arg, FormulaNode::Range { .. }))
+        && collect_values(args, ctx, get_cell, false)?.is_empty()
+    {
+        return match name {
+            "AVERAGE" => Err(DIVIDE_BY_ZERO.into()),
+            _ => Ok(0.0),
+        };
     }
     match name {
         "SUM" => {

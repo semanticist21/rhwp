@@ -796,7 +796,7 @@ fn formulas_read_the_same_cells_after_empty_rows_are_dropped() {
         let cells = found[0].cells.iter().rev().take(5).rev();
         cells.map(|cell| cell.paragraphs[0].text.clone()).collect()
     };
-    core.recalculate_table_formulas(0, para, control, None, true)
+    core.recalculate_table_formulas(0, para, control, true)
         .unwrap();
     let before = values(&core);
     assert_eq!(before, ["30", "60", "66", "잘못된 계산식", ""]);
@@ -821,7 +821,7 @@ fn formulas_read_the_same_cells_after_empty_rows_are_dropped() {
         }
         assert_eq!(commands.len(), 4);
         saved
-            .recalculate_table_formulas(0, para, control, None, true)
+            .recalculate_table_formulas(0, para, control, true)
             .unwrap();
         assert_eq!(values(&saved), before);
     }
@@ -942,7 +942,7 @@ fn files_with_the_old_row_record_keep_imported_borders_editable() {
             Some((para, control))
         })
         .unwrap();
-    core.recalculate_table_formulas(0, para, control, None, true)
+    core.recalculate_table_formulas(0, para, control, true)
         .unwrap();
     want[3].1 = "잘못된 계산식".to_string();
     assert_eq!(formulas(&core), want, "다시 계산");
@@ -1010,7 +1010,7 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
         assert_eq!(grid(&core).0, (6, 3), "{name}");
         edit(&mut core, para, control);
         assert_eq!(grid(&core).0 .0, 6, "{name}");
-        core.recalculate_table_formulas(0, para, control, None, true)
+        core.recalculate_table_formulas(0, para, control, true)
             .unwrap();
         assert_eq!(formulas(&core), want, "{name}");
     }
@@ -1026,7 +1026,7 @@ fn formulas_of_an_old_hwp_survive_unrelated_edits() {
     let [hwp, hwpx] = [core.export_hwp_native(), core.export_hwpx_native()]
         .map(|bytes| DocumentCore::from_bytes(&bytes.unwrap()).unwrap());
     for (name, mut core) in [("그대로", core), ("hwp", hwp), ("hwpx", hwpx)] {
-        core.recalculate_table_formulas(0, para, control, None, true)
+        core.recalculate_table_formulas(0, para, control, true)
             .unwrap();
         assert_eq!(formulas(&core), want, "줄을 더한 뒤 {name}");
     }
@@ -1049,7 +1049,7 @@ fn first_table_texts(core: &DocumentCore) -> Vec<String> {
         .collect()
 }
 
-/// 셀이 없어졌거나 자기 셀을 참조해 오류인 식도 손으로 고치거나 지운 결과는 그 식이 쓰는 셀을 고칠 때까지 둔다.
+/// 셀이 없어졌거나 자기 셀을 참조해 오류인 식도 손으로 고치거나 지운 결과는 식의 값이 그대로면 둔다.
 #[test]
 fn a_hand_edited_result_of_a_wrong_formula_is_kept() {
     type Edit = fn(&mut DocumentCore, usize, &Path);
@@ -1072,13 +1072,13 @@ fn a_hand_edited_result_of_a_wrong_formula_is_kept() {
         core.set_table_cell_formula(0, para, control, 1, formula, "%g")
             .unwrap();
         edit(&mut core, para, &path);
-        core.recalculate_table_formulas(0, para, control, None, true)
+        core.recalculate_table_formulas(0, para, control, true)
             .unwrap();
         let wrong = first_table_texts(&core)[1].clone();
         assert_eq!(wrong, "잘못된 계산식", "{index}");
         core.delete_text_in_cell_native(0, para, control, 1, 0, 0, wrong.chars().count())
             .unwrap();
-        core.recalculate_table_formulas(0, para, control, Some(1), true)
+        core.recalculate_table_formulas(0, para, control, true)
             .unwrap();
         assert_eq!(first_table_texts(&core)[1], "", "{index}: 지운 결과");
         core.insert_text_in_cell_native(0, para, control, 1, 0, 0, "777")
@@ -1097,8 +1097,8 @@ fn a_hand_edited_result_of_a_wrong_formula_is_kept() {
                 None => &mut core,
             };
             // 고친 셀, 그 뒤 식과 상관없는 A1.
-            for edited in [1, 0] {
-                core.recalculate_table_formulas(0, para, control, Some(edited), true)
+            for edited in ["고친 셀", "다른 셀"] {
+                core.recalculate_table_formulas(0, para, control, true)
                     .unwrap();
                 assert_eq!(first_table_texts(core)[1], "777", "{index}: {edited}");
             }
@@ -1126,7 +1126,7 @@ fn editing_a_cell_over_an_unread_place_keeps_a_hand_edited_result() {
     for (cell, want) in [(3, hand.as_str()), (1, "24")] {
         core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "1")
             .unwrap();
-        core.recalculate_table_formulas(0, para, control, Some(cell), true)
+        core.recalculate_table_formulas(0, para, control, true)
             .unwrap();
         assert_eq!(first_table_texts(&core)[2], want, "{cell}");
     }
@@ -1180,7 +1180,7 @@ fn a_range_over_a_covered_cell_is_not_a_cycle() {
     }
     assert_eq!(first_table_texts(&core), ["13", "5", "7", "12", "", ""]);
     merge(&mut core, para, &path, (0, 0, 0, 1));
-    core.recalculate_table_formulas(0, para, control, None, true)
+    core.recalculate_table_formulas(0, para, control, true)
         .unwrap();
     assert_eq!(first_table_texts(&core), ["8", "7", "7", "", ""]);
 }
@@ -1213,7 +1213,7 @@ fn formulas_keep_working_after_the_table_becomes_one_column() {
         .map(|bytes| DocumentCore::from_bytes(&bytes.unwrap()).unwrap());
     let wrong = "잘못된 계산식";
     for (name, mut core) in [("그대로", core), ("hwp", hwp), ("hwpx", hwpx)] {
-        core.recalculate_table_formulas(0, para, control, Some(0), true)
+        core.recalculate_table_formulas(0, para, control, true)
             .unwrap();
         let want = ["100", "2", "3", "105", wrong, "102", wrong];
         assert_eq!(first_table_texts(&core), want, "{name}");
@@ -1230,10 +1230,10 @@ fn formulas_of_an_old_hwp_that_refer_back_get_no_number() {
     for cell in [11, 13] {
         core.insert_text_in_cell_native(0, para, control, cell, 0, 2, "5")
             .unwrap();
-        core.recalculate_table_formulas(0, para, control, Some(cell), true)
+        core.recalculate_table_formulas(0, para, control, true)
             .unwrap();
     }
-    core.recalculate_table_formulas(0, para, control, None, true)
+    core.recalculate_table_formulas(0, para, control, true)
         .unwrap();
     let mut found = Vec::new();
     tables(&core.document().sections[0].paragraphs, &mut found);
@@ -1250,7 +1250,7 @@ fn formulas_of_an_old_hwp_that_refer_back_get_no_number() {
 fn a_function_whose_only_cell_is_gone_is_an_error_like_hancom() {
     const NAMES: [&str; 6] = ["SUM", "AVG", "COUNT", "PRODUCT", "MIN", "MAX"];
     let check = |core: &mut DocumentCore, para: usize, control: usize, label: &str| {
-        core.recalculate_table_formulas(0, para, control, None, true)
+        core.recalculate_table_formulas(0, para, control, true)
             .unwrap();
         let bytes = core.export_hwp_native().unwrap();
         for core in [&*core, &DocumentCore::from_bytes(&bytes).unwrap()] {
