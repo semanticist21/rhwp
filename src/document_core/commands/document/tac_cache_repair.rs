@@ -214,7 +214,11 @@ pub(super) fn repair(
                         0,
                     );
                     crate::document_core::html_table_width::reserve_content_heights(
-                        table, styles, dpi,
+                        table,
+                        &[],
+                        0,
+                        styles,
+                        dpi,
                     );
                 }
             }
@@ -345,7 +349,11 @@ fn repair_cell_width_caches(
                     }
                     repair_cell_width_caches(nested, styles, dpi, hwp3, no_line_grid, depth + 1);
                     crate::document_core::html_table_width::reserve_content_heights(
-                        nested, styles, dpi,
+                        nested,
+                        &[],
+                        0,
+                        styles,
+                        dpi,
                     );
                 }
             }

@@ -82,6 +82,12 @@ fn html_margin_hu(value: &str) -> Option<i16> {
         .then_some(hu.min(f64::from(i16::MAX)) as i16)
 }
 
+fn html_dimension(pt: f64) -> Option<u32> {
+    let hu = (pt * 100.0).round();
+    (pt.is_finite() && pt > 0.0 && hu.is_finite() && hu <= f64::from(u32::MAX))
+        .then_some((hu as u32).max(1))
+}
+
 fn html_padding(css: &str, defaults: [i16; 4]) -> (crate::model::Padding, bool) {
     let mut values = defaults;
     let mut explicit = false;
@@ -178,6 +184,17 @@ fn html_stored_borders(tag: &str) -> Option<[crate::model::style::BorderLine; 4]
         .ok()
 }
 
+/// 워드·엑셀이 만든 HTML인지. 한컴 2024는 `<html>`이 Office 이름 공간과 워드나 엑셀 이름 공간을 함께 적었을 때만
+/// 그 앱의 표로 읽고, ProgId나 Generator 메타는 보지 않는다.
+pub(crate) fn is_office_html(html: &str) -> bool {
+    let Some((at, _)) = find_open_tag(html, 0, &["html"]) else {
+        return false;
+    };
+    let tag = html[at..].split('>').next().unwrap_or("");
+    let declares = |name: &str| tag.contains(&format!("urn:schemas-microsoft-com:office:{name}"));
+    declares("office") && (declares("word") || declares("excel"))
+}
+
 impl DocumentCore {
     pub(crate) fn parse_table_html(
         &mut self,
@@ -206,6 +223,16 @@ impl DocumentCore {
         let floating = html_common
             .as_ref()
             .is_some_and(|common| !common.treat_as_char);
+        // 앱에서 복사한 표는 원래 치수와 표시를 싣고 온다. 나머지는 웹 페이지·워드·엑셀에서 온 표다.
+        let foreign = !exact_geometry && html_common.is_none();
+        // 한컴 2024는 여백을 적지 않은 칸에 사방 1px(75)을 준다. 표의 cellpadding과 표에 적은 padding은 읽지 않는다.
+        let cell_padding = |css: &str| {
+            if foreign {
+                (html_padding(css, [75; 4]).0, true)
+            } else {
+                html_padding(css, [141; 4])
+            }
+        };
         let common_outer = html_common
             .as_ref()
             .map(|common| parse_floating_outer_margin(table_tag, common.margin))
@@ -230,6 +257,24 @@ impl DocumentCore {
         }
 
         let mut parsed_rows: Vec<Vec<ParsedCell>> = Vec::new();
+        let mut declared_rows: Vec<(usize, usize, Option<u32>)> = Vec::new();
+        // 치수는 CSS가 먼저이고, 없으면 속성(화소)이다. 백분율 높이는 읽지 않는다.
+        let height_of = |tag: &str, css: &str| {
+            let pt = parse_css_dimension_pt(css, "height");
+            if pt > 0.0 || !foreign {
+                pt
+            } else {
+                parse_html_attr_f64(tag, "height").map_or(0.0, |px| px * 0.75)
+            }
+        };
+        let mut theads = Vec::new();
+        if foreign {
+            let mut from = 0;
+            while let Some((at, _)) = find_open_tag(table_html, from, &["thead"]) {
+                from = find_closing_tag(table_html, at, "thead");
+                theads.push(at..from);
+            }
+        }
 
         // `<table border="1">` 은 CSS 없이도 칸마다 1px 실선을 그린다 (HTML 표 속성).
         // 칸의 `border` CSS 가 있으면 그 값이 이긴다.
@@ -242,6 +287,15 @@ impl DocumentCore {
         while let Some((tr_abs, _)) = find_open_tag(table_html, pos, &["tr"]) {
             let tr_end = find_closing_tag(table_html, tr_abs, "tr");
             let tr_inner = &table_html[tr_abs..tr_end.min(table_html.len())];
+            let tr_tag = &tr_inner[..tr_inner.find('>').map_or(0, |end| end + 1)];
+            if foreign {
+                let css = parse_inline_style(tr_tag).to_lowercase();
+                declared_rows.push((
+                    parsed_rows.len(),
+                    1,
+                    html_dimension(height_of(tr_tag, &css)),
+                ));
+            }
 
             let mut row_cells: Vec<ParsedCell> = Vec::new();
 
@@ -262,10 +316,10 @@ impl DocumentCore {
 
                     // 크기 파싱
                     let width_pt = parse_css_dimension_pt(&css_lower, "width");
-                    let height_pt = parse_css_dimension_pt(&css_lower, "height");
+                    let height_pt = height_of(tag_str, &css_lower);
 
                     // 패딩 파싱
-                    let (mut padding, mut apply_inner_margin) = html_padding(&css_lower, [141; 4]);
+                    let (mut padding, mut apply_inner_margin) = cell_padding(&css_lower);
                     if exact_geometry {
                         let stored = html_stored_padding(tag_str, "data-rhwp-cell-padding");
                         let flag = extract_html_attr(tag_str, "data-rhwp-inner-margin");
@@ -364,6 +418,14 @@ impl DocumentCore {
                 }
             }
 
+            // 제목 줄은 <thead>에 들었거나 모든 칸이 <th>인 줄이다. 줄 머리 칸만 <th>인 줄은 본문이다.
+            if foreign {
+                let header = theads.iter().any(|thead| thead.contains(&tr_abs))
+                    || row_cells.iter().all(|cell| cell.is_header);
+                for cell in &mut row_cells {
+                    cell.is_header = header;
+                }
+            }
             // rowspan이 덮은 빈 행도 뒤 행의 주소를 차지한다.
             parsed_rows.push(row_cells);
             pos = tr_end;
@@ -371,6 +433,12 @@ impl DocumentCore {
 
         if parsed_rows.iter().all(Vec::is_empty) {
             return Ok(());
+        }
+        // 본문 줄이 없으면 쪽마다 되풀이할 제목 줄도 없다.
+        if foreign && parsed_rows.iter().flatten().all(|cell| cell.is_header) {
+            for cell in parsed_rows.iter_mut().flatten() {
+                cell.is_header = false;
+            }
         }
         if html_common.is_some()
             && parsed_rows.iter().flatten().any(|cell| {
@@ -452,7 +520,7 @@ impl DocumentCore {
         let single = usize::from(row_count) * usize::from(col_count) <= (written * 8).min(2000);
         // 큰 rowspan 사이의 자리는 행마다 따로 채워진다. 작은 HTML 이 칸 수십만 개로 불어나 멈추지 않게 막는다.
         let max_blanks = 2000 + written;
-        let (blank_padding, blank_inner_margin) = html_padding("", [141; 4]);
+        let (blank_padding, blank_inner_margin) = cell_padding("");
         let mut covered_until = vec![0usize; usize::from(col_count)];
         let mut placed = 0;
         let placed_len = cell_positions.len();
@@ -510,10 +578,9 @@ impl DocumentCore {
         let table_para_shape_id = parent_para_shape_id.unwrap_or(0);
 
         // --- 3. 셀 크기 계산 ---
-        // 한컴 2024·12.30은 다른 앱에서 온 표를 문단에 띄우고 바깥 여백 0.5mm를 준다. 글상자에 붙인 표는
-        // 확인한 기록이 없어 글자처럼 둔다. 앱에서 복사한 표(exact)는 아래에서 원래 배치와 여백을 되살리고, 배치를
-        // 싣지 않은 옛 사본은 글자처럼 둔다.
-        let inline = self.html_tables_inline || exact_geometry || html_common.is_some();
+        // 한컴 2024·12.30은 다른 앱에서 온 표를 글상자·머리말·꼬리말에서도 문단에 띄우고 바깥 여백 0.5mm를 준다.
+        // 앱에서 복사한 표(exact)는 아래에서 원래 배치와 여백을 되살리고, 배치를 싣지 않은 옛 사본은 글자처럼 둔다.
+        let inline = self.html_tables_inline || !foreign;
         let outer_margin: i16 = if inline { 283 } else { 141 };
         let outer_width = common_outer
             .map(|margin| i64::from(margin.left.max(0)) + i64::from(margin.right.max(0)))
@@ -555,13 +622,10 @@ impl DocumentCore {
             };
         // 한컴 12.30은 남은 폭이 없어도 표를 거절하지 않는다. 열마다 최소 폭에서 시작해 내용 폭만큼 넓혀 본문 밖으로 넘긴다.
         let available_width = available_width.max(i64::from(col_count)) as u32;
-        let default_row_height: u32 = 1000;
+        // 높이를 적지 않은 줄은 내용에 맞춘다(아래 reserve_content_heights).
+        let default_row_height: u32 = if foreign { 282 } else { 1000 };
 
-        let dimension = |pt: f64| {
-            let hu = (pt * 100.0).round();
-            (pt.is_finite() && pt > 0.0 && hu.is_finite() && hu <= f64::from(u32::MAX))
-                .then_some((hu as u32).max(1))
-        };
+        let dimension = html_dimension;
         // 병합 칸도 미지정 열의 기준 폭을 제공한다. 전체 병합 표에는 한 열짜리 셀이 없다.
         let widths: Vec<_> = cell_positions
             .iter()
@@ -657,11 +721,12 @@ impl DocumentCore {
                     dimension(pc.height_pt),
                 )
             })
+            .chain(declared_rows)
             .collect();
         let row_heights = html_table_tracks(usize::from(row_count), &heights, default_row_height)?;
         let computed_height: u64 = row_heights.iter().map(|&height| u64::from(height)).sum();
         // 표 전체 높이에는 셀 합보다 큰 원래 여유가 있을 수 있다. 셀 치수는 늘리지 않는다.
-        let declared_height = dimension(parse_css_dimension_pt(&css, "height"));
+        let declared_height = dimension(height_of(tag, &css));
         let total_height = match (exact_geometry, declared_height) {
             (true, Some(height)) => height,
             _ => u32::try_from(computed_height)
@@ -936,6 +1001,21 @@ impl DocumentCore {
             cells.push(cell);
         }
 
+        // 너비를 적지 않은 표는 브라우저처럼 열을 내용에 맞추되 글이 놓일 폭을 넘기지 않고 줄을 바꾼다.
+        // 한컴 2024도 내용에 맞추지만 긴 글을 한 줄로 두어 종이 밖으로 넘긴다.
+        if foreign && requested_width.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            let open: Vec<bool> = declared_tracks.iter().map(|&width| width == 0).collect();
+            super::html_table_width::fit_open_columns(
+                &cells,
+                &mut col_widths,
+                &open,
+                u32::try_from(rest).unwrap_or(u32::MAX),
+                &table_padding,
+                &self.resolve_render_styles(),
+                self.dpi,
+            );
+        }
+
         // 한 셀의 선호 폭보다 자식 표/줄 나눔 토큰이 넓으면 부모 열이 그 점유를
         // 예약한다. 1인치 바닥값으로 자식을 부풀리거나 paint에서 잘라내지 않는다.
         // 원문 치수를 실은 HTML은 그 치수를 그대로 쓴다.
@@ -944,6 +1024,7 @@ impl DocumentCore {
                 &mut cells,
                 &mut col_widths,
                 &table_padding,
+                foreign,
                 &self.resolve_render_styles(),
                 self.dpi,
             );
@@ -1092,8 +1173,20 @@ impl DocumentCore {
         // 재조판의 공통 행 측정을 저장 크기로 확정한다. 중첩 표의 직접 paint와
         // 상위 표 측정이 같은 행 상자를 소비하도록 HWP/HWPX 크기도 함께 갱신한다.
         if !exact_geometry {
+            // 선언한 줄은 그 높이가 최소다. 워드·엑셀의 나머지 줄은 칸 여백과 상관없이 글에 표 안쪽 여백(위아래 141)을 더한다.
+            let office_rows: Vec<bool> = {
+                let mut open = vec![foreign && self.html_office; usize::from(row_count)];
+                for &(start, span, height) in &heights {
+                    if height.is_some() {
+                        open[start..start + span].fill(false);
+                    }
+                }
+                open
+            };
             super::html_table_width::reserve_content_heights(
                 &mut table,
+                &office_rows,
+                declared_height.filter(|_| foreign).unwrap_or(0),
                 &self.resolve_render_styles(),
                 self.dpi,
             );
