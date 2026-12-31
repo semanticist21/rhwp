@@ -877,8 +877,10 @@ impl TypesetEngine {
         // 이 무의미하다 — 선언으로는 "들어간다"인데 실측은 본문 하단을 넘어,
         // 표가 앞 쪽에 잘린 채 남는다(셀 Enter 재현). 실측을 fit 기준으로 써서
         // 넘치면 이월·스캔 경로로 넘긴다.
-        let session_grown_measured_fit = self.profile.get().session_edited()
-            && ft.effective_height > declared_object_total + 8.0;
+        // 다시 연 문서의 자른 표에도 첫 쪽 조각의 높이만 적혀 있다.
+        let session_grown_measured_fit = ft.effective_height > declared_object_total + 8.0
+            && (self.profile.get().session_edited()
+                || crate::document_core::table_height::states_first_piece(table));
         let declared_fit_height = if hwpx_noninline_tac_measured_fit || session_grown_measured_fit {
             ft.effective_height
         } else {

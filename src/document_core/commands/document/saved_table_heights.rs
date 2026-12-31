@@ -1,6 +1,5 @@
 //! 여러 쪽에 걸친 표의 높이(sz)를 저장할 때 첫 쪽에 놓인 조각의 높이로 적는다. 한컴이 적는 값이다. 편집 중인 문서의
 //! 표 높이는 내용으로 정한 전체 높이라(`table_height`) 이 값은 저장 사본과 표 속성에만 쓴다.
-use crate::document_core::table_height::cell_height;
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -162,7 +161,7 @@ impl DocumentCore {
         let room = hu(body.y + body.height - cells.0) + spacing / 2
             - i64::from(table.outer_margin_bottom)
             - i64::from(rowbreak_fragment_bottom_inset_hu(table));
-        // 자른 행에 글보다 높게 적힌 칸이 있거나 행 경계에 합친 칸이 걸치면 조각은 쪽 끝까지 찬다.
+        // 자른 행에 적힌 높이가 쪽 끝을 넘는 칸이 있거나 행 경계에 합친 칸이 걸치면 조각은 쪽 끝까지 찬다.
         let spanned = !cut
             && (table.cells.iter())
                 .any(|cell| cell.row < end_row && end_row < cell.row + cell.row_span);
@@ -171,7 +170,6 @@ impl DocumentCore {
             || cut_row.is_some_and(|row| {
                 (table.cells.iter())
                     .filter(|cell| cell.row <= row && row < cell.row + cell.row_span)
-                    .filter(|cell| cell_height(table, cell) == i64::from(cell.height))
                     .any(|cell| {
                         (boxes.iter())
                             .find(|(at, _)| *at == (cell.row, cell.col))

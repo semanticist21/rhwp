@@ -82,15 +82,10 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
 /// 행을 쪽에서 자른 표에는 첫 쪽 조각의 높이만 적혀 있다. 그 높이에 맞추느라 눌린 행을 칸에 적힌 높이로 돌린다. 쪽 끝에
 /// 글 없이 남은 1282 이하는 한컴이 버린 자리이므로 눌린 채 둔다.
 pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64) {
-    let dropped = i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU);
-    let declared = rows_of(table, |cell| cell.height.into());
-    if !states_heights(table)
-        || table.common.treat_as_char
-        || table.layout_page_break() != TablePageBreak::RowBreak
-        || sum(table, &declared) <= i64::from(table.common.height) + dropped
-    {
+    if !states_first_piece(table) {
         return;
     }
+    let dropped = i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU);
     for cell in table.cells.iter().filter(|cell| cell.row_span == 1) {
         let height = i64::from(cell.height);
         if let Some(row) = rows.get_mut(usize::from(cell.row)) {
@@ -99,6 +94,16 @@ pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64
             }
         }
     }
+}
+
+/// 표에 첫 쪽 조각의 높이만 적혀 있는가. 칸에 적힌 높이의 합이 그보다 크면 쪽에서 자른 표다.
+pub(crate) fn states_first_piece(table: &Table) -> bool {
+    let declared = rows_of(table, |cell| cell.height.into());
+    states_heights(table)
+        && !table.common.treat_as_char
+        && table.layout_page_break() == TablePageBreak::RowBreak
+        && sum(table, &declared)
+            > i64::from(table.common.height) + i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU)
 }
 
 fn px(height: i64, dpi: f64) -> f64 {
