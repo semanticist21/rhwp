@@ -12283,6 +12283,12 @@ impl HwpDocument {
         self.resolve_positions_native(id).map_err(Into::into)
     }
 
+    /// 자리 표지가 겹쳤으면 진단으로 남기고 참을 준다. 내용을 복사하는 편집 바로 뒤에 부른다.
+    #[wasm_bindgen(js_name = checkRepeatedMarks)]
+    pub fn check_repeated_marks(&self) -> bool {
+        self.check_repeated_marks_native()
+    }
+
     /// 쓰지 않을 맡긴 자리를 놓는다.
     #[wasm_bindgen(js_name = discardPositions)]
     pub fn discard_positions(&mut self, id: u32) {
