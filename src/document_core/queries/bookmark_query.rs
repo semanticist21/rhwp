@@ -2402,7 +2402,9 @@ mod tests {
                 .unwrap();
             assert!(r.contains(r#""ok":true"#), "{r}");
         }
-        core.delete_text_native(0, 0, 1, 2).unwrap();
+        // 한 번에 지우면 사이의 표지를 잃어 두 블록이 걷히므로 하나씩 비운다.
+        core.delete_text_native(0, 0, 1, 1).unwrap();
+        core.delete_text_native(0, 0, 1, 1).unwrap();
         core.split_paragraph_native(0, 0, logical(&core, 0, 1), None)
             .unwrap();
         let texts: Vec<String> = core.document.sections[0]

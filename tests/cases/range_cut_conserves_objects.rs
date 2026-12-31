@@ -646,8 +646,7 @@ fn a_float_after_an_inline_object_at_the_range_start_moves_with_the_cut() {
     }
 }
 
-/// 범위를 지운 뒤가 `deleted`이고, 같은 범위를 복사해 빈 끝 문단에 붙이면 `copied`다. 범위에 걸친 필드는
-/// 지우기가 남기고 복사가 담지 않는다.
+/// 범위를 지운 뒤가 `deleted`이고, 같은 범위를 복사해 빈 끝 문단에 붙이면 `copied`다.
 fn assert_straddle(
     make: &dyn Fn() -> Doc,
     range: Range,
@@ -742,12 +741,12 @@ fn whole_fields_bookmarks_and_hidden_comments_move_with_the_cut() {
     }
 }
 
-/// 범위 시작이나 끝에 걸친 누름틀과 범위 밖으로 이어지는 블록 책갈피는 지우기가 남기고(누름틀은 지운
-/// 글만큼 줄어든다) 복사가 담지 않는다. 범위 시작 자리에 닿은 빈 누름틀도 밖이라(앱이 바꿔 넣을 글을
+/// 범위 시작이나 끝에 걸친 누름틀과 범위 밖으로 이어지는 블록 책갈피는 한컴 2024처럼 지우기가 걷고 남은 글을
+/// 본문에 두며, 복사가 담지 않는다. 범위 시작 자리에 닿은 빈 누름틀도 밖이라(앱이 바꿔 넣을 글을
 /// 그 누름틀에 넣는다) 남고, 문단 논리 끝에서 끝나는 범위도 거기 닿은 빈 누름틀을 남긴다. 블록 책갈피는
 /// 한컴 12.30처럼 블록 글만 정확히 지우면 빈 블록으로 남고, 그 앞 글자까지 지워야 걷힌다.
 #[test]
-fn fields_straddling_a_range_edge_stay_and_are_not_copied() {
+fn fields_straddling_a_range_edge_go_and_are_not_copied() {
     for area in [Area::Body, Area::Cell, Area::Nested] {
         let empty_start = || {
             let mut doc = build(area, &["AB", ""], &[], &["AB", ""]);
@@ -815,7 +814,7 @@ fn fields_straddling_a_range_edge_stay_and_are_not_copied() {
         assert_straddle(
             &make,
             (0, 2, 0, 4),
-            &["a{X}", ""],
+            &["aX", ""],
             "Yb",
             &format!("{area:?} 시작에 걸친 누름틀"),
         );
@@ -850,7 +849,7 @@ fn fields_straddling_a_range_edge_stay_and_are_not_copied() {
         assert_straddle(
             &make,
             (0, 0, 0, 2),
-            &["{Y}b", ""],
+            &["Yb", ""],
             "aX",
             &format!("{area:?} 끝에 걸친 누름틀"),
         );
@@ -868,7 +867,7 @@ fn fields_straddling_a_range_edge_stay_and_are_not_copied() {
         assert_straddle(
             &make,
             (0, 0, 0, 2),
-            &["{", "c}d", ""],
+            &["", "cd", ""],
             "ab",
             &format!("{area:?} 블록 책갈피"),
         );

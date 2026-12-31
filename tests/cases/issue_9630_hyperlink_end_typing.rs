@@ -269,7 +269,10 @@ fn deleting_the_first_character_after_typing_behind_an_emptied_link_keeps_the_li
     core.delete_range_native(0, 0, 3, 1, 1, None).unwrap();
     core.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 2, 4, URI)
         .unwrap();
-    core.delete_text_native(0, 0, 1, 6).unwrap();
+    // 링크 표지까지 함께 지우면 한컴 2024처럼 링크도 걷히므로 링크 글과 앞뒤 글을 따로 지운다.
+    for (at, count) in [(2, 2), (1, 1), (1, 3)] {
+        core.delete_text_native(0, 0, at, count).unwrap();
+    }
     core.insert_text_native(0, 0, 1, "글").unwrap();
     core.delete_text_native(0, 0, 0, 1).unwrap();
     assert_eq!(links(&core), vec![(0, (0, 0))]);
@@ -461,12 +464,14 @@ fn typing_before_table_with_following_empty_link_keeps_both_field_slots() {
     doc.replace_body_text_local_native(0, 2, 0, 0, "나가")
         .unwrap();
     doc.create_table_native(0, 2, 1, 2, 2).unwrap();
-    doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 5), 0, 1, URI)
-        .unwrap();
     doc.merge_paragraph_native(0, 1).unwrap();
     doc.delete_range_native(0, 3, 0, 4, 3, None).unwrap();
     doc.delete_range_native(0, 2, 1, 3, 3, None).unwrap();
     doc.merge_paragraph_native(0, 1).unwrap();
+    doc.insert_text_native(0, 1, 0, "글").unwrap();
+    doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 1), 0, 1, URI)
+        .unwrap();
+    doc.delete_text_native(0, 1, 0, 1).unwrap();
     assert_eq!(links(&doc), vec![(1, (0, 0))]);
     assert!(doc.document().sections[0].paragraphs[1].text.is_empty());
     doc.replace_body_text_local_native(0, 1, 0, 0, "한집")
