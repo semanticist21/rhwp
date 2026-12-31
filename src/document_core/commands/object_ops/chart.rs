@@ -1990,17 +1990,12 @@ impl DocumentCore {
             .iter()
             .find(|entry| entry.storage_id == source_storage_id)
             .cloned();
-        // 끝에 붙은 HWPX 전용 XML 파트는 위치 대신 60000+N으로 참조한다.
-        // HWP 저장 때 이 파트가 빠져도 대체 OLE의 순번이 유지되도록 그 앞에 넣는다.
-        let insert_at = self
-            .document
-            .bin_data_content
-            .iter()
-            .rposition(|c| c.extension != "ooxml_chart")
-            .map_or(0, |i| i + 1);
-        crate::model::bin_data::register_embedded_bin_data(&mut self.document, bytes, &extension);
-        self.document.bin_data_content[insert_at..].rotate_right(1);
-        let position_id = insert_at as u16 + 1;
+        // 끝에 붙은 차트 파트 앞에 실린다. HWP 저장 때 그 파트가 빠져도 대체 OLE의 순번은 그대로다.
+        let position_id = crate::model::bin_data::register_embedded_bin_data(
+            &mut self.document,
+            bytes,
+            &extension,
+        );
         // 새 목록 항목은 원본 칸의 형식(종류, 압축)을 따른다.
         if let (Some(source_entry), Some(entry)) = (
             source_entry,
