@@ -30821,8 +30821,10 @@ content_cell_y + pad_top + match cell.vertical_align {
                 && next.vis_start == 0
                 && next_para.text.trim().is_empty()
                 && self.stored_plain_paragraph_restart(cell, table, para, next_para);
+            // 저장된 쪽 경계에서는 다음 줄의 자리가 되감긴다. 그 줄도 이 줄의 뒷줄이다.
             let progressing_line = (same_paragraph || serialized_paragraph_successor)
-                && next_line.vertical_pos >= line.vertical_pos.saturating_add(line.line_height);
+                && (next_line.vertical_pos >= line.vertical_pos.saturating_add(line.line_height)
+                    || next_line.vertical_pos < line.vertical_pos);
             if !(progressing_line || first_paragraph_frame_restart)
                 || next_line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
                     != 0
