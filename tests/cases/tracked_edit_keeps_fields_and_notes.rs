@@ -578,18 +578,10 @@ fn deleting_my_typed_text_with_the_footnote_before_it_hides_the_note() {
 }
 
 #[test]
-fn a_range_that_takes_only_one_end_of_a_field_is_refused() {
-    // 책갈피·메모의 끝만 지우면 남은 글과 원문 조각 어느 쪽도 그 필드를 닫지 못한다.
-    // 링크 안에 넣은 글은 거절할 때 링크에서 떼어 낼 수 없으므로 기록하지 않는다.
-    for (para, range, text) in [
-        (2, (10, 12), ""),
-        (2, (7, 9), ""),
-        (3, (9, 11), ""),
-        (3, (6, 8), ""),
-        (5, (6, 8), ""),
-        (5, (8, 8), "Q"),
-        (5, (8, 9), "Q"),
-    ] {
+fn a_range_that_takes_only_one_end_of_a_memo_is_refused() {
+    // 메모의 끝만 지우면 남은 글과 원문 조각 어느 쪽도 그 필드를 닫지 못한다. 한글이 메모를 어떻게 하는지는 재지 않았다.
+    // 링크·누름틀·책갈피는 `field_marks_follow_deletions`처럼 표지를 함께 지운다.
+    for (para, range, text) in [(3, (9, 11), ""), (3, (6, 8), "")] {
         let mut doc = sample();
         let before = shape(&doc, para);
         let records = records(&doc);

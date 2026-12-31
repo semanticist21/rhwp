@@ -187,6 +187,15 @@ impl Paragraph {
         (self.stream_gap(at).first()).map_or_else(|| self.gap_end(at), |entry| entry.pos)
     }
 
+    /// 이 문단에서 닫힌 필드의 시작과 끝 표지 위치.
+    pub(crate) fn field_marks(&self, range: &FieldRange) -> Option<[u32; 2]> {
+        let slots = self.stream_slots(&mut Vec::new());
+        let begin = (slots.iter())
+            .find(|entry| entry.slot == StreamSlot::Control(range.control_idx))?
+            .pos;
+        Some([begin, range.end_pos])
+    }
+
     /// `at` 글자 앞까지 놓인 컨트롤 수. 글자 자신이 자리표인 컨트롤은 세지 않는다.
     pub(crate) fn controls_through(&self, at: usize) -> usize {
         (self.stream_slots(&mut Vec::new()).iter())

@@ -4,13 +4,13 @@ use super::super::helpers::{
     get_textbox_from_shape, logical_objects_at, logical_paragraph_length, logical_to_text_offset,
     logical_to_text_slot, text_to_logical_offset,
 };
-use super::super::hyperlink::{crossed_cell_links, HyperlinkTarget};
 use super::super::queries::memo_query::prepare_memo_merge;
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{
     clamped_control_positions, mark_inside, passed_objects, split_slot_rank,
     text_to_split_logical_slot, ALL_OBJECTS,
 };
+use super::field_marks::goes_with_mark;
 use super::formatting::restore_para_meta;
 use crate::document_core::{
     ActiveFieldInfo, DeferredPaginationDescriptor, DeferredPaginationTargetStatus, DocumentCore,
@@ -85,8 +85,9 @@ fn splits_inline_forms(para: &Paragraph) -> bool {
 ///
 /// 같은 글자 자리의 개체는 저장 순서대로 줄을 세우고, 그 앞에 있는 칸 차지 개체 수(순위)로
 /// 경계와 견준다. 떠 있는 개체도 같은 순위를 써서 문단 나누기(`split_at`)가 옮기는 쪽과 맞는다.
-/// 범위 안에 통째로 든 책갈피·숨은 설명·필드도 복사가 담는 것과 같이 고른다(`mark_inside`).
-fn boundary_controls_to_delete(
+/// 범위 안에 통째로 든 책갈피·숨은 설명·필드도 복사가 담는 것과 같이 고른다(`mark_inside`). 표지를 지울 때 걷는 링크·
+/// 누름틀·블록 책갈피는 먼저 걷으므로([`DocumentCore::drop_crossed_fields`]) 고르지 않는다. 남은 것은 글만 지운다.
+pub(super) fn boundary_controls_to_delete(
     para: &Paragraph,
     start: (usize, usize),
     end: (usize, usize),
@@ -102,7 +103,8 @@ fn boundary_controls_to_delete(
             ((Paragraph::is_split_movable_control(control)
                 && (at > start.0 || (at == start.0 && rank >= start.1))
                 && (at < end.0 || (at == end.0 && rank < end.1)))
-                || mark_inside(para, &positions, index, start, end, edges))
+                || (!goes_with_mark(Some(control))
+                    && mark_inside(para, &positions, index, start, end, edges)))
             .then_some(index)
         })
         .collect()
@@ -1992,7 +1994,7 @@ pub(super) fn active_field_control(
 /// 캐럿이 들어가 입력할 수 있는 필드. 글을 지우고 바꿔도 남는다.
 fn takes_caret(control: &Control) -> bool {
     matches!(control, Control::Field(field) if field.is_form_code()
-        || matches!(field.field_type, FieldType::ClickHere | FieldType::Bookmark))
+        || matches!(field.field_type, FieldType::ClickHere | FieldType::Bookmark | FieldType::Hyperlink))
 }
 
 /// 활성 누름틀과 끝 바깥에 선 누름틀이 문단의 (누름틀 전체 수, 몇 번째)인지.
@@ -2068,11 +2070,12 @@ pub(super) fn insertion_caret_base(para: &Paragraph, char_offset: usize) -> usiz
     char_offset.min(super::super::helpers::navigable_text_len(para))
 }
 
-/// 활성 필드가 양식 모드에서 고치는 코드인가. 누름틀이 없는 문단에서도 경계에 친 글을 그 코드가 품는다.
-fn is_active_form_code(para: &Paragraph, active: Option<usize>) -> bool {
-    active.is_some_and(
-        |i| matches!(para.controls.get(i), Some(Control::Field(field)) if field.is_form_code()),
-    )
+/// 활성 필드가 양식 모드에서 고치는 코드나 링크인가. 누름틀이 없는 문단에서도 경계에 친 글을 그 필드가 품는다.
+fn grows_while_active(para: &Paragraph, active: Option<usize>) -> bool {
+    active.is_some_and(|i| {
+        matches!(para.controls.get(i), Some(Control::Field(field))
+            if field.is_form_code() || field.field_type == FieldType::Hyperlink)
+    })
 }
 
 /// 글자를 지우고 넣는다. 누름틀 문단은 누름틀 경계와 다른 컨트롤의 원시 슬롯을 지킨다.
@@ -2124,7 +2127,7 @@ fn replace_paragraph_text(
     if !text.is_empty()
         && (para.has_clickhere_field_range()
             || active.is_some_and(|i| matches!(para.controls.get(i), Some(Control::Field(field)) if field.field_type == FieldType::Bookmark))
-            || is_active_form_code(para, active)
+            || grows_while_active(para, active)
             || para.anchors_floating_object(char_offset, replacement_end)
             || para.replaces_part_of_protection(char_offset, replacement_end)
             || para.replaces_memo_at_shared_boundary(char_offset, replacement_end))
@@ -2367,7 +2370,7 @@ pub(super) fn insert_area_text(
     exited: Option<usize>,
     after_inline_control: bool,
 ) -> usize {
-    if text.is_empty() || !(para.has_clickhere_field_range() || is_active_form_code(para, active)) {
+    if text.is_empty() || !(para.has_clickhere_field_range() || grows_while_active(para, active)) {
         return para.insert_text_at_caret(char_offset, text, after_inline_control);
     }
     let inserted_at = char_offset.min(para.text.chars().count());
@@ -2404,7 +2407,7 @@ pub(super) fn insert_between_objects(
     let Some(next) = inline_control_at_caret(para, offset) else {
         return false;
     };
-    if para.has_clickhere_field_range() || is_active_form_code(para, active) {
+    if para.has_clickhere_field_range() || grows_while_active(para, active) {
         // 같은 문단의 다른 빈 누름틀로 글이 들어가지 않도록 개체 경계를 지정한다.
         para.replace_text_at_control_boundary(start, 0, text, active, true, Some(next), false);
     } else {
@@ -3193,12 +3196,17 @@ impl DocumentCore {
                 );
             }
         };
+        let turns = self.field_turns();
+        self.drop_crossed_fields(
+            |core| Ok(&mut core.document.sections[section_idx].paragraphs[..]),
+            (para_idx, (char_offset, ALL_OBJECTS)),
+            (para_idx, (char_offset + count, 0)),
+        )?;
         let local_page = if self.viewport_layout.is_none() {
             self.page_for_plain_body_edit(section_idx, para_idx, char_offset, count, "")
         } else {
             None
         };
-        let turns = self.field_turns();
         self.apply_body_text_edit(
             section_idx,
             para_idx,
@@ -4365,6 +4373,20 @@ impl DocumentCore {
 
         // 셀 문단 접근 검증 및 텍스트 삭제
         let turns = self.field_turns();
+        self.drop_crossed_fields(
+            |core| {
+                let list = core.get_cell_paragraph_mut(
+                    section_idx,
+                    parent_para_idx,
+                    control_idx,
+                    cell_idx,
+                    cell_para_idx,
+                )?;
+                Ok(std::slice::from_mut(list))
+            },
+            (0, (char_offset, ALL_OBJECTS)),
+            (0, (char_offset + count, 0)),
+        )?;
         let cell_para = self.get_cell_paragraph_mut(
             section_idx,
             parent_para_idx,
@@ -6315,6 +6337,11 @@ impl DocumentCore {
         }
 
         let plan = if cell_ctx.is_none() {
+            self.drop_crossed_fields(
+                |core| Ok(&mut core.document.sections[section_idx].paragraphs[..]),
+                (start_para, start),
+                (end_para, end),
+            )?;
             prepare_memo_merge(
                 &mut self.document.sections[section_idx].paragraphs,
                 start_para,
@@ -6335,6 +6362,35 @@ impl DocumentCore {
             BoundaryPlan::default()
         };
         if let Some((ppi, ci, cei)) = cell_ctx {
+            self.drop_crossed_fields(
+                |core| {
+                    // 기존 flat API의 표 캡션 문단 주소도 그대로 받는다.
+                    if cei == 65534 && start_para == end_para {
+                        let p =
+                            core.get_cell_paragraph_mut(section_idx, ppi, ci, cei, start_para)?;
+                        return Ok(std::slice::from_mut(p));
+                    }
+                    let list =
+                        core.get_cell_paragraphs_mut_by_path(section_idx, ppi, &[(ci, cei, 0)])?;
+                    Ok(&mut list[..])
+                },
+                (
+                    if cei == 65534 && start_para == end_para {
+                        0
+                    } else {
+                        start_para
+                    },
+                    (start_offset, 0),
+                ),
+                (
+                    if cei == 65534 && start_para == end_para {
+                        0
+                    } else {
+                        end_para
+                    },
+                    (end_offset, 0),
+                ),
+            )?;
             let changed = if cei == 65534 && start_para == end_para {
                 // 기존 flat API의 표 캡션 문단 주소도 그대로 받는다.
                 let paragraph =
@@ -9467,6 +9523,15 @@ impl DocumentCore {
         }
 
         let turns = self.field_turns();
+        self.drop_crossed_fields(
+            |core| {
+                let list =
+                    core.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
+                Ok(std::slice::from_mut(list))
+            },
+            (0, (char_offset, ALL_OBJECTS)),
+            (0, (char_offset + count, 0)),
+        )?;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
             cell_para,
@@ -9878,6 +9943,18 @@ impl DocumentCore {
         logical: bool,
     ) -> Result<String, HwpError> {
         let turns = self.field_turns();
+        // 개체 경계까지 가리는 지우기는 필드가 든 문단을 거절할 수 있으므로 먼저 걷지 않는다.
+        if !logical {
+            self.drop_crossed_fields(
+                |core| {
+                    let list =
+                        core.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
+                    Ok(&mut list[..])
+                },
+                (start_para, (start_offset, 0)),
+                (end_para, (end_offset, 0)),
+            )?;
+        }
         let paragraphs =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
         let changed = if logical {
@@ -10009,31 +10086,17 @@ impl DocumentCore {
         let last = paragraphs.len() - 1;
         let start = logical_boundary(&paragraphs[start_para], start_logical, start_para == last);
         let end = logical_boundary(&paragraphs[end_para], end_logical, end_para == last);
-        let links = if start_para == end_para
-            && end_logical - start_logical > end.0.saturating_sub(start.0)
-        {
-            crossed_cell_links(&paragraphs[start_para], start_logical, end_logical)
-        } else {
-            Vec::new()
-        };
-        let paragraphs = if links.is_empty() {
-            paragraphs
-        } else {
-            let mut candidate = paragraphs[start_para].clone();
-            let mut target = HyperlinkTarget {
-                section: section_idx,
-                para: parent_para_idx,
-                cell_path: path.to_vec(),
-            };
-            if let Some(last) = target.cell_path.last_mut() {
-                last.2 = start_para;
-            }
-            self.unwrap_cell_links_for_edit(&target, &mut candidate, &links)?;
-            let paragraphs =
-                self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
-            paragraphs[start_para] = candidate;
-            paragraphs
-        };
+        self.drop_crossed_fields(
+            |core| {
+                let list =
+                    core.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
+                Ok(&mut list[..])
+            },
+            (start_para, start),
+            (end_para, end),
+        )?;
+        let paragraphs =
+            self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
         let removed = delete_logical_cell_range(
             paragraphs,
             start_para,

@@ -2292,10 +2292,33 @@ impl Paragraph {
         if new_text.is_empty() {
             return at;
         }
-        let (gap, left) = self.text_gap(&caret);
-        let pos = gap.get(left).map_or_else(|| self.gap_end(at), |e| e.pos);
+        let pos = self.text_caret_pos(&caret);
         self.insert_text_at_stream(at, pos, new_text);
         at
+    }
+
+    fn text_caret_pos(&self, caret: &TextCaret) -> u32 {
+        let (gap, left) = self.text_gap(caret);
+        let at = caret.char_offset.min(self.text.chars().count());
+        gap.get(left).map_or_else(|| self.gap_end(at), |e| e.pos)
+    }
+
+    /// 캐럿이 선 스트림 위치. 사용자가 그 캐럿에 친 글이 놓이는 곳이다. `active`는 캐럿이 든 필드의 컨트롤 번호다.
+    pub(crate) fn caret_stream_pos(
+        &self,
+        char_offset: usize,
+        after_object: bool,
+        active: Option<usize>,
+    ) -> u32 {
+        self.text_caret_pos(&TextCaret {
+            char_offset,
+            after_object,
+            objects_before: 0,
+            before_control: None,
+            active,
+            fills_empty: false,
+            grows_forms: false,
+        })
     }
 
     /// `char_offset` 글자 앞 틈의 스트림 위치 `utf16_insert_pos`에 글을 넣는다. 그 위치에서 시작하는 자리는 글 뒤로

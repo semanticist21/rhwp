@@ -1442,7 +1442,7 @@ impl DocumentCore {
         result.unwrap_or_else(|| r#"{"inField":false}"#.into())
     }
 
-    /// 같은 자리에 겹친 누름틀이나 셀 안 블록 책갈피를 컨트롤 번호로 골라 입력한다.
+    /// 같은 자리에 겹친 누름틀이나 글이 든 링크·셀 안 블록 책갈피를 컨트롤 번호로 골라 입력한다.
     pub fn set_active_field_at(
         &mut self,
         place: &BookmarkPlace,
@@ -1457,8 +1457,8 @@ impl DocumentCore {
             Some(Control::Field(field)) => {
                 field.field_type == FieldType::ClickHere
                     || field.is_form_code()
-                    || (field.field_type == FieldType::Bookmark
-                        && !path.is_empty()
+                    || ((field.field_type == FieldType::Hyperlink
+                        || (field.field_type == FieldType::Bookmark && !path.is_empty()))
                         && para.field_ranges.iter().any(|r| {
                             r.control_idx == control_idx && r.start_char_idx < r.end_char_idx
                         }))

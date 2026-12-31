@@ -1294,6 +1294,80 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
+    /// 캐럿에서 백스페이스(`forward`가 거짓)나 Delete를 누르면 만나는 필드 표지를 `{controlIndex, fieldId, kind, begin}`로
+    /// 돌려준다. 없으면 `null`이다. `inside`는 캐럿이 든 필드의 컨트롤 번호이고 없으면 음수다.
+    #[wasm_bindgen(js_name = fieldEdgeAtCaret)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn field_edge_at_caret_api(
+        &self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        offset: u32,
+        after_object: bool,
+        inside: i32,
+        forward: bool,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        let edge = self.core.field_edge_at_caret_native(
+            section as usize,
+            para as usize,
+            &path,
+            offset as usize,
+            after_object,
+            usize::try_from(inside).ok(),
+            forward,
+        )?;
+        serde_json::to_string(&edge).map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    /// 링크·누름틀·블록 책갈피를 걷고 글을 남긴다. 작성자와 시각을 주면 삭제 기록으로 남긴다.
+    #[wasm_bindgen(js_name = removeFieldMarks)]
+    pub fn remove_field_marks_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        control: u32,
+        author: Option<String>,
+        date: Option<String>,
+    ) -> Result<(), JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .remove_field_marks_native(
+                section as usize,
+                para as usize,
+                &path,
+                control as usize,
+                author.as_deref().zip(date.as_deref()),
+            )
+            .map_err(JsValue::from)
+    }
+
+    /// 방금 건 링크·누름틀·블록 책갈피의 두 표지를 삽입 기록으로 남긴다.
+    #[wasm_bindgen(js_name = recordNewField)]
+    pub fn record_new_field_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        control: u32,
+        author: &str,
+        date: &str,
+    ) -> Result<(), JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .record_new_field_native(
+                section as usize,
+                para as usize,
+                &path,
+                control as usize,
+                author,
+                date,
+            )
+            .map_err(JsValue::from)
+    }
+
     /// 같은 작성자가 이전에 바꾼 문단 끝이면 반대 편집으로 원래 구조를 되살린다.
     #[wasm_bindgen(js_name = reverseOwnParagraphBoundary)]
     pub fn reverse_own_paragraph_boundary_api(

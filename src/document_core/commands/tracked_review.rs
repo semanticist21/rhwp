@@ -1,5 +1,6 @@
 //! 보이는 본문과 숨은 원문을 같은 변경 기록에 연결한다.
 mod boundaries;
+mod field_marks;
 mod format;
 mod overlap;
 #[cfg(test)]
@@ -114,21 +115,22 @@ fn record_with_shape(
 }
 
 fn markers(kind: u8, change: u32, a: u32, b: u32) -> [TrackedAt; 2] {
+    piece_markers(kind, change, change, a, b)
+}
+
+/// 한 기록의 여러 조각은 표지 번호가 달라야 한다. `mark`가 0이면 저장기가 새 번호를 붙인다.
+fn piece_markers(kind: u8, change: u32, mark: u32, a: u32, b: u32) -> [TrackedAt; 2] {
     [
         TrackedAt {
             pos: a,
-            item: TrackedItem::Begin {
-                kind,
-                change,
-                mark: change,
-            },
+            item: TrackedItem::Begin { kind, change, mark },
         },
         TrackedAt {
             pos: b,
             item: TrackedItem::End {
                 kind,
                 change,
-                mark: change,
+                mark,
                 paraend: false,
             },
         },
@@ -256,24 +258,10 @@ fn inside_field(p: &Paragraph, pos: u32, wanted: impl Fn(usize) -> bool) -> bool
     })
 }
 
-/// 짝을 잃은 필드 조각 수: 앞 문단에서 시작한 필드의 끝과 이 문단에서 끝나지 않는 필드의 시작.
-fn loose_field_parts(p: &Paragraph) -> usize {
-    p.orphan_field_ends.len()
-        + p.controls
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| {
-                matches!(c, Control::Field(_))
-                    && !p.field_ranges.iter().any(|r| r.control_idx == *i)
-            })
-            .count()
-}
-
-/// 저장 축의 `[from, to)`를 떼어 낸다. 안에 든 개체와 통째로 든 필드는 조각을 따라간다.
-/// 필드의 한쪽 경계만 떼면 남은 글과 조각 어느 쪽도 그 필드를 닫지 못하므로 거절한다.
+/// 저장 축의 `[from, to)`를 떼어 낸다. 안에 든 개체와 필드 표지는 조각을 따라간다. 한쪽 표지만 떼면 부르는 쪽이 다른
+/// 표지도 떼어 짝을 맞춘다.
 fn cut_span(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError> {
     let total = p.stream_len();
-    let loose = loose_field_parts(p);
     if from > to
         || to > total
         || p.range_tags
@@ -285,11 +273,7 @@ fn cut_span(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError
     let right = split_to_rejoin(p, to)?;
     let middle = split_to_rejoin(p, from)?;
     p.merge_from(&right);
-    if p.stream_len() != total - (to - from)
-        || middle.stream_len() != to - from
-        || loose_field_parts(p) != loose
-        || loose_field_parts(&middle) != 0
-    {
+    if p.stream_len() != total - (to - from) || middle.stream_len() != to - from {
         return Err(unsupported());
     }
     Ok(middle)
@@ -422,7 +406,7 @@ fn own_insertion(
     })
 }
 
-/// 자기 삽입에서 지우는 `[from, to)`의 글자 사이에 시작이나 끝 표지가 든 링크의 컨트롤 번호. 한글은 그런 링크를 통째로
+/// 자기 삽입에서 지우는 `[from, to)`의 글자 사이에 시작이나 끝 표지가 든 필드의 컨트롤 번호. 한글은 그런 링크를 통째로
 /// 걷고, 표지가 고른 범위의 가장자리에 닿기만 한 링크는 글이 없어도 남긴다.
 fn own_links_across(p: &Paragraph, from: u32, to: u32, info: &DocInfo, author: &str) -> Vec<usize> {
     let Some(tracking) = &p.tracking else {
@@ -435,7 +419,7 @@ fn own_links_across(p: &Paragraph, from: u32, to: u32, info: &DocInfo, author: &
     };
     let mut links: Vec<usize> = (p.field_ranges.iter())
         .filter(|range| {
-            matches!(p.controls.get(range.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::Hyperlink)
+            super::field_marks::goes_with_mark(p.controls.get(range.control_idx))
                 && (own(range.end_pos)
                     || matches!(slots.get(range.control_idx), Some(Some((at, _))) if own(*at)))
         })
@@ -446,7 +430,14 @@ fn own_links_across(p: &Paragraph, from: u32, to: u32, info: &DocInfo, author: &
 }
 
 /// `[from, to)`를 그 안의 자기 삽입 경계에서 나눈 저장 축 범위. 조각 가장자리의 필드 표지는 지우는 글이 아니므로 뺀다.
-fn own_pieces(p: &Paragraph, from: u32, to: u32, info: &DocInfo, author: &str) -> Vec<(u32, u32)> {
+/// 글과 함께 걷는 필드의 표지(`crossed`)는 남긴다.
+fn own_pieces(
+    p: &Paragraph,
+    (from, to): (u32, u32),
+    crossed: &[[u32; 2]],
+    info: &DocInfo,
+    author: &str,
+) -> Vec<(u32, u32)> {
     let mut edges = vec![from];
     for marker in p.tracking.iter().flat_map(|tracking| &tracking.items) {
         let own = matches!(
@@ -464,6 +455,7 @@ fn own_pieces(p: &Paragraph, from: u32, to: u32, info: &DocInfo, author: &str) -
     let mark_at = |at: u32| {
         (slots.iter()).any(|entry| {
             entry.pos == at
+                && !crossed.iter().flatten().any(|&pos| pos == at)
                 && match entry.slot {
                     StreamSlot::Control(i) => matches!(p.controls[i], Control::Field(_)),
                     StreamSlot::FieldEnd(_) | StreamSlot::OrphanEnd(_) => true,
@@ -571,10 +563,38 @@ impl DocumentCore {
     ) -> Result<(), HwpError> {
         self.record_text_span(
             section, para, path, start, end, new_text, author, date, typing, sides, None,
-        )
+        )?;
+        Ok(())
     }
 
-    /// `span`이 있으면 글자 자리 대신 그 저장 축 범위를 지운다.
+    /// 배포용 문서나 보호한 칸이 아니고 작성자와 시각을 적을 수 있는가.
+    fn check_reviewer(
+        &self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        author: &str,
+        date: &str,
+    ) -> Result<(), HwpError> {
+        let author = author.trim();
+        let protected = (1..=path.len()).any(|depth| {
+            self.resolve_cell_by_path(section, para, &path[..depth])
+                .is_ok_and(|cell| cell.cell_protect())
+        });
+        if self.document.header.distribution
+            || author.is_empty()
+            || author.encode_utf16().count() > usize::from(u16::MAX)
+            || iso_to_filetime(date).is_none()
+            || tc::change_records(&self.document.doc_info).count() > 0x00ff_fffd
+            || protected
+        {
+            return Err(unsupported());
+        }
+        Ok(())
+    }
+
+    /// `span`이 있으면 글자 자리 대신 그 저장 축 범위를 지운다. 함께 적은 참이면 마지막 삭제 기록의 다른 조각이다. 지운 글을
+    /// 기록했는지 돌려준다.
     #[allow(clippy::too_many_arguments)]
     fn record_text_span(
         &mut self,
@@ -588,29 +608,16 @@ impl DocumentCore {
         date: &str,
         typing: bool,
         sides: [Option<bool>; 2],
-        span: Option<(u32, u32)>,
-    ) -> Result<(), HwpError> {
+        span: Option<((u32, u32), bool)>,
+    ) -> Result<bool, HwpError> {
+        let joins = span.is_some_and(|(_, joins)| joins);
+        let span = span.map(|(span, _)| span);
         let erases = start < end || span.is_some() || sides == [Some(false), Some(true)];
-        if self.document.header.distribution {
-            return Err(unsupported());
-        }
+        self.check_reviewer(section, para, path, author, date)?;
         let author = author.trim();
-        if author.is_empty()
-            || author.encode_utf16().count() > usize::from(u16::MAX)
-            || iso_to_filetime(date).is_none()
-            || new_text.chars().any(|c| c.is_control() && c != '\t')
-            || (!erases && new_text.is_empty())
-            || tc::change_records(&self.document.doc_info).count() > 0x00ff_fffd
+        if new_text.chars().any(|c| c.is_control() && c != '\t') || (!erases && new_text.is_empty())
         {
             return Err(unsupported());
-        }
-        for depth in 1..=path.len() {
-            if self
-                .resolve_cell_by_path(section, para, &path[..depth])
-                .is_ok_and(|cell| cell.cell_protect())
-            {
-                return Err(unsupported());
-            }
         }
         let mut p = self.code_paragraph_mut(section, para, path)?.clone();
         if end > p.text.chars().count() || start > end {
@@ -628,57 +635,26 @@ impl DocumentCore {
         }
         // 탭은 글자 하나지만 문단 좌표로는 8유닛이다.
         let length: u32 = new_text.chars().map(Paragraph::char_stream_len).sum();
-        // 자기가 넣은 글은 그 삽입에서 덜어 낸다. 고른 글만 사라지고 범위 밖의 개체와 표지는 삽입에 그대로 남는다.
-        if typing && (start < end || span.is_some()) {
+        // 지우는 글 사이에 표지가 든 필드는 표지까지 함께 지우고, 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서 나눈다.
+        // 나눈 조각은 뒤부터 지운다.
+        if erases && span.is_none() {
             let info = &self.document.doc_info;
-            let range = |p: &Paragraph| {
-                span.or_else(|| stream_span(p, start, end, sides))
-                    .ok_or_else(unsupported)
+            let (from, to) = stream_span(&p, start, end, sides).ok_or_else(unsupported)?;
+            let links = if typing {
+                own_links_across(&p, from, to, info, author)
+            } else {
+                Vec::new()
             };
-            let (mut from, mut to) = range(&p)?;
-            let links = own_links_across(&p, from, to, info, author);
-            for &index in links.iter().rev() {
-                if !p.unwrap_field_control(index) {
-                    return Err(unsupported());
-                }
-            }
+            let keep = [(0, start), (end, p.text.chars().count())];
             if !links.is_empty() {
-                (from, to) = range(&p)?;
-            }
-            let pieces = own_pieces(&p, from, to, info, author);
-            if !links.is_empty() || pieces != [(from, to)] {
-                // 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서 나누어 뒤부터 지운다. 자기 삽입 밖은 삭제로
-                // 기록한다.
                 let original = self.document.clone();
                 let edited = (|| {
-                    let at = |pos: u32| p.char_offsets.partition_point(|&at| at < pos);
-                    let pieces: Vec<_> = (pieces.into_iter())
-                        .map(|piece| (at(piece.0), at(piece.1), piece))
-                        .collect();
-                    if !links.is_empty() {
-                        self.finish_recorded_text(section, para, path, p)?;
+                    for control in links.into_iter().rev() {
+                        self.withdraw_own_field(section, para, path, control, &keep, author, date)?;
                     }
-                    for (start, end, piece) in pieces.into_iter().rev() {
-                        self.record_text_span(
-                            section,
-                            para,
-                            path,
-                            start,
-                            end,
-                            "",
-                            author,
-                            date,
-                            true,
-                            [None; 2],
-                            Some(piece),
-                        )?;
-                    }
-                    if new_text.is_empty() {
-                        return Ok(());
-                    }
-                    let sides = [sides[0]; 2];
-                    self.record_text_edit_at(
-                        section, para, path, start, start, new_text, author, date, true, sides,
+                    self.record_text_span(
+                        section, para, path, start, end, new_text, author, date, typing, sides,
+                        None,
                     )
                 })();
                 if edited.is_err() {
@@ -687,12 +663,77 @@ impl DocumentCore {
                 }
                 return edited;
             }
+            let crossed = field_marks::marks_crossed(&p, from, to)?;
+            let width = crate::model::control::CTRL_CHAR_CODE_UNITS;
+            let mut pieces = if typing && start < end {
+                own_pieces(&p, (from, to), &crossed, info, author)
+            } else {
+                vec![(from, to)]
+            };
+            let outside = |pos: u32| pos < from || to <= pos;
+            let marks = crossed.iter().flatten().filter(|&&pos| outside(pos));
+            pieces.extend(marks.map(|&pos| (pos, pos + width)));
+            pieces.sort_unstable();
+            if pieces != [(from, to)] {
+                let original = self.document.clone();
+                let edited = (|| {
+                    let at = |pos: u32| p.char_offsets.partition_point(|&at| at < pos);
+                    let pieces: Vec<_> = (pieces.into_iter())
+                        .map(|piece| (at(piece.0), at(piece.1), piece))
+                        .collect();
+                    let fields: Vec<usize> = (p.field_ranges.iter())
+                        .filter(|range| {
+                            (p.field_marks(range)).is_some_and(|marks| crossed.contains(&marks))
+                        })
+                        .map(|range| range.control_idx)
+                        .collect();
+                    for field in fields {
+                        self.release_link_format(section, para, path, field, &keep, author, date)?;
+                    }
+                    // 필드의 두 표지는 한 기록이어야 함께 수락하고 거절한다.
+                    let mut joins = false;
+                    for (start, end, piece) in pieces.into_iter().rev() {
+                        joins |= self.record_text_span(
+                            section,
+                            para,
+                            path,
+                            start,
+                            end,
+                            "",
+                            author,
+                            date,
+                            typing,
+                            [None; 2],
+                            Some((piece, joins && !crossed.is_empty())),
+                        )?;
+                    }
+                    if new_text.is_empty() {
+                        return Ok(joins);
+                    }
+                    let sides = [sides[0]; 2];
+                    self.record_text_edit_at(
+                        section, para, path, start, start, new_text, author, date, typing, sides,
+                    )?;
+                    Ok(joins)
+                })();
+                if edited.is_err() {
+                    self.swap_document(original);
+                    self.rebuild_derived_state();
+                }
+                return edited;
+            }
+        }
+        // 자기가 넣은 글은 그 삽입에서 덜어 낸다. 고른 글만 사라지고 범위 밖의 개체와 표지는 삽입에 그대로 남는다.
+        if typing && (start < end || span.is_some()) {
+            let info = &self.document.doc_info;
+            let (from, to) =
+                (span.or_else(|| stream_span(&p, start, end, sides))).ok_or_else(unsupported)?;
             let items = p.tracking.as_ref().map_or(&[][..], |t| &t.items);
             if let Some((index, id)) = own_insertion(items, from, to, info, author) {
                 // 삽입한 글과 그 안의 개체를 모두 지우는 것은 그 기록을 거두는 일이다.
                 if new_text.is_empty() && [from, to] == [items[index].pos, items[index + 1].pos] {
-                    return self
-                        .withdraw_own_piece(section, para, path, index, id, author, date, false);
+                    self.withdraw_own_piece(section, para, path, index, id, author, date, false)?;
+                    return Ok(false);
                 }
                 let holds = (p.stream_slots(&mut Vec::new()).iter())
                     .any(|entry| from <= entry.pos && entry.pos < to);
@@ -706,7 +747,8 @@ impl DocumentCore {
                         widen(&mut tracking, index, from, length);
                         p.tracking = Some(tracking);
                     }
-                    return self.finish_recorded_text(section, para, path, p);
+                    self.finish_recorded_text(section, para, path, p)?;
+                    return Ok(false);
                 }
             }
         }
@@ -722,7 +764,7 @@ impl DocumentCore {
                 .or_else(|| stream_span(&p, start, end, sides))
                 .ok_or_else(unsupported)?;
             let mut fragment = cut_span(&mut p, from, to)?;
-            if fragment.controls.is_empty() && fragment.text == new_text {
+            if !new_text.is_empty() && fragment.controls.is_empty() && fragment.text == new_text {
                 return Err(HwpError::refusal("바뀐 글자가 없습니다."));
             }
             let head = tail.iter().take_while(|m| stays_before(m, from)).count();
@@ -761,7 +803,7 @@ impl DocumentCore {
         }
         if !new_text.is_empty() {
             // 지운 글이 있던 쪽(개체의 앞이나 뒤)에 넣는다.
-            // 누름틀 문단은 본문 입력처럼 누름틀 경계와 저장 슬롯을 지키며 넣는다.
+            // 누름틀 문단이나 캐럿이 든 필드는 본문 입력처럼 누름틀 경계와 저장 슬롯을 지키며 넣는다.
             let active = super::text_editing::active_field_control(
                 self.active_field.as_ref(),
                 section,
@@ -770,7 +812,7 @@ impl DocumentCore {
             );
             let place = |after: bool| {
                 let mut trial = p.clone();
-                let index = if trial.has_clickhere_field_range() {
+                let index = if trial.has_clickhere_field_range() || active.is_some() {
                     trial.replace_text_keeping_slots(start, 0, new_text, active, after);
                     start
                 } else {
@@ -813,7 +855,8 @@ impl DocumentCore {
                     self.document.doc_info = before.1;
                     self.finish_recorded_text(section, para, path, before.0)?;
                 }
-                return inserted;
+                inserted?;
+                return Ok(true);
             }
             let last = new_text
                 .chars()
@@ -836,11 +879,8 @@ impl DocumentCore {
                 widen(&mut history, own, pos, length);
                 p = trial;
                 p.tracking = Some(history);
-                return self.finish_recorded_text(section, para, path, p);
-            }
-            // 하이퍼링크 안에 넣은 글은 거절할 때 떼어 낼 수 없으므로 기록하지 않는다.
-            if inside_closed_field(&trial, pos) || inside_closed_field(&trial, pos + length) {
-                return Err(unsupported());
+                self.finish_recorded_text(section, para, path, p)?;
+                return Ok(false);
             }
             p = trial;
             if index == start {
@@ -866,8 +906,13 @@ impl DocumentCore {
             if !new_text.is_empty() {
                 fragment.marks = Default::default();
             }
-            let change = record(info, tc::DELETE, author_id, date);
-            let [begin, finish] = markers(tc::DELETE, change, 0, fragment.stream_len());
+            let last = tc::change_records(info).count() as u32;
+            let (change, mark) = if joins {
+                (last, 0)
+            } else {
+                (record(info, tc::DELETE, author_id, date), last + 1)
+            };
+            let [begin, finish] = piece_markers(tc::DELETE, change, mark, 0, fragment.stream_len());
             let inner = &mut fragment.tracking.get_or_insert_with(Default::default).items;
             inner.insert(0, begin);
             inner.push(finish);
@@ -884,7 +929,8 @@ impl DocumentCore {
         history.items = tail;
         p.tracking = Some(history);
         info.raw_stream_dirty = true;
-        self.finish_recorded_text(section, para, path, p)
+        self.finish_recorded_text(section, para, path, p)?;
+        Ok(erases)
     }
 
     /// 자기 삽입의 `index`번째 표지가 여는 조각을 거둔다. 나눈 문단에 남은 조각도 같은 기록을 쓰므로, 다른 조각이 있으면
@@ -939,7 +985,7 @@ impl DocumentCore {
         Ok(())
     }
 
-    fn finish_recorded_text(
+    pub(super) fn finish_recorded_text(
         &mut self,
         section: usize,
         para: usize,

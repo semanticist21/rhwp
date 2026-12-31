@@ -432,6 +432,15 @@ impl DocumentCore {
             .take(count)
             .collect();
         let controls = hf_para.controls.len();
+        self.drop_crossed_fields(
+            |core| {
+                let list = core.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
+                Ok(&mut list[..])
+            },
+            (hf_para_idx, (actual_offset, ALL_OBJECTS)),
+            (hf_para_idx, (actual_offset + count, 0)),
+        )?;
+        let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
         crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
             hf_para,
             actual_offset,
@@ -670,6 +679,25 @@ impl DocumentCore {
             }
         }
 
+        if (start_para, start_offset) != (end_para, end_offset) {
+            let paragraphs = self.get_hf_paragraphs_ref(section_idx, is_header, apply_to)?;
+            let boundary = |para: usize, offset: usize| {
+                let last = para + 1 == paragraphs.len();
+                (para, logical_boundary(&paragraphs[para], offset, last))
+            };
+            let start = boundary(start_para, start_offset);
+            let end = boundary(end_para, end_offset);
+            let turns = self.field_turns();
+            self.drop_crossed_fields(
+                |core| {
+                    let list = core.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
+                    Ok(&mut list[..])
+                },
+                start,
+                end,
+            )?;
+            self.restore_field_turns(turns);
+        }
         let (active, exited) = self.hf_field_controls(section_idx, is_header, apply_to, start_para);
         let normalized = replacement_text.replace("\r\n", "\n").replace('\r', "\n");
         let lines: Vec<&str> = normalized.split('\n').collect();

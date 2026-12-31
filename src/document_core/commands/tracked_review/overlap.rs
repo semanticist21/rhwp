@@ -529,22 +529,29 @@ pub(super) fn resolve(
             count += usize::from(!has_target(p, decision.id));
         }
     }
-    let loose_ends = if erase {
-        loose_field_ends(paragraphs)
-    } else {
-        Vec::new()
-    };
+    let before = halves_of(paragraphs);
+    let torn = torn_fields(paragraphs);
+    let mut erased = Halves::default();
     for index in (0..paragraphs.len()).rev() {
         let ends = Ends::of(&paragraphs[index], decision, erase);
         let p = &mut paragraphs[index];
         if erase || decision.hides(decision.kind, decision.id) {
-            while resolve_last(p, decision, erase, &loose_ends)? {
+            while resolve_last(p, decision, erase, &mut erased)? {
                 count += 1;
             }
         } else {
             count += strip(p, decision);
         }
         ends.apply(paragraphs, index, decision, erase)?;
+    }
+    // 두 조각에 나뉜 필드는 한 결정이 두 표지를 모두 지워야 한다. 짝이 없던 시작 표지는 혼자 지운다.
+    let [mut begins, mut ends] = erased;
+    let paired = |id: &u32| before.iter().any(|[_, ends]| ends.contains(id));
+    begins.retain(paired);
+    begins.sort_unstable();
+    ends.sort_unstable();
+    if begins != ends || torn_fields(paragraphs) > torn {
+        return Err(unsupported());
     }
     Ok(count)
 }
@@ -706,18 +713,40 @@ fn drop_end(p: &mut Paragraph, at: usize, decision: &Decision) {
     p.invalidate_layout_inputs();
 }
 
-/// 앞 문단에서 시작한 필드를 닫는 끝 표지의 필드 번호. 숨은 원문 안의 것도 든다.
-fn loose_field_ends(paragraphs: &[Paragraph]) -> Vec<u32> {
-    let mut ids = Vec::new();
+/// 짝과 떨어진 필드 표지의 필드 번호. 시작 표지와 끝 표지 순서다.
+type Halves = [Vec<u32>; 2];
+
+fn field_halves(p: &Paragraph, [begins, ends]: &mut Halves) {
+    ends.extend(p.orphan_field_ends.iter().map(|end| end.begin_id_ref));
+    for (index, control) in p.controls.iter().enumerate() {
+        match control {
+            Control::Field(field) if !p.field_ranges.iter().any(|r| r.control_idx == index) => {
+                begins.push(field.field_id);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 보이는 글과 숨은 원문에 있는 짝과 떨어진 필드 표지.
+fn halves_of(paragraphs: &[Paragraph]) -> [Halves; 2] {
+    let [mut seen, mut hidden] = [Halves::default(), Halves::default()];
     for p in paragraphs {
-        ids.extend(p.orphan_field_ends.iter().map(|end| end.begin_id_ref));
+        field_halves(p, &mut seen);
         for entry in p.tracking.iter().flat_map(|t| &t.items) {
             if let TrackedItem::Hidden(fragment) = &entry.item {
-                ids.extend(loose_field_ends(std::slice::from_ref(fragment)));
+                field_halves(fragment, &mut hidden);
             }
         }
     }
-    ids
+    [seen, hidden]
+}
+
+/// 한쪽 표지만 숨은 필드의 수. 보이는 글과 숨은 원문 어느 쪽도 그 필드를 닫지 못한다.
+fn torn_fields(paragraphs: &[Paragraph]) -> usize {
+    let [seen, hidden] = halves_of(paragraphs);
+    let torn = |mine: &[u32], other: &[u32]| mine.iter().filter(|id| other.contains(id)).count();
+    torn(&seen[0], &hidden[1]) + torn(&seen[1], &hidden[0])
 }
 
 /// `pos` 앞에서 걷은 필드 표지의 폭.
@@ -727,18 +756,15 @@ fn lifted_before(lifted: &[u32], pos: u32) -> u32 {
 }
 
 /// `[from, to)`의 글과 개체를 지운다. 한글처럼 시작이나 끝 표지가 범위에 든 필드는 걷고 범위 밖의 글을 본문에 두며, 표지가
-/// 모두 범위 밖이면 글을 다 잃어도 필드를 남긴다. 범위 밖에서 함께 걷은 표지의 자리(원래 축)를 돌려준다.
+/// 모두 범위 밖이면 글을 다 잃어도 필드를 남긴다. 범위 밖에서 함께 걷은 표지의 자리(원래 축)를 돌려준다. 짝과 떨어진
+/// 표지는 `halves`에 적어 [`resolve`]가 짝을 맞춘다.
 fn erase_span(
     p: &mut Paragraph,
     from: u32,
     to: u32,
-    loose_ends: &[u32],
+    halves: &mut Halves,
 ) -> Result<Vec<u32>, HwpError> {
     let within = |pos: u32| from <= pos && pos < to;
-    // 앞 문단에서 시작한 필드의 끝은 짝을 함께 걷을 수 없다.
-    if p.orphan_field_ends.iter().any(|end| within(end.pos)) {
-        return Err(unsupported());
-    }
     let [start, stop] = [from, to].map(|pos| p.char_offsets.partition_point(|&at| at < pos));
     let slots = p.stream_slots(&mut Vec::new());
     let (mut fields, mut lifted) = (Vec::new(), Vec::new());
@@ -759,9 +785,9 @@ fn erase_span(
                 match &p.controls[index] {
                     Control::SectionDef(_) | Control::ColumnDef(_) => return Err(unsupported()),
                     // 다른 문단이나 숨은 원문에서 닫히는 필드
-                    Control::Field(_) => {
-                        let (id, _) = p.spanning_field_id(index).ok_or_else(unsupported)?;
-                        if loose_ends.contains(&id) || !p.remove_unclosed_field_begin(index) {
+                    Control::Field(field) => {
+                        halves[0].push(field.field_id);
+                        if !p.remove_unclosed_field_begin(index) {
                             return Err(unsupported());
                         }
                     }
@@ -772,6 +798,10 @@ fn erase_span(
                 }
             }
             StreamSlot::TitleMark(index) => p.remove_title_mark(index),
+            StreamSlot::OrphanEnd(index) => {
+                halves[1].push(p.orphan_field_ends[index].begin_id_ref);
+                p.remove_orphan_field_end(index);
+            }
             _ => {}
         }
     }
@@ -791,7 +821,7 @@ fn resolve_last(
     p: &mut Paragraph,
     decision: &Decision,
     erase: bool,
-    loose_ends: &[u32],
+    halves: &mut Halves,
 ) -> Result<bool, HwpError> {
     let Some(items) = p.tracking.as_ref().map(|t| &t.items) else {
         return Ok(false);
@@ -864,7 +894,7 @@ fn resolve_last(
     let spares_end = decision.kind == tc::INSERT && !ending && meets_break && to == flat_end;
     if erase {
         if from < to {
-            lifted = erase_span(p, from, to, loose_ends)?;
+            lifted = erase_span(p, from, to, halves)?;
         }
         if from < to || ending {
             // 지운 글에만 걸린 다른 변경은 함께 사라진다. 남는 문단 끝까지 덮거나 그 끝을 숨기는 것은 남긴다.

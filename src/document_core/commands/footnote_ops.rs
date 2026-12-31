@@ -702,6 +702,21 @@ impl DocumentCore {
         // [Task #2337] undo 재삽입용 삭제 텍스트 확보 (HF 와 동일 방식 — char 슬라이스로
         // delete_text_at 클램핑과 동일 범위). 역연산 삭제 커맨드가 사용한다.
         let deleted_text: String = fn_para.text.chars().skip(char_offset).take(count).collect();
+        self.drop_crossed_fields(
+            |core| {
+                let p = core.get_footnote_paragraph_mut(
+                    section_idx,
+                    para_idx,
+                    control_idx,
+                    fn_para_idx,
+                )?;
+                Ok(std::slice::from_mut(p))
+            },
+            (0, (char_offset, super::clipboard::ALL_OBJECTS)),
+            (0, (char_offset + count, 0)),
+        )?;
+        let fn_para =
+            self.get_footnote_paragraph_mut(section_idx, para_idx, control_idx, fn_para_idx)?;
         crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
             fn_para,
             char_offset,

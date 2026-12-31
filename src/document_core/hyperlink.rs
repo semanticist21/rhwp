@@ -1088,7 +1088,7 @@ impl DocumentCore {
         Ok(())
     }
 
-    fn restore_link_format(
+    pub(super) fn restore_link_format(
         &mut self,
         candidate: &mut Paragraph,
         formats: Vec<(usize, usize, CharShapeMods)>,
@@ -1103,38 +1103,6 @@ impl DocumentCore {
                     .ok_or_else(|| invalid("원래 링크 글자 모양을 복원할 수 없습니다"))
             })?;
         }
-        Ok(())
-    }
-
-    /// 셀에서 링크 한쪽과 인라인 개체를 함께 지울 때는 선택 밖의 그림도 링크 안에 남아 있을 수 있다.
-    /// 먼저 실제 필드 부호만 걷고 범위 삭제가 고른 개체만 지운다.
-    pub(super) fn unwrap_cell_links_for_edit(
-        &mut self,
-        target: &HyperlinkTarget,
-        candidate: &mut Paragraph,
-        ids: &[u32],
-    ) -> Result<(), HwpError> {
-        validate_link_ranges(candidate)?;
-        for &id in ids {
-            let (range, control) = find_link(candidate, id)?;
-            let formats = original_link_formats(candidate, &candidate.field_ranges[range]);
-            let mut positions = candidate.control_edit_positions();
-            positions.remove(control);
-            if !candidate.unwrap_field_control(control) {
-                return Err(invalid("링크의 시작과 끝을 찾을 수 없습니다"));
-            }
-            self.check_link_positions("erase", target, candidate, &positions, None);
-            self.restore_link_format(candidate, formats)?;
-        }
-        for &field_id in ids {
-            self.event_log.push(DocumentEvent::HyperlinkChanged {
-                section: target.section,
-                para: target.para,
-                cell_path: target.cell_path.clone(),
-                field_id,
-            });
-        }
-        self.rebuild_resolved_styles();
         Ok(())
     }
 
@@ -1559,7 +1527,10 @@ fn validate_link_ranges(p: &Paragraph) -> Result<(), HwpError> {
     Ok(())
 }
 
-fn original_link_formats(p: &Paragraph, range: &FieldRange) -> Vec<(usize, usize, CharShapeMods)> {
+pub(super) fn original_link_formats(
+    p: &Paragraph,
+    range: &FieldRange,
+) -> Vec<(usize, usize, CharShapeMods)> {
     match &p.controls[range.control_idx] {
         Control::Field(f) => f
             .hyperlink_format
@@ -1569,30 +1540,6 @@ fn original_link_formats(p: &Paragraph, range: &FieldRange) -> Vec<(usize, usize
             .unwrap_or_default(),
         _ => Vec::new(),
     }
-}
-
-pub(super) fn crossed_cell_links(p: &Paragraph, start: usize, end: usize) -> Vec<u32> {
-    use super::helpers::{logical_objects_at, text_to_logical_offset};
-    p.field_ranges
-        .iter()
-        .filter_map(|range| {
-            let Control::Field(field) = p.controls.get(range.control_idx)? else {
-                return None;
-            };
-            if field.field_type != FieldType::Hyperlink
-                || range.start_char_idx >= range.end_char_idx
-                || range.end_char_idx > p.char_offsets.len()
-            {
-                return None;
-            }
-            // 시작 글자 앞의 개체와 끝 글자 뒤의 개체는 링크 바깥이다.
-            let from = text_to_logical_offset(p, range.start_char_idx)
-                + logical_objects_at(p, range.start_char_idx);
-            let to = text_to_logical_offset(p, range.end_char_idx);
-            ((start < from && from < end && end <= to) || (from <= start && start < to && to < end))
-                .then_some(field.field_id)
-        })
-        .collect()
 }
 
 fn find_link(p: &Paragraph, id: u32) -> Result<(usize, usize), HwpError> {
