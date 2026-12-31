@@ -27868,54 +27868,6 @@ content_cell_y + pad_top + match cell.vertical_align {
             })
     }
 
-    /// 재조판한 중첩 표의 마지막 본문과 뒤의 구조상 종료 줄은 함께 닫힌다.
-    /// 빈 종료 문단만 다음 쪽에 남겨 본문 없는 조각을 만들지 않는다.
-    /// 유닛·문단 소유는 합치지 않고 같은 수용 예산으로 두 높이를 확인한다.
-    fn nested_terminal_pair_height(
-        &self,
-        cell: &crate::model::table::Cell,
-        units: &[CellUnit],
-        index: usize,
-        styles: &ResolvedStyleSet,
-    ) -> Option<f64> {
-        if index.checked_add(2)? != units.len() {
-            return None;
-        }
-        let current = &units[index];
-        let closing = &units[index + 1];
-        if !current.mixed_nested_fragment
-            || !current.mixed_nested_recursive
-            || !closing.empty_spacer
-            || closing.para_idx != current.para_idx + 1
-        {
-            return None;
-        }
-        let host = cell.paragraphs.get(current.para_idx)?;
-        let tail = cell.paragraphs.get(closing.para_idx)?;
-        // 단일 단 정의는 셀 프레임의 메타데이터이며 별도 본문 개체가 아니다.
-        // 여러 단 정의와 표시 문자를 가진 다른 컨트롤은 같은 계약이 아니다.
-        let mut children = host.controls.iter().filter_map(|control| match control {
-            Control::Table(child) => Some(child.as_ref()),
-            _ => None,
-        });
-        let child = children.next()?;
-        if children.next().is_some()
-            || host.controls.iter().any(|control| {
-                !matches!(control, Control::Table(_))
-                    && !crate::renderer::cell_control_is_text_metadata(control)
-            })
-        {
-            return None;
-        }
-        (host.text.is_empty()
-            && tail.text.is_empty()
-            && tail.controls.is_empty()
-            && tail.column_type == crate::model::paragraph::ColumnBreakType::None
-            && tail.line_segs.len() == 1
-            && self.reflowed_single_cell_child_is_fragmentable(child, styles))
-        .then_some(current.height + closing.height)
-    }
-
     fn advance_row_cut_inner(
         &self,
         table: &crate::model::table::Table,
@@ -28130,13 +28082,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                     if body_height > 0.0 && height <= body_height {
                         break;
                     }
-                }
-                if h > 0.5
-                    && self
-                        .nested_terminal_pair_height(cell, &units, j, styles)
-                        .is_some_and(|height| h + height > avail_height + 0.5)
-                {
-                    break;
                 }
                 // Square/Tight/Through control의 filler는 실제 개체의 점유 range다.
                 // 이미 본문을 소비한 조각에는 전체 요구 높이가 fit할 때만 entry를
@@ -28800,13 +28745,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                 if self.inline_picture_line_needs_next_fragment(cell, u, h, cell_avail)
                     || self
                         .should_defer_overflowing_top_and_bottom_entry(u, j, start, h, cell_avail)
-                {
-                    break;
-                }
-                if h > 0.5
-                    && self
-                        .nested_terminal_pair_height(cell, &units, j, styles)
-                        .is_some_and(|height| h + height > cell_avail + 0.5)
                 {
                     break;
                 }

@@ -8,8 +8,10 @@
 //!
 //! 한컴 2024가 편집 뒤 저장한 표와 저장소 견본의 글자처럼 취급한 표가 이 값으로 닫힌다(2026-12-30 확인).
 
-use super::commands::text_editing::wrap_cell_around_objects;
-use super::tac_host_rows::{is_page_square, move_block_below, resize_host_line, Flow};
+use super::commands::text_editing::{next_cell_paragraph_top, wrap_cell_around_objects};
+use super::tac_host_rows::{
+    is_page_square, move_block_below, resize_host_line, shift_following, Flow,
+};
 use super::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, Paragraph};
@@ -113,6 +115,20 @@ fn content_bottom(paragraphs: &[Paragraph], width: i64, cut: bool) -> i64 {
         above = last.map_or(above, line_end);
     }
     before + bottom
+}
+
+/// 문단의 자리 차지 개체가 끝나는 가장 아래. `above`는 앞 문단의 끝이다.
+pub(super) fn block_objects_bottom(para: &Paragraph, above: i64, width: i64) -> Option<i64> {
+    let mut placed: Vec<ObjectBox> = Vec::new();
+    for (index, control) in para.controls.iter().enumerate() {
+        let object = ObjectBox::new(control, width).filter(|object| object.takes_place);
+        if let Some(mut object) = object {
+            object.move_down(anchor_top(para, index, above, &object));
+            object.stack_below(&placed);
+            placed.push(object);
+        }
+    }
+    placed.iter().map(|object| object.bottom).max()
 }
 
 /// 개체 닻이 놓인 줄의 위 끝. 저장된 줄은 개체가 민 뒤의 자리라 앞 줄의 끝에서 잰다. 첫 줄은 문단 위 간격만큼도 아래에
@@ -336,13 +352,34 @@ impl Settle<'_> {
             return false;
         };
         let inline = table.common.treat_as_char;
+        // 다음 문단이 앞 줄에 이어지지 않으면(다음 쪽 조각, 자리를 정하지 않은 줄) 옮기지 않는다.
+        let follows = (paragraphs
+            .get(para + 1)
+            .and_then(|next| next.line_segs.first()))
+        .zip(paragraphs[para].line_segs.last())
+        .is_some_and(|(next, last)| next.vertical_pos >= last.vertical_pos + last.line_height);
+        let next_top = (follows.then(|| self.next_top(paragraphs, para))).flatten();
         set_height(&mut paragraphs[para], control, new);
-        let moved = if inline {
+        let mut moved = if inline {
             self.host_line(paragraphs, para, control, Flow::Nested)
         } else {
-            move_block_below(paragraphs, para, control, old.into(), new.into())
+            let host = &mut paragraphs[..=para];
+            move_block_below(host, para, control, old.into(), new.into())
         };
+        if let Some(old_top) = next_top.filter(|_| !inline) {
+            let delta = self.next_top(paragraphs, para).unwrap_or(old_top) - old_top;
+            if delta != 0 {
+                let next = (para + 1, 0);
+                moved.extend(shift_following(paragraphs, next, None, delta, Flow::Nested));
+            }
+        }
         old != new || !moved.is_empty()
+    }
+
+    /// `para` 다음 문단이 시작할 자리.
+    fn next_top(&self, paragraphs: &[Paragraph], para: usize) -> Option<i32> {
+        let pair = paragraphs.get(para..=para + 1)?;
+        next_cell_paragraph_top(pair, self.styles, self.dpi, self.hwp3)
     }
 
     /// 표가 놓인 줄을 그 줄의 가장 큰 개체에 맞추고 아래 줄을 옮긴다. 줄이 바뀐 문단들을 돌려준다.

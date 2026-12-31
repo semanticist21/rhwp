@@ -1706,7 +1706,7 @@ impl DocumentCore {
         // 칸 사다리가 세로 위치까지 정하므로 표 문단 줄은 한컴이 칸 안에 만든 표처럼 저장 줄로
         // 둔다. 합성 출처(bit 31)를 남기면 HWPX 저장이 그 문단의 linesegarray를 빼고(#5847),
         // 다시 열 때 새로 짠 줄이 글자처럼 취급 표를 다른 높이에 놓는다. 자리 차지 표도 한컴처럼
-        // 줄을 표 위 끝에 두고 뒤 문단을 표 아래에 두는 저장 사다리로 남긴다(`block_table_host_end`).
+        // 줄을 표 위 끝에 두고 뒤 문단을 표 아래에 두는 저장 사다리로 남긴다(`next_cell_paragraph_top`).
         if let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
         {
             // 새 칸의 글 한가운데 표를 넣거나 표 뒤의 글을 분리해도 같은 줄 위치를 보존한다.

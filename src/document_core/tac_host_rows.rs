@@ -368,7 +368,7 @@ pub(super) enum Flow {
 /// 흐름에 잇는다. 두면 넘친 앞 문단 하나만 든 쪽이 생긴다. 한컴은 합성 나눔 없이 다시 흘리고
 /// 저장도 합성 나눔을 내보내지 않으므로, 풀지 않으면 화면만 저장본보다 한 쪽 많다.
 /// 잇는 경계는 하나다. 그 뒤 경계는 옮긴 내용이 새 쪽에 들어가는지 알 수 없어 그대로 둔다.
-fn shift_following(
+pub(super) fn shift_following(
     paragraphs: &mut [Paragraph],
     from: (usize, usize),
     mut previous_end: Option<i32>,
