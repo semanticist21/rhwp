@@ -42,8 +42,6 @@ pub(crate) struct CellReflowMetrics {
     pub(crate) squeeze: bool,
     /// 세로쓰기 칸·글상자의 글 방향. 0이 아니면 `width`는 열 길이(높이)고 여백은 위·아래다.
     pub(crate) text_direction: u8,
-    /// 이 영역이 줄에 주는 가장 짧은 폭. 정하지 않은 영역은 0이다.
-    min_line: i32,
 }
 
 impl CellReflowMetrics {
@@ -53,7 +51,6 @@ impl CellReflowMetrics {
             horizontal_padding: i32::from(left) + i32::from(right),
             squeeze,
             text_direction: 0,
-            min_line: 0,
         }
     }
 
@@ -61,24 +58,20 @@ impl CellReflowMetrics {
     /// 개체의 크기는 이 폭이 아니라 실제 안쪽 폭으로 정한다.
     pub(crate) fn line_width(&self) -> i32 {
         match self.width.saturating_sub(self.horizontal_padding) {
-            inner if self.width > 0 && inner >= 0 => inner.max(self.min_line),
+            inner if self.width > 0 && inner >= 0 => inner.max(ParagraphBox::MIN_LINE_WIDTH_HWP),
             _ => 0,
         }
     }
 
-    /// 문단 하나가 줄을 나누는 상자. 한컴은 문단 여백을 뺀 폭이 [`Self::min_line`]보다 좁으면 여백을 버리고
-    /// 칸 안 왼쪽 끝에서 그 폭으로 나눈다(견본에 저장된 그런 칸 줄 174개가 모두 원점 0, 폭 1440이다).
+    /// 문단 하나가 줄을 나누는 상자.
     pub(crate) fn paragraph_box(
         &self,
         style: Option<&ResolvedParaStyle>,
         dpi: f64,
     ) -> ParagraphBox {
         let inner = crate::renderer::hwpunit_to_px(self.line_width(), dpi);
-        let mut area = ParagraphBox::content_for_style(inner, style, dpi);
-        if self.line_width() > 0 && area.width_hwp() < self.min_line {
-            area = ParagraphBox::content(0..self.min_line);
-        }
-        area.with_line_wrap_squeeze(self.squeeze)
+        ParagraphBox::content_for_style(inner, style, dpi)
+            .with_line_wrap_squeeze(self.squeeze)
             .with_text_direction(self.text_direction)
     }
 
@@ -90,9 +83,7 @@ impl CellReflowMetrics {
         let padding = cell.paragraph_frame_padding(&table.padding);
         if cell.text_direction == 0 {
             let squeeze = cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE;
-            let mut metrics = Self::new(width, padding.left, padding.right, squeeze);
-            metrics.min_line = crate::model::shape::Caption::MIN_LINE_WIDTH as i32;
-            return Some(metrics);
+            return Some(Self::new(width, padding.left, padding.right, squeeze));
         }
         let height = i32::try_from(cell.height).unwrap_or(0);
         let mut metrics = Self::new(height, padding.top, padding.bottom, false);

@@ -98,6 +98,9 @@ pub struct ParagraphBox {
 crate::storage::clone_fields!(ParagraphBox, {horizontal, origin_is_derivable, line_wrap_squeeze, text_direction});
 
 impl ParagraphBox {
+    /// 한/글이 줄에 주는 가장 짧은 폭(HWPUNIT). 정확히 0.2인치다.
+    pub(crate) const MIN_LINE_WIDTH_HWP: i32 = crate::model::shape::Caption::MIN_LINE_WIDTH as i32;
+
     /// A column-relative box: `[margin_left, column_width - margin_right]`, the
     /// same range the render sites hand `LayoutFrame`.
     pub(crate) fn column(horizontal: Range<i32>) -> Self {
@@ -134,9 +137,45 @@ impl ParagraphBox {
         // 850..37418 into 852..37416 (#1440).
         let column_width_hwp =
             solver_column_width_hwp(crate::renderer::px_to_hwpunit(column_width_px, dpi));
-        let margin_left_hwp = crate::renderer::px_to_hwpunit(margin_left_px, dpi);
-        let margin_right_hwp = crate::renderer::px_to_hwpunit(margin_right_px, dpi);
-        Self::column(margin_left_hwp..column_width_hwp.saturating_sub(margin_right_hwp))
+        Self::column(Self::inset(
+            column_width_hwp,
+            margin_left_px,
+            margin_right_px,
+            dpi,
+        ))
+    }
+
+    /// 흐름의 폭에서 문단 여백을 뺀 줄 상자. 남는 폭이 1440보다 좁으면 한/글은 두 여백을 모두 버리고 흐름의
+    /// 왼쪽 끝에서 폭 1440으로 줄을 나눈다. 한컴 2024가 표 칸·글상자·단에서 똑같이 저장한다: 안쪽 3439에
+    /// 여백 1000씩이면 원점 0, 폭 1440이고 3440이면 원점 1000, 폭 1440이다.
+    fn inset(width_hwp: i32, margin_left_px: f64, margin_right_px: f64, dpi: f64) -> Range<i32> {
+        let left = crate::renderer::px_to_hwpunit(margin_left_px, dpi);
+        let right = crate::renderer::px_to_hwpunit(margin_right_px, dpi);
+        let end = width_hwp.saturating_sub(right);
+        // 폭을 모르는 흐름(0 이하)에는 줄을 지어내지 않는다.
+        if width_hwp > 0 && end.saturating_sub(left) < Self::MIN_LINE_WIDTH_HWP {
+            0..Self::MIN_LINE_WIDTH_HWP
+        } else {
+            left..end
+        }
+    }
+
+    /// 그릴 때 줄에 적용할 문단 여백(px). [`Self::inset`]과 같은 줄 상자를 남긴다.
+    pub(crate) fn kept_margins_px(
+        width_px: f64,
+        margin_left_px: f64,
+        margin_right_px: f64,
+        dpi: f64,
+    ) -> (f64, f64) {
+        let width_hwp = solver_column_width_hwp(crate::renderer::px_to_hwpunit(width_px, dpi));
+        let kept = Self::inset(width_hwp, margin_left_px, margin_right_px, dpi);
+        if kept == (0..Self::MIN_LINE_WIDTH_HWP) {
+            // 가운데·오른쪽 정렬도 폭 1440인 줄 상자 안에서 한다.
+            let line = crate::renderer::hwpunit_to_px(Self::MIN_LINE_WIDTH_HWP, dpi);
+            (0.0, width_px - line)
+        } else {
+            (margin_left_px, margin_right_px)
+        }
     }
 
     /// [`ParagraphBox::body`] for a paragraph whose resolved style is known.
@@ -315,9 +354,7 @@ impl ParagraphBox {
             crate::renderer::px_to_hwpunit(content_width_px, dpi),
             COLUMN_WIDTH_QUANTUM_HWP,
         );
-        let margin_left_hwp = crate::renderer::px_to_hwpunit(margin_left, dpi);
-        let margin_right_hwp = crate::renderer::px_to_hwpunit(margin_right, dpi);
-        Self::content(margin_left_hwp..width_hwp.saturating_sub(margin_right_hwp))
+        Self::content(Self::inset(width_hwp, margin_left, margin_right, dpi))
             .with_derivable_origin(matches!(head_type, HeadType::None | HeadType::Outline))
     }
 
@@ -344,25 +381,8 @@ impl ParagraphBox {
     /// Whether this box can carry a row at all — **the one rule, for every
     /// route**.
     ///
-    /// False when the resolved margins meet or cross: a paragraph whose
-    /// `margin_left` reaches `column_width - margin_right` has no usable width,
-    /// which is legal input (a large left indent inside a narrow column, or a
-    /// multi-column layout whose spacing eats the body). Measured on
-    /// `effective()`, so it also catches a box the geometry pitch itself
-    /// inverted — `snap_base_left(1)..snap_base_right(3)` is `4..0`.
-    ///
-    /// **Refusal, not a floor, and the distinction is load-bearing.** The
-    /// narrow-base fallback that would discard paragraph margins and create a
-    /// minimum-width row is not implemented. Flooring here would invent a
-    /// different third behavior and hide that missing owner.
-    ///
-    /// A floor is also what hid this: the retired
-    /// `(col_width - margin_left - margin_right).max(1.0)` turned an impossible
-    /// box into a 75-HWPUNIT one, which reflows to one token per line and looks
-    /// like a valid record. Refusing keeps HWP's own record, which is the same
-    /// rule the frame already follows for a row it cannot reproduce (#4779),
-    /// and it leaves the narrow-base fallback a live decision rather than
-    /// something that has to displace a fabricated number.
+    /// 문단 여백이 만나거나 엇갈리는 상자는 [`Self::inset`]이 1440으로 넓히므로, 여기서 거부하는 것은 흐름의
+    /// 폭을 모르는 상자뿐이다. 그때 줄을 지어내지 않고 한/글이 저장한 줄을 그대로 둔다.
     pub(crate) fn is_usable(&self) -> bool {
         self.width_hwp() > 0
     }
