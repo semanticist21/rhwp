@@ -10,7 +10,7 @@ use crate::document_core::{ClipboardData, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::{AutoNumberType, Control, FieldType};
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::{tab_ext_is_placeholder, FieldRange, LineSeg, Paragraph};
+use crate::model::paragraph::{tab_ext_is_placeholder, FieldRange, LineSeg, Paragraph, StreamSlot};
 
 #[derive(Default)]
 pub(super) struct PastedNumbers {
@@ -676,6 +676,8 @@ fn clip_caret_range(
     let old_controls = clipped.controls.clone();
     let old_records = clipped.ctrl_data_records.clone();
     let old_ranges = clipped.field_ranges.clone();
+    let old_slots = clipped.stream_slots(&mut Vec::new());
+    let old_marks = [clipped.orphan_field_ends.len(), clipped.title_marks.len()];
 
     let start_logical = text_to_split_logical_slot(&clipped, start, start_passed);
     let mut suffix = clipped.split_fragment(start_logical);
@@ -730,9 +732,12 @@ fn clip_caret_range(
         kept_positions.push(pos.saturating_sub(start));
     }
 
+    let mut range_map = vec![None; old_ranges.len()];
+    let mut kept_ranges = 0;
     let new_field_ranges: Vec<FieldRange> = old_ranges
         .into_iter()
-        .filter_map(|mut range| {
+        .enumerate()
+        .filter_map(|(old_idx, mut range)| {
             if range.start_char_idx < start || range.end_char_idx > end {
                 return None;
             }
@@ -740,6 +745,8 @@ fn clip_caret_range(
             range.start_char_idx -= start;
             range.end_char_idx -= start;
             range.control_idx = new_control_idx;
+            range_map[old_idx] = Some(kept_ranges);
+            kept_ranges += 1;
             Some(range)
         })
         .collect();
@@ -752,6 +759,18 @@ fn clip_caret_range(
     // 컨트롤의 슬롯이 섞여 있거나 빠져 있어, 그대로 두면 붙인 개체가 뒤 글을 넘어간다.
     if !suffix.controls.is_empty() {
         suffix.rebuild_char_offsets(&kept_positions);
+        // 다단락 필드의 끝과 제목 차례 표시는 뒤쪽 것이 조각에 남는다.
+        let kept = [suffix.orphan_field_ends.len(), suffix.title_marks.len()];
+        let mark = |kind: usize, index: usize| (index + kept[kind]).checked_sub(old_marks[kind]);
+        let order: Vec<StreamSlot> = (old_slots.iter())
+            .filter_map(|entry| match entry.slot {
+                StreamSlot::Control(i) => index_map[i].map(StreamSlot::Control),
+                StreamSlot::FieldEnd(i) => range_map[i].map(StreamSlot::FieldEnd),
+                StreamSlot::OrphanEnd(i) => mark(0, i).map(StreamSlot::OrphanEnd),
+                StreamSlot::TitleMark(i) => mark(1, i).map(StreamSlot::TitleMark),
+            })
+            .collect();
+        suffix.seat_marks_in(&order);
     }
     suffix
 }
@@ -4599,5 +4618,39 @@ mod cell_control_export_tests {
             html.contains("깊이 상한"),
             "깊이 상한에 걸리면 생략 사실을 주석으로 남겨야 함. 실제 HTML: {html}"
         );
+    }
+}
+
+#[cfg(test)]
+mod copied_mark_order {
+    use super::*;
+    use crate::document_core::queries::BookmarkPlace;
+
+    #[test]
+    fn a_copied_piece_keeps_its_marks_where_they_were() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "x가나다y").unwrap();
+        let place = BookmarkPlace {
+            section: 0,
+            para: 0,
+            cell_path: vec![],
+            header_footer: None,
+        };
+        core.add_block_bookmark_native(&place, 1, 0, 3, "block")
+            .unwrap();
+        core.add_bookmark_at_native(&place, 3, "point").unwrap();
+        let mut p = core.document().sections[0].paragraphs[0].clone();
+        let field = p.field_ranges[0].control_idx;
+        // 블록 책갈피의 끝이 같은 글자 자리의 책갈피 앞일 때와 뒤일 때
+        for (before, want) in [(0, [false, true, false]), (1, [false, false, true])] {
+            p.move_field_end(field, 3, before);
+            let piece = clip_paragraph_caret_range_for_clipboard(&p, (1, 0), (4, 0), (true, true));
+            let ends: Vec<bool> = (piece.stream_slots(&mut Vec::new()).iter())
+                .map(|entry| matches!(entry.slot, StreamSlot::FieldEnd(_)))
+                .collect();
+            assert_eq!((piece.text.as_str(), &ends[..]), ("가나다", &want[..]));
+            assert_eq!(piece.stream_disagreement(), None);
+        }
     }
 }

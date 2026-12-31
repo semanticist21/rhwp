@@ -338,6 +338,12 @@ impl Paragraph {
     /// 상태에서, 틈마다 앞에서 연 필드의 끝, 다단락 필드 끝, 제목 차례 표시, 컨트롤(빈 필드는 곧바로 닫는다)
     /// 순서로 놓는다. 틈의 폭은 부르기 전에 자리 수와 맞아 있어야 한다.
     pub(crate) fn seat_marks(&mut self) {
+        self.seat_marks_in(&[]);
+    }
+
+    /// [`Self::seat_marks`]와 같고, 같은 틈의 자리는 `order`의 순서를 따른다. 이미 위치가 있던 문단에서 자리를 빼거나 더해
+    /// 다시 놓을 때 쓴다. `order`에 없는 자리는 앞에 둔다.
+    pub(crate) fn seat_marks_in(&mut self, order: &[StreamSlot]) {
         if self.field_ranges.is_empty()
             && self.orphan_field_ends.is_empty()
             && self.title_marks.is_empty()
@@ -376,7 +382,7 @@ impl Paragraph {
                 seats.push((at, 3 + 2 * ci, StreamSlot::Control(ci)));
             }
         }
-        seats.sort_by_key(|&(at, rank, _)| (at, rank));
+        seats.sort_by_key(|&(at, rank, slot)| (at, order.iter().position(|&s| s == slot), rank));
         let (mut gap, mut pos) = (usize::MAX, 0);
         for (at, _, slot) in seats {
             let at = at.min(chars.len());

@@ -5,7 +5,7 @@ use super::{
     control::Control,
     document::Document,
     image::Picture,
-    paragraph::Paragraph,
+    paragraph::{Paragraph, StreamSlot},
     shape::{CommonObjAttr, HorzRelTo, RectangleShape, ShapeObject, TextWrap, VertRelTo},
     style::FillType,
 };
@@ -496,6 +496,12 @@ pub(crate) fn prepend_cell_paint(p: &mut Paragraph, mut paint: Vec<Control>) {
     }
     let mut positions = vec![0; count];
     positions.extend(p.logical_control_positions());
+    let order: Vec<_> = (p.stream_slots(&mut Vec::new()).into_iter())
+        .map(|entry| match entry.slot {
+            StreamSlot::Control(index) => StreamSlot::Control(index + count),
+            slot => slot,
+        })
+        .collect();
     let old_line_starts: Vec<_> = p.line_segs.iter().map(|s| s.text_start).collect();
     p.align_ctrl_data_records();
     p.controls.splice(0..0, paint);
@@ -506,6 +512,7 @@ pub(crate) fn prepend_cell_paint(p: &mut Paragraph, mut paint: Vec<Control>) {
     }
     p.control_mask |= 0x800;
     p.rebuild_char_offsets(&positions);
+    p.seat_marks_in(&order);
     for (start, _) in &mut p.layout_space_metrics {
         if let Some(i) = old_line_starts.iter().position(|old| old == start) {
             *start = p.line_segs[i].text_start;
