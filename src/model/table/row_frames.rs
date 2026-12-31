@@ -56,7 +56,20 @@ impl Table {
             }
         }
         let spacing = i64::from(self.cell_spacing);
-        let target = i64::from(self.common.width);
+        let mut target = i64::from(self.common.width);
+        if spacing > 0 {
+            // 표 폭에 간격을 넣지 않고 저장한 표는 모든 줄의 칸 폭 합이 표 폭과 같다. 한컴 2024는 이런 표도
+            // 실제 칸이 가장 많은 줄에 맞춰 간격만큼 넓힌다(45308인 표를 48308로 저장한다).
+            let core = |row: &Vec<usize>| -> i64 {
+                (row.iter())
+                    .map(|&index| i64::from(self.physical_cell_width_hu(&self.cells[index])))
+                    .sum()
+            };
+            if covering.iter().all(|row| core(row) == target) {
+                let most = covering.iter().map(Vec::len).max().unwrap_or(0) as i64;
+                target += spacing * (most + 1);
+            }
+        }
         let mut closed = storage.filled(rows, false)?;
         for (row, indices) in covering.iter_mut().enumerate() {
             storage.bytes(std::mem::size_of_val(indices.as_slice()))?;
@@ -84,7 +97,34 @@ impl Table {
                 cursor += width_hu + spacing;
                 col = end_col;
             }
-            if col != cols || frames.len() != indices.len() || cursor > target {
+            if col != cols || frames.len() != indices.len() {
+                continue;
+            }
+            // 한컴 2024는 줄마다 실제 칸 사이에만 간격을 두고 남는 간격은 마지막 칸의 폭에 넣는다(간격 600인
+            // 7열 표의 31줄 실측). 걸친 열마다 간격을 더하면 표 폭을 넘는 줄은 이 배치다.
+            if cursor > target && spacing > 0 {
+                let widths =
+                    |index: &usize| i64::from(self.physical_cell_width_hu(&self.cells[*index]));
+                let cores: i64 = indices.iter().map(widths).sum();
+                let spare = target - cores - spacing * (indices.len() as i64 + 1);
+                let last_span = (indices.last()).map_or(0, |index| self.cells[*index].col_span);
+                if spare >= 0
+                    && spare % spacing == 0
+                    && spare <= self.inner_cell_spacing_hu(usize::from(last_span))
+                {
+                    cursor = spacing;
+                    for frame in &mut frames {
+                        frame.start_hu = cursor;
+                        frame.width_hu = widths(&frame.cell_index);
+                        cursor += frame.width_hu + spacing;
+                    }
+                    if let Some(last) = frames.last_mut() {
+                        last.width_hu += spare;
+                        cursor += spare;
+                    }
+                }
+            }
+            if cursor > target {
                 continue;
             }
             if !frames.is_empty() {

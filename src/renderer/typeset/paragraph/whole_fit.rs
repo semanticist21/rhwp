@@ -343,8 +343,16 @@ pub(super) fn inspect(
     // 하단 여백으로 흘려 본문 밖에 그린다. 들어가는 문단의 쪽 경계(채움률 관문)는
     // 그대로 시작 하한을 쓴다 — 한/글은 들어가는 vpos 0 문단을 같은 쪽에 두기도 한다
     // (`pr8036_stored_tall_line/zero.hwpx`).
+    //
+    // 앞 줄도 쪽 맨 위(0)에 저장됐으면 값이 줄지 않아 되감김으로 보이지 않는다. 높이가 있는 앞 줄과 같은
+    // 0에서 시작하는 한 줄 문단은 다음 쪽의 줄이다. 한/글 2024는 표가 자라 뒤 문단이 2쪽 맨 위로 밀리면 그
+    // 문단과 3쪽 그림 문단을 모두 vpos 0으로 저장한다(issue8329/meal-table-anonymous).
+    let restarts_at_the_same_top = para.line_segs.len() == 1
+        && preceding_line.is_some_and(|(start, bottom)| start == 0 && bottom > 0)
+        && (para.line_segs.first())
+            .is_some_and(|line| line.vertical_pos == 0 && !super::is_synthetic_line_seg(line));
     let stored_vpos_rewind_overflow_break = stored_rewind_owner
-        && stored_vpos_rewinds_after(preceding_line, para)
+        && (stored_vpos_rewinds_after(preceding_line, para) || restarts_at_the_same_top)
         && page.current_height + page_end_fit_height > available;
     // [compat 2024] 앵커 줄 회수분이 있거나 앞선 경계를 이미 덮은 상태에서
     // 이 문단의 첫 줄이 (회수 보너스 포함) 들어가면 저장 되감김(=2022 조판의

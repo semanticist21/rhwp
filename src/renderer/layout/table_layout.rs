@@ -7493,7 +7493,16 @@ impl LayoutEngine {
                 self.reflow_empty_cell_line_metrics(para, styles, para_style, is_last_para)
                     .0
             } else if tac_picture_h > 0.0 {
-                tac_picture_h
+                // 뒤에 문단이 있으면 배치는 그림 줄 아래에 줄간격을 둔다. 빠뜨리면 가운데 정렬한 글이 그 절반만큼
+                // 내려가 칸을 넘친다(issue6575/tac_picture_line_top에서 Enter를 누르고 HWPX로 저장한 칸).
+                let trailing = if is_last_para {
+                    None
+                } else {
+                    crate::renderer::height_measurer::no_ls_tac_object_host_trailing_spacing_px(
+                        para, styles, self.dpi,
+                    )
+                };
+                tac_picture_h + trailing.unwrap_or(0.0)
             } else {
                 hwpunit_to_px(400, self.dpi)
             };

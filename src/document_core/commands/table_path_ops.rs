@@ -1166,9 +1166,13 @@ impl DocumentCore {
             }
             CellSizeAxis::Height => Some(self.drawn_row_bounds(table, None)),
         };
+        let needs = match axis {
+            CellSizeAxis::Width => Vec::new(),
+            CellSizeAxis::Height => self.block_content_floors(table, block),
+        };
         let mut changed = table.clone();
         let Some((moved_to, _)) = changed
-            .equalize_cell_block_for_edit(axis, block, bounds.as_deref())
+            .equalize_cell_block_for_edit(axis, block, bounds.as_deref(), &needs)
             .map_err(HwpError::RenderError)?
         else {
             return Ok(super::table_ops::equalize_unchanged(table));
@@ -1182,7 +1186,7 @@ impl DocumentCore {
             Reflow::All,
             |table| {
                 if painted {
-                    table.equalize_cell_block_for_edit(axis, block, bounds.as_deref())?;
+                    table.equalize_cell_block_for_edit(axis, block, bounds.as_deref(), &needs)?;
                 } else {
                     *table = changed;
                 }
