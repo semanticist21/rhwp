@@ -5324,20 +5324,9 @@ fn test_paste_html_table_as_control() {
             assert!(cell.raw_list_extra.len() >= 2, "raw_list_extra >= 2 bytes");
         }
 
-        // table_para 속성 검증
+        // 표는 원래 있던 문단에 매인다. 새 표 문단을 만들지 않으므로 그 문단의 헤더는 그대로다.
         assert_eq!(table_para.char_count, 9, "table para char_count=9");
         assert_eq!(table_para.control_mask, 0x00000800, "control_mask=0x800");
-        assert!(
-            table_para.raw_header_extra.len() >= 10,
-            "raw_header_extra >= 10"
-        );
-        let inst = u32::from_le_bytes([
-            table_para.raw_header_extra[6],
-            table_para.raw_header_extra[7],
-            table_para.raw_header_extra[8],
-            table_para.raw_header_extra[9],
-        ]);
-        assert_eq!(inst, 0x80000000, "table para instance_id=0x80000000");
 
         // DIFF-7: CTRL_HEADER instance_id (raw_ctrl_data[32..36]) 가 0이 아닌지 검증
         assert!(tbl.raw_ctrl_data.len() >= 36, "raw_ctrl_data >= 36 bytes");

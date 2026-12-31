@@ -163,7 +163,7 @@ fn word_and_excel_rows_keep_their_height() {
         }
     }
     let core = pasted(&format!(
-        r#"{EXCEL}<body><table><tr height=23 style='height:17.0pt'><td height=23 style='height:17.0pt'><p style="font-size:11pt">가</p></td><td align=right><p style="font-size:11pt">10</p></td></tr></table></body></html>"#
+        r#"{EXCEL}<body><table><tr height=23 style='height:17.0pt'><td height=23 style='height:17.0pt'><p style="font-size:11pt">가</p></td><td><p style="font-size:11pt;text-align:right">10</p></td></tr></table></body></html>"#
     ));
     assert_eq!(rows(&core), [1700]);
     let number = &table_in(paragraphs(&core)).cells[1].paragraphs[0];

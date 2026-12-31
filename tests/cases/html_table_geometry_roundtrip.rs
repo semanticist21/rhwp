@@ -270,9 +270,9 @@ fn ordinary_css_keeps_shared_columns_and_height_as_minimum() {
     let html = r#"<table style="height:5pt"><tr><td style="width:10pt;height:10pt"></td><td style="width:20pt;height:10pt"></td></tr><tr><td style="width:15pt;height:10pt"></td><td style="width:15pt;height:10pt"></td></tr></table>"#;
     let target = import(html);
     let expected = geometry(&target);
-    // 공개 붙이기는 행당 기본 글자 높이 1000HU와 위·아래 패딩 141HU씩을 예약한다.
-    assert_eq!((expected.width, expected.height), (3500, 2564));
-    assert!(expected.cells.iter().all(|cell| cell.5 == 1282));
+    // 한컴 2024처럼 행당 기본 글자 높이 1000HU와 웹 칸의 위·아래 여백 75HU씩을 예약한다.
+    assert_eq!((expected.width, expected.height), (3500, 2300));
+    assert!(expected.cells.iter().all(|cell| cell.5 == 1150));
     assert_eq!(
         expected.cells.iter().map(|cell| cell.4).collect::<Vec<_>>(),
         [1500, 2000, 1500, 2000]
@@ -515,10 +515,10 @@ fn css_padding_and_spacing_keep_zero_clamp_large_values_and_ignore_invalid_value
     );
     assert!(parsed_table.cells[0].apply_inner_margin);
     assert_eq!(parsed_table.cells[0].padding.left, 0);
-    // #7412: 공개 셀 재조판은 한컴 저장 줄의 4HU 격자로 내용 폭을 내린다.
+    // #7412: 공개 셀 재조판은 한컴 저장 줄의 4HU 격자로 내용 폭을 내린다. 한 글자에 맞춘 좁은 칸은 한컴의 최소 줄 폭이다.
     assert_eq!(
         parsed_table.cells[0].paragraphs[0].line_segs[0].segment_width,
-        (parsed_table.cells[0].width / 4 * 4) as i32
+        ((parsed_table.cells[0].width / 4 * 4) as i32).max(1440)
     );
 
     for invalid in ["-1pt", "NaNpt", "infpt", "1e308pt", "autopt"] {
