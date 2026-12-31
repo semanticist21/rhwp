@@ -247,10 +247,11 @@ impl MarkIndex {
     }
 
     /// 문서에 두 번 있는 표지 묶음 수. 복사본의 표지를 지우지 않은 곳이 있으면 0이 아니다.
-    fn repeats(&self) -> usize {
+    /// 글자 묶음, 문단 끝, 개체의 차례다.
+    fn repeats(&self) -> [usize; 3] {
         let ends = self.ends_by_mark.windows(2).filter(|p| p[0].0 == p[1].0);
         let objects = self.objects.windows(2).filter(|p| p[0].0 == p[1].0);
-        self.repeated.len() + ends.count() + objects.count()
+        [self.repeated.len(), ends.count(), objects.count()]
     }
 
     fn contains(&self, mark: u64) -> bool {
@@ -756,8 +757,11 @@ impl DocumentCore {
                 captured.map_or(Value::Null, |captured| resolver.resolve(captured))
             })
             .collect();
-        if repeated > 0 {
-            self.record_diagnostic(format!("position-marks-repeated marks={repeated}"));
+        if repeated != [0; 3] {
+            let [chars, ends, objects] = repeated;
+            self.record_diagnostic(format!(
+                "position-marks-repeated chars={chars} ends={ends} objects={objects}"
+            ));
         }
         Ok(Value::from(places).to_string())
     }
