@@ -28,6 +28,10 @@ use crate::renderer::{
 
 /// 규칙으로 정한 행 높이(HWPUNIT).
 pub(crate) fn row_heights(table: &Table) -> Vec<i64> {
+    rows_of(table, |cell| cell_height(table, cell))
+}
+
+fn rows_of(table: &Table, height: impl Fn(&Cell) -> i64) -> Vec<i64> {
     let mut rows = vec![0i64; usize::from(table.row_count)];
     let mut merged = Vec::new();
     for cell in &table.cells {
@@ -36,7 +40,7 @@ pub(crate) fn row_heights(table: &Table) -> Vec<i64> {
         let Some(row) = rows.get_mut(last) else {
             continue;
         };
-        let need = cell_height(table, cell);
+        let need = height(cell);
         if first == last {
             *row = need.max(*row);
         } else {
@@ -59,24 +63,30 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
         return None;
     }
     let rows = row_heights(table);
-    let height =
-        rows.iter().sum::<i64>() + i64::from(table.cell_spacing) * (i64::from(table.row_count) + 1);
-    let lack = height - i64::from(table.common.height);
+    let lack = |rows: &[i64]| sum(table, rows) - i64::from(table.common.height);
     let mut text = (table.cells.iter())
         .filter(|cell| cell.text_direction == 0)
         .map(|cell| &cell.paragraphs);
-    // 행을 쪽에서 자른 표에 적힌 높이는 첫 쪽 조각의 높이다.
-    let first_piece = lack > 2
-        && !table.common.treat_as_char
-        && table.layout_page_break() == TablePageBreak::RowBreak
-        && (text.clone().flatten()).all(|para| !para_has_no_stored_line_segs(para));
-    let explained = lack.abs() <= 2 || first_piece;
+    // 행을 쪽에서 자른 표에 적힌 높이는 첫 쪽 조각의 높이다. 칸에 적힌 높이만 더해도 그보다 크면 그런 표다.
+    let first_piece = || {
+        !table.common.treat_as_char
+            && table.layout_page_break() == TablePageBreak::RowBreak
+            && lack(&rows_of(table, |cell| cell.height.into())) > 2
+    };
+    let explained = lack(&rows).abs() <= 2 || first_piece();
+    // 안쪽 표에 첫 쪽 조각의 높이만 적혀 있으면 그 표를 품은 행의 높이는 알 수 없다.
+    let whole = (table.cells.iter().flat_map(|cell| &cell.paragraphs))
+        .flat_map(|para| &para.controls)
+        .all(|control| match control {
+            Control::Table(inner) => table_height(inner) - i64::from(inner.common.height) <= 2,
+            _ => true,
+        });
     let placed = text.all(|paragraphs| {
         paragraphs.iter().all(|para| !para.line_segs.is_empty())
             && (cell_vpos_ladder_is_intact(paragraphs)
                 || cell_reflowed_vpos_ladder_is_anchored(paragraphs))
     });
-    (explained && placed && rows.iter().all(|&row| row > 0)).then(|| {
+    (explained && whole && placed && rows.iter().all(|&row| row > 0)).then(|| {
         (rows.iter())
             .map(|&row| row as f64 * dpi / HWPUNIT_PER_INCH)
             .collect()
@@ -86,8 +96,11 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
 /// 규칙으로 정한 표 높이(HWPUNIT).
 #[doc(hidden)]
 pub fn table_height(table: &Table) -> i64 {
-    row_heights(table).iter().sum::<i64>()
-        + i64::from(table.cell_spacing) * (i64::from(table.row_count) + 1)
+    sum(table, &row_heights(table))
+}
+
+fn sum(table: &Table, rows: &[i64]) -> i64 {
+    rows.iter().sum::<i64>() + i64::from(table.cell_spacing) * (i64::from(table.row_count) + 1)
 }
 
 /// 칸 높이(cellSz)와 내용에 필요한 높이 가운데 큰 값. 세로쓰기 칸의 글줄은 옆으로 늘어서므로 칸 높이만 센다.
@@ -412,8 +425,7 @@ impl Settle<'_> {
 
     /// `para` 다음 문단이 시작할 자리.
     fn next_top(&self, paragraphs: &[Paragraph], para: usize) -> Option<i32> {
-        let pair = paragraphs.get(para..=para + 1)?;
-        next_cell_paragraph_top(pair, self.styles, self.dpi, self.hwp3)
+        next_cell_paragraph_top(paragraphs, para, self.styles, self.dpi, self.hwp3)
     }
 
     /// 표가 놓인 줄을 그 줄의 가장 큰 개체에 맞추고 아래 줄을 옮긴다. 줄이 바뀐 문단들을 돌려준다.

@@ -1,9 +1,11 @@
 //! 칸에 놓은 개체의 자리를 정하는 한컴 규칙. 칸 높이와 칸 글의 줄이 같은 자리를 읽는다.
 
 use crate::model::control::Control;
-use crate::model::shape::{CommonObjAttr, HorzAlign, TextWrap, VertAlign, VertRelTo};
+use crate::model::shape::{Caption, CommonObjAttr, HorzAlign, TextWrap, VertAlign, VertRelTo};
+use crate::renderer::composer::{captioned_shape_height_px, shape_caption_for_layout};
+use crate::renderer::HWPUNIT_PER_INCH;
 
-/// 칸 안쪽 왼쪽 위에서 잰 개체 상자(바깥 여백 포함).
+/// 칸 안쪽 왼쪽 위에서 잰 개체 상자(캡션과 바깥 여백 포함).
 pub(crate) struct ObjectBox {
     pub(crate) left: i64,
     pub(crate) right: i64,
@@ -39,13 +41,18 @@ impl ObjectBox {
             VertAlign::Top => i64::from(common.vertical_offset as i32).max(0),
             _ => 0,
         };
+        let height = captioned_shape_height_px(
+            f64::from(common.height),
+            &caption(control),
+            HWPUNIT_PER_INCH,
+        );
         let square = common.text_wrap == TextWrap::Square;
         let takes_place = common.text_wrap == TextWrap::TopAndBottom;
         Some(Self {
             left,
             right: left + box_width,
             top,
-            bottom: top + margin_top + i64::from(common.height) + margin_bottom,
+            bottom: top + margin_top + height.round() as i64 + margin_bottom,
             square,
             takes_place,
             stacks: !common.allow_overlap && (square || takes_place),
@@ -92,6 +99,15 @@ fn outer_margin(control: &Control) -> Option<[i16; 4]> {
     }
     let margin = &common(control)?.margin;
     Some([margin.left, margin.right, margin.top, margin.bottom])
+}
+
+fn caption(control: &Control) -> Option<Caption> {
+    match control {
+        Control::Table(table) => table.caption.clone(),
+        Control::Picture(picture) => picture.caption.clone(),
+        Control::Shape(shape) => shape_caption_for_layout(shape),
+        _ => None,
+    }
 }
 
 fn common(control: &Control) -> Option<&CommonObjAttr> {
