@@ -2693,11 +2693,16 @@ impl DocumentCore {
                         paragraph.publish_float_band_rows(line_segs, space_metrics);
                     }
                     if host_has_block_picture {
-                        crate::renderer::composer::recalculate_section_vpos(
+                        crate::renderer::composer::recalculate_section_vpos_with_start(
                             &mut section.paragraphs,
                             range.start,
                             Some(range.clone()),
-                            None,
+                            crate::renderer::composer::SectionReflowStart {
+                                previous: None::<i32>.into(),
+                                retained_origin: None,
+                                reflow_overflowed_pages: true,
+                                count_new_tables: false,
+                            },
                             styles,
                             dpi,
                             hwp3_layout,

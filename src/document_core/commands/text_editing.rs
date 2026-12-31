@@ -3391,6 +3391,7 @@ impl DocumentCore {
                 previous: stored_end.into(),
                 retained_origin,
                 reflow_overflowed_pages: true,
+                count_new_tables: true,
             },
             &self.styles,
             self.dpi,

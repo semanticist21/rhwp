@@ -10223,6 +10223,7 @@ pub(crate) fn recalculate_section_vpos(
             previous: start_stored_end.into(),
             retained_origin: None,
             reflow_overflowed_pages: true,
+            count_new_tables: true,
         },
         styles,
         dpi,
@@ -10247,6 +10248,7 @@ pub(crate) fn recalculate_loaded_section_vpos(
             previous: start_stored_end.into(),
             retained_origin: None,
             reflow_overflowed_pages: false,
+            count_new_tables: false,
         },
         styles,
         dpi,
@@ -10259,6 +10261,8 @@ pub(crate) struct SectionReflowStart {
     pub(crate) retained_origin: Option<i32>,
     /// 편집이 흐름을 본문 바닥 너머로 민 쪽의 저장 원점을 흐름에 잇는다.
     pub(crate) reflow_overflowed_pages: bool,
+    /// 이 세션에서 띄운 표 높이를 흐름에 더한다. 불러오는 동안은 파일의 표도 새 표로 보이므로 끈다.
+    pub(crate) count_new_tables: bool,
 }
 
 /// 한 단 가로쓰기 본문 구역의 본문 높이(HWPUNIT). 구역 정의가 없는 문단 목록(셀·글상자)이나
@@ -10329,10 +10333,17 @@ pub(crate) fn recalculate_section_vpos_with_start(
     if paragraphs.is_empty() || start_para >= paragraphs.len() {
         return;
     }
+    let new_table_box = |para: &Paragraph| {
+        if start.count_new_tables {
+            new_float_table_box(para)
+        } else {
+            0
+        }
+    };
     // 이 세션에서 띄운 표가 든 문단은 줄이 문단 위끝에 적히고 표 높이는 들지 않는다. 뒤 문단은 표만큼 더 내린다.
     let start_box = match &ignore_reset_range {
         Some(range) if range.contains(&start_para) => 0,
-        _ => new_float_table_box(&paragraphs[start_para]),
+        _ => new_table_box(&paragraphs[start_para]),
     };
     let start_stored_end = (previous.end).map(|end| end.saturating_add(start_box));
     // 한컴은 위에서 넣은 내용만큼 뒤 쪽을 다시 흘린다. 편집으로 옮긴 줄이 본문 바닥을 넘으면
@@ -10377,7 +10388,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
         .iter()
         .rposition(|p| !p.line_segs.is_empty());
     // 앞줄이 든 문단에 이 세션에서 띄운 표가 있으면 그 상자도 앞 흐름에 든다.
-    let previous_box = prev_idx.map_or(0, |pp| new_float_table_box(&paragraphs[pp]));
+    let previous_box = prev_idx.map_or(0, |pp| new_table_box(&paragraphs[pp]));
     let mut next_vpos = match prev_idx {
         Some(pp) => (seg_end(&paragraphs[pp]).unwrap_or(0)).saturating_add(previous_box),
         // 첫 문단은 기존 vpos 를 유지하되, 이번에 바꾼 위 간격만큼은 옮긴다. 한컴 12.30은 구역 첫 문단의 위
@@ -10416,7 +10427,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut skipped_unlined = false;
     // 건너뛴 문단에 이 세션에서 띄운 표가 있으면 그 상자 높이. 새로 잇는 뒤 문단은 그만큼 내려간다.
     let mut skipped_box = (paragraphs[prev_idx.map_or(0, |pp| pp + 1)..start_para].iter())
-        .map(new_float_table_box)
+        .map(new_table_box)
         .fold(0, i32::saturating_add);
     // 그런 표만 남아 줄이 없어진 편집 문단의 편집 전 저장 끝.
     let mut emptied_end: Option<i32> = None;
@@ -10451,7 +10462,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
             if pi == start_para && start_box > 0 {
                 emptied_end = previous.end.map(|end| end.saturating_sub(skipped_box));
             }
-            skipped_box = skipped_box.saturating_add(new_float_table_box(&paragraphs[pi]));
+            skipped_box = skipped_box.saturating_add(new_table_box(&paragraphs[pi]));
             continue;
         }
 
