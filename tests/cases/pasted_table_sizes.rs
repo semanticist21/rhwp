@@ -95,6 +95,11 @@ fn web_table_rows_are_as_high_as_in_hancom() {
             [2200, 1150],
             [1200, 600, 300, 900],
         ),
+        (
+            table("", "").replacen(">b<", r#"><span style="font-size:11pt">b</span><"#, 1),
+            [1250, 1150],
+            [75; 4],
+        ),
         (table("", r#"height="60""#), [4500, 1150], [75; 4]),
         (table("", r#"style="height:60px""#), [4500, 1150], [75; 4]),
         (table(r#"height="200""#, ""), [7500, 7500], [75; 4]),
@@ -110,7 +115,7 @@ fn web_table_rows_are_as_high_as_in_hancom() {
             [75; 4],
         ),
         (
-            table("", "").replacen("b", r#"<span style="font-size:20pt">b</span>"#, 1),
+            table("", "").replacen(">b<", r#"><span style="font-size:20pt">b</span><"#, 1),
             [2150, 1150],
             [75; 4],
         ),
