@@ -212,7 +212,8 @@ fn deleting_spanned_rows_shrinks_merged_cell_and_survives_resave() {
     );
 }
 
-/// 한컴 미측정: 개체 둘이 놓인 줄의 높이(23098 → 19000).
+/// 줄 높이는 그 줄 개체들의 (높이 + 위아래 여백) 가운데 가장 큰 값이다(한컴 2024 실측).
+/// 줄을 지운 표가 수식보다 낮아지므로 남은 가장 큰 개체는 수식이다.
 #[test]
 fn a_line_shared_with_an_inline_equation_shrinks_to_the_equation() {
     let mut core = load_sample();

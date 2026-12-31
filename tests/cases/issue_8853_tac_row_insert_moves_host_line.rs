@@ -134,7 +134,7 @@ fn deleting_inserted_row_restores_host_line() {
 }
 
 /// 표가 다른 글자처럼 취급 개체(수식)와 저장 줄을 함께 써도 줄은 가장 큰 개체인 표를 따라 자란다.
-/// 한컴 미측정: 개체 둘이 놓인 줄의 높이(58256 → 59538).
+/// 줄 높이는 그 줄 개체들의 (높이 + 위아래 여백) 가운데 가장 큰 값이다(한컴 2024 실측).
 #[test]
 fn line_shared_with_an_inline_equation_follows_the_taller_table() {
     let (mut doc, para, ctrl) = fixture();
@@ -168,6 +168,15 @@ fn line_shared_with_an_inline_equation_follows_the_taller_table() {
             line_before.text_height + grown
         ),
         "표가 자란 만큼 줄도 자란다"
+    );
+    let Control::Table(table) = &doc.document().sections[0].paragraphs[para].controls[ctrl] else {
+        panic!("표");
+    };
+    let margins = i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom);
+    assert_eq!(
+        line_after.line_height,
+        table.common.height as i32 + margins,
+        "줄 높이는 여백을 더한 표 높이다"
     );
 }
 
