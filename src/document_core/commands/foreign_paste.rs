@@ -6,7 +6,9 @@
 //! 문단이 참조하는 id 를 전부 새 번호로 바꿔야 한다.
 
 use crate::error::HwpError;
-use crate::model::bin_data::{BinData, BinDataContent, BinDataType};
+use crate::model::bin_data::{
+    append_index, release_append_slots, BinData, BinDataContent, BinDataType,
+};
 use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::event::DocumentEvent;
@@ -69,7 +71,7 @@ impl crate::document_core::DocumentCore {
         // ① 서식표 이식. 바이너리 두 목록은 통째로 꺼내 들고 다닌다 — 글꼴(임베드)·
         // 테두리(그림 채우기)·그림/OLE 이 모두 같은 풀을 건드리는데, `self.document` 의
         // 다른 필드를 동시에 빌리면 대여 검사가 막는다.
-        let mut pool = BinPool::take(&mut self.document);
+        let mut pool = BinPool::take(&mut self.document, &foreign);
         let id_map = merge_foreign_doc_info(&mut self.document, &foreign, &mut pool);
 
         // **대상이 빈 문서면 원본의 용지·여백을 가져온다.**
@@ -423,6 +425,8 @@ impl ForeignIdMap {
 struct BinPool {
     list: Vec<BinData>,
     content: Vec<BinDataContent>,
+    /// 레코드 없이 목록 끝에 있는 차트 파트. 들인 자료 뒤에 되돌린다.
+    chart_parts: Vec<BinDataContent>,
     map: HashMap<u16, u16>,
     /// 이 문서 그림의 바이트 지문. 들일 그림과 견줄 때만 채운다.
     digests: HashMap<usize, Option<Digest>>,
@@ -440,21 +444,18 @@ fn digest(content: &BinDataContent) -> Option<Digest> {
 }
 
 impl BinPool {
-    fn take(doc: &mut Document) -> Self {
-        let list = std::mem::take(&mut doc.doc_info.bin_data_list);
-        let content = std::mem::take(&mut doc.bin_data_content);
+    fn take(doc: &mut Document, foreign: &Document) -> Self {
+        release_append_slots(doc, foreign.bin_data_content.len());
         // storage id 는 저장 시 `BIN%04X` 스트림 이름이 되므로 기존 값과 겹치면 안 된다
         // (순번 채번은 구멍 있는 문서에서 충돌한다 — `Document::next_bin_data_storage_id`).
-        let next_storage_id = content
-            .iter()
-            .map(|c| c.id)
-            .chain(list.iter().map(|b| b.storage_id))
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
+        let next_storage_id = doc.next_bin_data_storage_id();
+        let list = std::mem::take(&mut doc.doc_info.bin_data_list);
+        let mut content = std::mem::take(&mut doc.bin_data_content);
+        let chart_parts = content.split_off(append_index(&content, &list));
         BinPool {
             list,
             content,
+            chart_parts,
             map: HashMap::new(),
             digests: HashMap::new(),
             next_storage_id,
@@ -462,7 +463,8 @@ impl BinPool {
         }
     }
 
-    fn restore(self, doc: &mut Document) {
+    fn restore(mut self, doc: &mut Document) {
+        self.content.append(&mut self.chart_parts);
         doc.doc_info.bin_data_list = self.list;
         doc.bin_data_content = self.content;
     }
@@ -1137,7 +1139,7 @@ impl crate::document_core::DocumentCore {
             .iter()
             .flat_map(|section| section.paragraphs.iter().cloned())
             .collect();
-        let mut pool = BinPool::take(&mut self.document);
+        let mut pool = BinPool::take(&mut self.document, foreign);
         let id_map = merge_foreign_doc_info(&mut self.document, foreign, &mut pool);
         {
             let mut ctx = RemapCtx {
@@ -1351,7 +1353,7 @@ impl crate::document_core::DocumentCore {
         foreign: &Document,
         styles: &[usize],
     ) -> Vec<(u16, u16)> {
-        let mut pool = BinPool::take(&mut self.document);
+        let mut pool = BinPool::take(&mut self.document, foreign);
         let shapes = {
             let mut import = StyleShapeImport {
                 current: &mut self.document,

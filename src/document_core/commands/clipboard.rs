@@ -89,13 +89,7 @@ fn html_cell_border_fill_id(
         .zones
         .iter()
         .rev()
-        .find(|zone| {
-            zone.border_fill_id > 0
-                && zone.start_row <= cell.row
-                && cell.row <= zone.end_row
-                && zone.start_col <= cell.col
-                && cell.col <= zone.end_col
-        })
+        .find(|zone| zone.border_fill_id > 0 && table.zone_covers(zone, cell))
         .map(|zone| zone.border_fill_id)
         .unwrap_or(cell.border_fill_id)
 }
@@ -298,39 +292,15 @@ pub(super) fn strip_structural_controls_for_text_clipboard(para: &mut Paragraph)
     // 스플라이스되어 렌더 입력이 될 수 있다 — 컨트롤 제거로 compose 입력이
     // 바뀌므로 단일줄 과밀 memo 를 무효화한다.
     para.invalidate_layout_inputs();
-    let leading_defs = para
-        .controls
-        .iter()
-        .take_while(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
-        .count();
-    let old_controls = std::mem::take(&mut para.controls);
-    let old_records = std::mem::take(&mut para.ctrl_data_records);
-    let mut index_map = vec![None; old_controls.len()];
-    let mut new_controls = Vec::new();
-    let mut new_records = Vec::new();
-
-    for (old_idx, ctrl) in old_controls.into_iter().enumerate() {
-        if matches!(ctrl, Control::SectionDef(_) | Control::ColumnDef(_)) {
-            continue;
+    // 정의마다 제 자리를 거둔다. 글 앞뿐 아니라 글 가운데의 단 정의도 자리를 남기지 않는다.
+    for index in (0..para.controls.len()).rev() {
+        if matches!(
+            para.controls[index],
+            Control::SectionDef(_) | Control::ColumnDef(_)
+        ) {
+            para.take_control(index);
         }
-        index_map[old_idx] = Some(new_controls.len());
-        new_records.push(old_records.get(old_idx).cloned().flatten());
-        new_controls.push(ctrl);
     }
-
-    para.field_ranges = para
-        .field_ranges
-        .drain(..)
-        .filter_map(|mut fr| {
-            let new_idx = index_map.get(fr.control_idx).and_then(|idx| *idx)?;
-            fr.control_idx = new_idx;
-            Some(fr)
-        })
-        .collect();
-    para.controls = new_controls;
-    para.ctrl_data_records = new_records;
-    // 구역 첫 문단을 0 부터 복사하면 secd/cold 의 선행 자리(16)가 char_offsets 에 남는다.
-    para.release_leading_extended_control_slots(leading_defs);
     para.control_mask = recompute_clipboard_control_mask(para);
 }
 
@@ -1187,6 +1157,13 @@ impl DocumentCore {
     /// 기록 하나가 두 곳을 덮어, 거절할 때 지운 글이 붙인 자리에도 살아난다. 원본을 잘라 내 기록이 이 조각에만
     /// 남았으면 그대로 옮긴다.
     pub(super) fn clipboard_fragment(&mut self) -> Option<Vec<Paragraph>> {
+        let mut paragraphs = self.clipboard_copy()?;
+        crate::model::table_row_grid::drop_rows_in(&mut paragraphs);
+        Some(paragraphs)
+    }
+
+    /// `clipboard_fragment`에서 복사한 셀 블록의 행을 그대로 둔 것. 블록의 행마다 셀을 덮어 쓰는 셀 붙이기가 쓴다.
+    pub(super) fn clipboard_copy(&mut self) -> Option<Vec<Paragraph>> {
         let clip = (self.clipboard.as_ref()).filter(|clip| !clip.paragraphs.is_empty())?;
         let mut paragraphs = clip.paragraphs.clone();
         let moves = clip.moves_history;
@@ -4624,33 +4601,45 @@ mod cell_control_export_tests {
 #[cfg(test)]
 mod copied_mark_order {
     use super::*;
-    use crate::document_core::queries::BookmarkPlace;
 
+    fn orders(rest: &mut Vec<char>, from: usize, out: &mut Vec<String>) {
+        if from == rest.len() {
+            out.push(rest.iter().collect());
+        }
+        for i in from..rest.len() {
+            rest.swap(from, i);
+            orders(rest, from + 1, out);
+            rest.swap(from, i);
+        }
+    }
+
+    /// 한 틈에 놓인 표지와 개체를 모든 차례로 놓고 복사한다. 복사본은 담지 않은 자리만 빼고 그 차례 그대로다.
     #[test]
-    fn a_copied_piece_keeps_its_marks_where_they_were() {
-        let mut core = DocumentCore::new_empty();
-        core.create_blank_document_native().unwrap();
-        core.insert_text_native(0, 0, 0, "x가나다y").unwrap();
-        let place = BookmarkPlace {
-            section: 0,
-            para: 0,
-            cell_path: vec![],
-            header_footer: None,
+    fn a_copied_piece_keeps_every_order_of_one_gap() {
+        let mut gaps = Vec::new();
+        orders(&mut "NQS)T[]".chars().collect(), 0, &mut gaps);
+        gaps.retain(|gap| gap.find('[') < gap.find(']'));
+        assert_eq!(gaps.len(), 2520);
+        let copy = |source: &Paragraph, start: usize| {
+            let edges = (true, true);
+            clip_paragraph_caret_range_for_clipboard(source, (start, 0), (5, 0), edges).spell()
         };
-        core.add_block_bookmark_native(&place, 1, 0, 3, "block")
-            .unwrap();
-        core.add_bookmark_at_native(&place, 3, "point").unwrap();
-        let mut p = core.document().sections[0].paragraphs[0].clone();
-        let field = p.field_ranges[0].control_idx;
-        // 블록 책갈피의 끝이 같은 글자 자리의 책갈피 앞일 때와 뒤일 때
-        for (before, want) in [(0, [false, true, false]), (1, [false, false, true])] {
-            p.move_field_end(field, 3, before);
-            let piece = clip_paragraph_caret_range_for_clipboard(&p, (1, 0), (4, 0), (true, true));
-            let ends: Vec<bool> = (piece.stream_slots(&mut Vec::new()).iter())
-                .map(|entry| matches!(entry.slot, StreamSlot::FieldEnd(_)))
-                .collect();
-            assert_eq!((piece.text.as_str(), &ends[..]), ("가나다", &want[..]));
-            assert_eq!(piece.stream_disagreement(), None);
+        for gap in gaps {
+            let source = Paragraph::spelled(&format!("가(나다{gap}라마바"));
+            // 글자 자리 1은 링크의 시작 앞이고 2는 링크 안이라 링크를 담지 않는다.
+            assert_eq!(copy(&source, 1), format!("(나다{gap}라마"));
+            let cut = gap.replace(')', "");
+            assert_eq!(copy(&source, 2), format!("다{cut}라마"));
+        }
+    }
+
+    /// 구역·단 정의를 빼면 글 가운데와 글 없는 문단에서도 그 자리가 함께 사라진다.
+    #[test]
+    fn stripping_definitions_leaves_no_slot_behind() {
+        for spec in ["DD()", "DD()S", "가나D(다D)라마", "D가(DQ)D나", "가()D"] {
+            let mut p = Paragraph::spelled(spec);
+            strip_structural_controls_for_text_clipboard(&mut p);
+            assert_eq!(p.spell(), spec.replace('D', ""), "{spec}");
         }
     }
 }

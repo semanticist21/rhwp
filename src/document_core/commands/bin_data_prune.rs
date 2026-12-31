@@ -306,8 +306,9 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, RawRecord)) {
             continue;
         };
         f(BinRef::Id(&mut id), RawRecord::None);
-        if bullet.raw_para_head.is_none() {
-            bullet.set_image_number(id);
+        if bullet.raw_para_head.is_none() || id == 0 {
+            // 그림을 잃은 글머리표는 원본 구간의 그림 이름도 비워야 저장본이 다른 그림을 가리키지 않는다.
+            bullet.set_image_reference(id);
         } else {
             bullet.image_bullet = i32::from(id);
         }

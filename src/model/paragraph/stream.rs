@@ -437,9 +437,143 @@ impl Paragraph {
     }
 }
 
+/// 테스트에서 스트림 차례를 글로 적고 읽는다. `(`·`)`와 `[`·`]`는 링크 둘의 시작과 끝, `N`은 각주, `Q`는 글자처럼 놓인
+/// 수식, `S`는 숨은 설명, `D`는 단 정의, `T`는 제목 차례 표시, `P`는 떠 있는 도형이고 나머지는 글자다.
+#[cfg(test)]
+impl Paragraph {
+    pub(crate) fn spelled(spec: &str) -> Self {
+        use super::TitleMark;
+        use crate::model::control::{Equation, FieldType};
+        let mut p = Self::new_empty();
+        let (mut pos, mut opened) = (0, [0; 3]);
+        for ch in spec.chars() {
+            let mut field = |id: u32| {
+                opened[id as usize] = p.controls.len();
+                Control::Field(Field {
+                    field_type: FieldType::Hyperlink,
+                    ctrl_id: crate::parser::tags::FIELD_HYPERLINK,
+                    field_id: id,
+                    ..Default::default()
+                })
+            };
+            let control = match ch {
+                '(' => field(1),
+                '[' => field(2),
+                'N' => Control::Footnote(Default::default()),
+                'Q' => {
+                    let mut equation = Equation::default();
+                    equation.common.treat_as_char = true;
+                    Control::Equation(Box::new(equation))
+                }
+                'S' => Control::HiddenComment(Default::default()),
+                'D' => Control::ColumnDef(Default::default()),
+                'P' => Control::Shape(Box::new(crate::model::shape::ShapeObject::Rectangle(
+                    Default::default(),
+                ))),
+                ')' | ']' | 'T' => {
+                    if ch == 'T' {
+                        p.title_marks.push(TitleMark {
+                            pos,
+                            ..Default::default()
+                        });
+                    } else {
+                        p.field_ranges.push(FieldRange {
+                            control_idx: opened[if ch == ')' { 1 } else { 2 }],
+                            end_pos: pos,
+                            ..Default::default()
+                        });
+                    }
+                    pos += CTRL_CHAR_CODE_UNITS;
+                    continue;
+                }
+                _ => {
+                    p.text.push(ch);
+                    p.char_offsets.push(pos);
+                    pos += Self::char_stream_len(ch);
+                    continue;
+                }
+            };
+            p.controls.push(control);
+            pos += CTRL_CHAR_CODE_UNITS;
+        }
+        p.char_count = pos + 1;
+        p.settle_marks();
+        assert_eq!(p.spell(), spec);
+        p
+    }
+
+    /// 스트림을 차례대로 적는다. 표지의 위치와 글자 번호가 어긋난 문단이면 멈춘다.
+    pub(crate) fn spell(&self) -> String {
+        assert_eq!(self.stream_disagreement(), None);
+        let slots = self.stream_slots(&mut Vec::new());
+        let link = |control: usize, marks: [char; 2]| match &self.controls[control] {
+            Control::Field(field) => marks[field.field_id as usize - 1],
+            other => panic!("{other:?}"),
+        };
+        let mut slots = slots.iter().peekable();
+        let mut out = String::new();
+        for at in 0..=self.text.chars().count() {
+            while let Some(entry) = slots.next_if(|entry| entry.char_idx == at) {
+                out.push(match entry.slot {
+                    StreamSlot::FieldEnd(i) => link(self.field_ranges[i].control_idx, [')', ']']),
+                    StreamSlot::OrphanEnd(_) => 'O',
+                    StreamSlot::TitleMark(_) => 'T',
+                    StreamSlot::Control(i) => match &self.controls[i] {
+                        Control::Field(_) => link(i, ['(', '[']),
+                        Control::Footnote(_) => 'N',
+                        Control::Equation(_) => 'Q',
+                        Control::HiddenComment(_) => 'S',
+                        Control::ColumnDef(_) => 'D',
+                        Control::Shape(_) => 'P',
+                        other => panic!("{other:?}"),
+                    },
+                });
+            }
+            out.extend(self.text.chars().nth(at));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 문단 맨 앞의 단 정의를 떼면 글이 없는 문단에서도 뒤 표지가 모두 그만큼 당겨진다.
+    #[test]
+    fn detaching_leading_definitions_closes_their_slots() {
+        for (from, to) in [
+            ("DD()", "()"),
+            ("D()S", "()S"),
+            ("DT(Q)", "T(Q)"),
+            ("DD(가)나", "(가)나"),
+            ("D(가D나)", "(가D나)"),
+        ] {
+            let mut p = Paragraph::spelled(from);
+            p.remove_leading_column_definitions();
+            assert_eq!(p.spell(), to, "{from}");
+            assert_eq!(p.char_count, p.stream_len() + 1, "{from}");
+        }
+    }
+
+    /// 손상된 파일은 필드 범위만 있고 그 컨트롤이 없을 수 있다. 그런 문단도 어디서든 나눌 수 있고 글을 잃지 않는다.
+    #[test]
+    fn a_range_without_its_control_can_be_split_anywhere() {
+        for text_first in [true, false] {
+            for at in 0..=4 {
+                let mut p = Paragraph::spelled(if text_first {
+                    "가(나다)라"
+                } else {
+                    "(가나다)라"
+                });
+                p.controls.clear();
+                p.ctrl_data_records.clear();
+                let next = p.split_at(at);
+                assert_eq!(format!("{}{}", p.text, next.text), "가나다라", "{at}");
+                assert_eq!(p.field_ranges.len() + next.field_ranges.len(), 1, "{at}");
+            }
+        }
+    }
     use crate::model::document::Document;
     use crate::model::track_change::TrackedItem;
     use std::path::{Path, PathBuf};

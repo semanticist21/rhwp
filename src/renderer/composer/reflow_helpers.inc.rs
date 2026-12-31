@@ -83,13 +83,8 @@ pub(crate) fn no_ls_short_label_cell(
     };
     // 사선은 셀 자체 BF 또는 셀을 덮는 cellzone BF(#1623)에 지정될 수 있다.
     let cell_has_diagonal = bf_has_diagonal(cell.border_fill_id)
-        || table.zones.iter().any(|z| {
-            z.start_row <= cell.row
-                && cell.row <= z.end_row
-                && z.start_col <= cell.col
-                && cell.col <= z.end_col
-                && bf_has_diagonal(z.border_fill_id)
-        });
+        || (table.zones.iter())
+            .any(|z| bf_has_diagonal(z.border_fill_id) && table.zone_covers(z, cell));
     // 저장 고정(Fixed) 줄간격의 합이 선언 내부높이를 초과하는 모순 셀
     // (21761835 r0 c1 "계급|직류": ps Fixed 37.76px ×2문단 > 선언 내부 48.6px).
     // 저장 스타일과 저장 지오메트리가 충돌할 때 한글은 지오메트리(선언 행높이)

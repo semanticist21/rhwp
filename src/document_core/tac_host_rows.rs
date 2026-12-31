@@ -576,9 +576,6 @@ impl DocumentCore {
                 if let Some((next, above)) = (saving && page_idx > 0)
                     .then(|| self.saved_below_unlined_top(section_idx, paragraphs, &column.items))
                     .flatten()
-                    .filter(|&(next, _)| {
-                        shifted(next) && continues_previous(paragraphs, (next, 0)).is_some()
-                    })
                 {
                     starts.push((section_idx, (next, 0), Some(above)));
                 }
@@ -614,18 +611,23 @@ impl DocumentCore {
 
     /// 저장 줄 없는 문단이 차지하는 높이. 문단 간격은 뺀다.
     fn unlined_height(&self, section_idx: usize, para: &Paragraph) -> i32 {
-        let para = self.reflowed_unlined(section_idx, para);
-        let top = para.line_segs.first().map_or(0, |line| line.vertical_pos);
-        paragraph_flow_end(&para).map_or(0, |end| end - top)
+        let height = |para: &Paragraph| {
+            let top = para.line_segs.first().map_or(0, |line| line.vertical_pos);
+            paragraph_flow_end(para).map_or(0, |end| end - top)
+        };
+        // 불러올 때 만든 줄이 옛 높이로 남는 것은 표가 자란 문단뿐이다. 글만 있는 문단은 그 줄을 그대로 쓴다.
+        if para.controls.is_empty() && !para.line_segs.is_empty() {
+            return height(para);
+        }
+        height(&self.reflowed_unlined(section_idx, para))
     }
 
     fn reflowed_unlined(&self, section_idx: usize, para: &Paragraph) -> Paragraph {
         let mut para = para.clone();
         para.line_segs.clear();
-        let styles = self.resolve_render_styles();
         let paragraph_box =
-            body_paragraph_box_for_para_shape(self, section_idx, para.para_shape_id, &styles);
-        reflow_line_segs(&mut para, paragraph_box, &styles, self.dpi);
+            body_paragraph_box_for_para_shape(self, section_idx, para.para_shape_id, &self.styles);
+        reflow_line_segs(&mut para, paragraph_box, &self.styles, self.dpi);
         para
     }
 
@@ -661,7 +663,7 @@ impl DocumentCore {
             .map_or(0, |style| px_to_hwpunit(side(style), self.dpi).max(0))
     }
 
-    /// 저장 줄 없는 문단으로 시작한 쪽에서 저장 줄이 있는 첫 문단과, 쪽 맨 앞에서 그 문단 위까지 놓인 높이.
+    /// 저장 줄 없는 문단으로 시작한 쪽에서 편집으로 옮긴 첫 저장 문단과, 쪽 맨 앞에서 그 문단 위까지 놓인 높이.
     fn saved_below_unlined_top(
         &self,
         section_idx: usize,
@@ -673,7 +675,10 @@ impl DocumentCore {
         let next = (items.iter().map(PageItem::para_index)).find(|&index| {
             (paragraphs.get(index)).is_some_and(|para| !para_has_no_stored_line_segs(para))
         })?;
-        if next <= top {
+        if next <= top
+            || !paragraphs[next].stored_flow_shifted
+            || continues_previous(paragraphs, (next, 0)).is_none()
+        {
             return None;
         }
         let para = self.reflowed_unlined(section_idx, &paragraphs[top]);
@@ -740,7 +745,13 @@ impl DocumentCore {
     pub(crate) fn write_page_starts(&self, document: &mut Document, starts: &[ShiftedPageEdge]) {
         for &edge in starts {
             if let Some(section) = document.sections.get_mut(edge.0) {
-                let above = self.flow_end_above(edge.0, &section.paragraphs, edge.1 .0);
+                // 위 흐름의 끝은 앞 문단에 다시 잇는 자리만 쓴다. 문단이 많으면 재는 데 오래 걸린다.
+                let above = match edge {
+                    (section_idx, (para_idx, 0), None) => {
+                        self.flow_end_above(section_idx, &section.paragraphs, para_idx)
+                    }
+                    _ => 0,
+                };
                 write_page_edge(&mut section.paragraphs, edge, above, &self.styles, self.dpi);
             }
         }

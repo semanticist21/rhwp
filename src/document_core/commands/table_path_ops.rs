@@ -935,20 +935,14 @@ impl DocumentCore {
                 end_col,
             );
         }
+        let edit = StructureEdit::Merge(start_row, start_col, end_row, end_col);
         let (_, _, cells) = self.edit_table_by_path(
             section_idx,
             parent_para_idx,
             path,
             true,
             Reflow::Cell(start_row, start_col),
-            |table| {
-                table.merge_cells(start_row, start_col, end_row, end_col)?;
-                super::table_ops::collapse_fully_merged_grid(
-                    table,
-                    (start_row, start_col, end_row, end_col),
-                );
-                Ok(())
-            },
+            |table| edit.apply(table, |_, _| {}),
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!("\"cellCount\":{}", cells)))
@@ -1515,7 +1509,7 @@ impl DocumentCore {
             .map_err(HwpError::RenderError)?;
         let (rows, cols) = (data.source_rows, data.source_cols);
         self.table_transpose_clipboard = Some(TableTransposeClipboard { data });
-        Ok(transpose_json(rows, cols))
+        Ok(transpose_json(rows, cols, cols))
     }
 
     /// 행/열 바꿈 복사 버퍼를 경로 표의 (`start_row`, `start_col`)부터 붙인다(`pasteTableCellsTransposed`).
@@ -1540,13 +1534,18 @@ impl DocumentCore {
             );
         }
         let data = self.transposed_cells_to_paste()?;
-        let changed = self
-            .resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
-            .paste_transposed_cells(start_row, start_col, &data)?;
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        let rows = table.row_count;
+        let changed = table.paste_transposed_cells(start_row, start_col, &data)?;
+        let target_rows = data.source_cols - (rows - table.row_count);
         self.release_pasted_border_paint(section_idx, parent_para_idx, path, &changed, false)?;
         self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &changed);
         self.table_path_event(section_idx, parent_para_idx, path);
-        Ok(transpose_json(data.source_rows, data.source_cols))
+        Ok(transpose_json(
+            data.source_rows,
+            data.source_cols,
+            target_rows,
+        ))
     }
 
     /// 경로 표 전체의 행과 열을 제자리에서 바꾼다(`transposeTableCellsInPlace`의 경로판).
@@ -1571,9 +1570,10 @@ impl DocumentCore {
         let changed = table
             .transpose_table_in_place()
             .map_err(HwpError::RenderError)?;
+        let target_rows = table.row_count;
         self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &changed);
         self.table_path_event(section_idx, parent_para_idx, path);
-        Ok(transpose_json(rows, cols))
+        Ok(transpose_json(rows, cols, target_rows))
     }
 
     /// 경로의 표(칸 안의 표·머리말/꼬리말 표)를 `at_row` 줄에서 둘로 나눈다(`splitTable`의 경로판).
@@ -2003,9 +2003,10 @@ pub(super) fn mark_last_paragraph(paras: &mut [crate::model::paragraph::Paragrap
     }
 }
 
-fn transpose_json(source_rows: u16, source_cols: u16) -> String {
+/// `target_rows`는 행/열을 바꾼 셀이 차지한 행 수. 합쳐서 셀이 없어진 행을 지워 `source_cols`보다 적을 수 있다.
+pub(super) fn transpose_json(source_rows: u16, source_cols: u16, target_rows: u16) -> String {
     json_ok_with(&format!(
         "\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
-        source_rows, source_cols, source_cols, source_rows
+        source_rows, source_cols, target_rows, source_rows
     ))
 }

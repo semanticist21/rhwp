@@ -242,6 +242,18 @@ impl DocumentCore {
         &mut self,
         storage: &S,
     ) -> Result<(), S::Error> {
+        // ponytail: 본문 표만 적는다. 머리말·글상자 안 표는 고친 칸을 늘 달라진 칸으로 본다.
+        let sections = &mut self.document.sections;
+        for para in sections
+            .iter_mut()
+            .flat_map(|section| &mut section.paragraphs)
+        {
+            for control in &mut para.controls {
+                if let Control::Table(table) = control {
+                    table.capture_loaded_frame();
+                }
+            }
+        }
         self.render_normalization.loaded_frames =
             Some(LoadedFrames::capture_with_storage(&self.document, storage)?);
         // [#8941] 같은 "불러온 원본" 시점에 참조 없는 BinData 도 기록한다.

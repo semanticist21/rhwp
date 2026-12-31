@@ -207,8 +207,6 @@ pub struct SerializeContext {
     /// ID 풀과 마찬가지로 한 번의 직렬화 생명주기에만 속하며, 완료 시 바이트와 함께
     /// `SerializedDocument`로 이동한다.
     pub content_loss: ContentLossReport,
-    pub(crate) table_instance_ids: IdPool<u32>,
-    pub(crate) table_row_grids: crate::model::table_row_grid::Writer,
     /// 표지 번호가 없는(HWP 출처) 변경 추적 영역에 붙이는 HWPX `Id`.
     pub(crate) track_mark_seq: u32,
 }
@@ -240,8 +238,6 @@ impl Default for SerializeContext {
             body_secpr_template_pending: false,
             body_definitions_inline: false,
             content_loss: ContentLossReport::new(SerializedFormat::Hwpx),
-            table_row_grids: Default::default(),
-            table_instance_ids: Default::default(),
             track_mark_seq: 1_000_000,
         }
     }
@@ -286,7 +282,6 @@ impl SerializeContext {
         ctx.border_fill_ids.reservation = reservation.clone();
         ctx.tab_pr_ids.reservation = reservation.clone();
         ctx.numbering_ids.reservation = reservation.clone();
-        ctx.table_instance_ids.reservation = reservation.clone();
         ctx.style_ids.reservation = reservation;
 
         // [#8303] HWP3 원본 산출물도 문단 축으로 낸다 — 한컴 2020·2024 가 같은 HWP3 을
@@ -365,9 +360,9 @@ impl SerializeContext {
         // 매니페스트 이름은 종류와 storage_id로 정한다. 다시 읽을 때는 이 이름 전체를
         // 매니페스트에서 찾아 순번으로 바꾼다. 연결 파일 때문에 저장 번호에 빈자리가 있어도 같다.
         for (index, bd) in doc.bin_data_content.iter().enumerate() {
-            // 연결 레코드 자리 항목은 BinData 가 아니다 — 아래 bin_data_list 루프가
+            // 연결 그림과 자료가 없는 자리는 ZIP 항목이 없다 — 아래 bin_data_list 루프가
             // 외부 참조로 처리한다.
-            if crate::model::bin_data::is_link_content(bd, index, &doc.doc_info.bin_data_list) {
+            if crate::model::bin_data::has_no_stream(bd, index, &doc.doc_info.bin_data_list) {
                 continue;
             }
             // [#3546] OOXML 차트 파트(HWPX 파서가 60000+N 으로 주입)는 BinData 가
@@ -438,8 +433,7 @@ impl SerializeContext {
             if bd.storage_id == 0 || ctx.bin_data_map.contains_key(&bd.storage_id) {
                 continue;
             }
-            let ext = bd.extension.as_deref().unwrap_or("");
-            let media_type = mime_from_ext(ext);
+            let media_type = mime_from_ext(record_extension(bd));
             let additional = usize::from(!ctx.bin_data_map.contains_key(&bd.storage_id));
             storage
                 .reserve_map(&mut ctx.bin_data_map, additional)
@@ -499,8 +493,7 @@ impl SerializeContext {
                         .unwrap_or_default(),
                 )
                 .map_err(context_error)?;
-            let ext = bd.extension.as_deref().unwrap_or("");
-            let media_type = mime_from_ext(ext);
+            let media_type = mime_from_ext(record_extension(bd));
             let additional = usize::from(!ctx.bin_data_map.contains_key(&link_id));
             storage
                 .reserve_map(&mut ctx.bin_data_map, additional)
@@ -597,7 +590,6 @@ impl SerializeContext {
             &self.tab_pr_ids.storage_failure,
             &self.numbering_ids.storage_failure,
             &self.style_ids.storage_failure,
-            &self.table_instance_ids.storage_failure,
         ]
         .into_iter()
         .find_map(Option::as_deref)
@@ -916,8 +908,6 @@ fn register_border_fills_in_control(
 ) -> Result<(), SerializeError> {
     match ctrl {
         Control::Table(tbl) => {
-            ctx.table_instance_ids.register(tbl.common.instance_id);
-            ctx.check_storage()?;
             register_table_border_fills(ctx, tbl)?;
             for cell in &tbl.cells {
                 register_border_fills_in_paragraphs(ctx, &cell.paragraphs, depth + 1)?;
@@ -1025,6 +1015,17 @@ fn register_border_fills_in_shape(
     }
 
     Ok(())
+}
+
+/// HWP 연결 레코드에는 확장자가 없다. 한컴처럼 연결 경로에서 얻는다.
+fn record_extension(bd: &crate::model::bin_data::BinData) -> &str {
+    let own = bd.extension.as_deref().filter(|ext| !ext.is_empty());
+    own.or_else(|| {
+        let mut paths = bd.abs_path.iter().chain(&bd.rel_path);
+        let (_, ext) = paths.find(|path| !path.is_empty())?.rsplit_once('.')?;
+        (!ext.contains(['/', '\\'])).then_some(ext)
+    })
+    .unwrap_or("")
 }
 
 fn bin_prefix(media_type: &str) -> &'static str {

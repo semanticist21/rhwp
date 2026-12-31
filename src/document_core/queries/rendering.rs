@@ -5549,7 +5549,18 @@ impl DocumentCore {
         self.mark_section_dirty(section_idx);
         // 문단 수가 바뀐 편집 뒤에도 표마다 제 측정값을 잇는다.
         if let Some(measured) = self.measured_sections.get_mut(section_idx) {
-            measured.follow_tables(&self.document.sections[section_idx].paragraphs);
+            let paragraphs = &self.document.sections[section_idx].paragraphs;
+            measured.follow_tables(paragraphs);
+            // 바뀐 문단을 가릴 수 없는 편집(칸 안 표의 속성, 스타일, 번호)도 고친 표의 높이를 다시 정하게 한다.
+            // 내용이 그대로인 표는 높이도 그대로다.
+            for table in &mut measured.tables {
+                let owner = paragraphs
+                    .get(table.para_index)
+                    .and_then(|para| para.controls.get(table.control_index));
+                if matches!(owner, Some(Control::Table(owner)) if owner.has_edited_cell_lines()) {
+                    table.row_floor_released = true;
+                }
+            }
         }
         // 전체 문단 dirty (모두 재측정 필요)
         if section_idx < self.dirty_paragraphs.len() {
@@ -5969,10 +5980,11 @@ impl DocumentCore {
     /// 편집 중인 문서를 그 문서의 다른 상태로 바꾼 뒤 다시 만든다. `measured`의 표가 불러온 행 높이를 잇는다. 잇지
     /// 않으면 지금 자라 있는 높이를 불러온 높이로 보아 표가 다시 낮아지지 않는다.
     pub(crate) fn rebuild_derived_state_after(&mut self, measured: Vec<MeasuredSection>) {
-        self.pending_cell_format_vpos = false;
         crate::renderer::equation::document_alignment::prepare(&mut self.document);
         self.rebuild_resolved_styles();
         self.rebuild_embedded_exact_font_sources();
+        // 묶음 편집에서 미뤄 둔 칸 서식은 새 스타일로 마저 맞춘 뒤 다시 조판한다.
+        self.flush_cell_format_vpos();
         self.recompose_all_with_horizontal_shaping();
         self.mark_all_sections_dirty();
         self.measured_tables.clear();
