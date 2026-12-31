@@ -732,12 +732,10 @@ impl DocumentCore {
         let body = &self.pagination[section_idx].pages[page_idx]
             .layout
             .body_area;
-        let stored = paragraphs[next].line_segs.first()?.vertical_pos;
-        // 한컴이 적은 자리는 편집으로 옮겨도 표의 모든 줄보다 아래로 내려가지 않는다.
-        let rows: i64 = table.get_row_heights().into_iter().map(i64::from).sum();
-        if !crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+        // 한컴 파일은 표가 든 문단에도 글줄을 적는다. 그 파일의 저장 자리는 바꾸지 않는다.
+        if !crate::renderer::float_placement::is_unlined_table_host(&paragraphs[*host])
+            || !crate::renderer::float_placement::is_para_topbottom_float(&table.common)
             || !paragraphs[next].stored_flow_shifted
-            || i64::from(stored) <= rows
             || continues_previous(paragraphs, (next, 0)).is_none()
         {
             return None;

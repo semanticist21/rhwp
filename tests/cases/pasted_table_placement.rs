@@ -386,32 +386,57 @@ fn long_pasted_table_continues_on_the_next_page() {
 /// 메일·소식지처럼 배치용 표를 여러 겹 감싼 긴 표도 한 쪽에서 잘리지 않는다.
 #[test]
 fn long_table_inside_several_wrappers_continues_on_the_next_page() {
-    let paragraphs = |from: usize, to: usize| -> String {
-        (from..to).map(|row| format!("<p>r{row}.</p>")).collect()
-    };
+    assert_wrapped("행", long);
+}
+
+#[test]
+fn long_text_inside_several_wrappers_continues_on_the_next_page() {
+    assert_wrapped("문단", |rows| numbered_paragraphs(0..rows));
+}
+
+#[test]
+fn tables_inside_several_wrappers_continue_on_the_next_page() {
+    assert_wrapped("문단 열 개씩 든 표", |rows| {
+        (0..rows / 10)
+            .map(|block| {
+                let text = numbered_paragraphs(block * 10..block * 10 + 10);
+                format!("<table><tr><td>{text}</td></tr></table>")
+            })
+            .collect()
+    });
+}
+
+fn numbered_paragraphs(rows: std::ops::Range<usize>) -> String {
+    rows.map(|row| format!("<p>r{row}.</p>")).collect()
+}
+
+/// 표를 두 겹, 세 겹 감싸 붙이고 화면과 다시 연 HWPX·HWP에 모든 줄이 한 번씩 있는지 본다.
+fn assert_wrapped(kind: &str, inner: impl Fn(usize) -> String) {
     for wrappers in [2, 3] {
         for rows in [60, 100, 200] {
-            let blocks: String = (0..rows / 10)
-                .map(|block| {
-                    let text = paragraphs(block * 10, block * 10 + 10);
-                    format!("<table><tr><td>{text}</td></tr></table>")
-                })
-                .collect();
-            for (kind, inner) in [
-                ("행", long(rows)),
-                ("문단", paragraphs(0, rows)),
-                ("문단 열 개씩 든 표", blocks),
-            ] {
-                let html = (0..wrappers).fold(inner, |html, _| {
-                    format!("<table><tr><td>{html}</td></tr></table>")
-                });
-                let mut core = with_text("위");
-                core.paste_html_native(0, 0, 1, &html).expect("paste");
-                assert_rows(&core, rows, 1, &format!("{wrappers}겹 {kind} {rows}"));
-                assert!(core.page_count() > 1, "{wrappers}겹 {kind} {rows}");
-            }
+            let html = (0..wrappers).fold(inner(rows), |html, _| {
+                format!("<table><tr><td>{html}</td></tr></table>")
+            });
+            let mut core = with_text("위");
+            core.paste_html_native(0, 0, 1, &html).expect("paste");
+            assert_rows(&core, rows, 1, &format!("{wrappers}겹 {kind} {rows}"));
+            assert!(core.page_count() > 1, "{wrappers}겹 {kind} {rows}");
         }
     }
+}
+
+/// 한컴 2020은 쪽 끝에 93이 남는 행을 넘기고 103이 남는 행을 받는다(`firstfrag_reserve_boundary.hwpx`).
+/// 17pt 33행은 76이 남으므로 붙인 표는 한 쪽에 32행을 둔다.
+#[test]
+fn pasted_table_keeps_the_reserve_at_the_page_bottom() {
+    let mut core = blank();
+    let html = long(80).replace("<td>", r#"<td style="font-size:17pt">"#);
+    core.paste_html_native(0, 0, 0, &html).expect("paste");
+    let live = pages(&core);
+    for (row, page) in [(31, 0), (32, 1), (63, 1), (64, 2)] {
+        assert_eq!(find(&live, &format!("r{row}.")).0, page, "{row}행");
+    }
+    assert_rows(&core, 80, 1, "17pt 표");
 }
 
 /// 한컴 `p6-all`: 띄운 표 뒤 문단의 저장 줄은 표 높이와 위아래 바깥 여백만큼 내려간다.

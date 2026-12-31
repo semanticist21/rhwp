@@ -10498,13 +10498,15 @@ pub(crate) fn recalculate_section_vpos_with_start(
                                 && stored_float_successor_at_box_end(host, table, &paragraphs[pi]))
                     })
             });
-        // 줄 높이에 들지 않는 표가 바로 위에 있고 이 문단이 그 상자만큼 내려가 있으면 표 아래 자리다. 앞줄 끝에
+        // 글줄 없이 띄운 표만 든 문단이 바로 위에 있고 이 문단이 그 상자만큼 내려가 있으면 표 아래 자리다. 앞줄 끝에
         // 다시 이으면 글이 표 위로 올라간 자리를 저장하고, 다시 나눌 때 옛 쪽 경계로 읽힌다.
         let below_float_box = pi == start_para
             && !is_ignored(pi)
             && pi
                 .checked_sub(1)
-                .map(|host| float_table_box(&paragraphs[host]))
+                .map(|host| &paragraphs[host])
+                .filter(|host| crate::renderer::float_placement::is_unlined_table_host(host))
+                .map(float_table_box)
                 .is_some_and(|height| {
                     height > 0 && i64::from(current_start) - i64::from(next_vpos) >= height
                 });
