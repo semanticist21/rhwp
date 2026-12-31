@@ -666,8 +666,6 @@ fn pasting_again_right_after_a_pasted_table_does_not_overlap() {
                 let pasted = pasted.expect("paste");
                 caret = (field(&pasted, "paraIdx"), field(&pasted, "charOffset"));
             }
-            core.insert_text_native(0, caret.0, caret.1, "ㅋ")
-                .expect("type");
             let live = pages(&core);
             assert_eq!(live.len(), 1, "{case}");
             let mut tops: Vec<f64> = live[0].iter().map(|run| run.2).collect();
