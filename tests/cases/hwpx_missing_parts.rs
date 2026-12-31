@@ -781,7 +781,8 @@ fn a_chart_drawn_from_an_ole_without_its_data_says_so() {
         [format!("{chart}#data")],
         "{name}"
     );
-    assert!(!shown(&bytes).contains("BinData #"), "{name}: 틀만 그렸다");
+    let nothing = package.clone().without(&[&chart, &ole]).bytes();
+    assert!(shown(&bytes) != shown(&nothing), "{name}: 그리지 않았다");
     assert_bytes_save(&bytes, &name);
     let core = DocumentCore::from_bytes(&bytes).unwrap();
     for saved in [
@@ -952,10 +953,15 @@ fn pictures_are_checked_after_opening_and_before_anything_is_saved() {
     // 여는 동안에는 확인하지 않는다.
     assert!(!parse_document_with_metadata(&bytes).unwrap().partially_read);
     let core = DocumentCore::from_bytes(&bytes).unwrap();
+    let shown = core.render_page_svg_native(0).unwrap();
     let steps = (1..).find(|_| core.check_bin_data(40_000)).unwrap();
     assert!(steps > 3, "{steps}");
     assert!(core.is_partially_read());
     assert_eq!(core.missing_parts(), [PICTURE]);
+    assert!(
+        core.render_page_svg_native(0).unwrap() == shown,
+        "확인한 뒤 모양이 달라졌다"
+    );
 
     // 확인하기 전에 저장해도 확인을 마친 뒤와 똑같다.
     type Save = fn(&DocumentCore) -> Vec<u8>;
