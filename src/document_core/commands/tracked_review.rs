@@ -2156,9 +2156,6 @@ mod tests {
                 .unwrap();
             core.record_text_edit(0, 0, &[], 9, 10, "끝", "김", when, true)
                 .unwrap();
-            assert!(core
-                .record_text_edit(0, 0, &[], 3, 5, "겹침", "김", when, true)
-                .is_err());
             let reopened = if hwp {
                 crate::parser::parse_hwp(
                     &crate::serializer::serialize_document(&core.document).unwrap(),

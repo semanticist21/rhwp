@@ -77,8 +77,8 @@ fn lift_spanning_field(paragraphs: &mut [Paragraph], id: u32) -> bool {
     paragraphs[begin.0].remove_unclosed_field_begin(begin.1)
 }
 
-/// 지우는 글 사이에 시작이나 끝 표지가 든 필드를 걷고, 링크를 걸기 전 모양을
-/// 문단 번호와 함께 돌려준다. 글자 자리는 그대로다.
+/// 지우는 글 사이에 시작이나 끝 표지가 든 필드를 걷고, 링크를 걸기 전 모양을 문단 번호와 함께 돌려준다. 글자 자리는
+/// 그대로다.
 fn lift_crossed_fields(
     paragraphs: &mut [Paragraph],
     start: RangeEnd,
