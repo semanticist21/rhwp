@@ -54,7 +54,9 @@ fn vertical_split_keeps_picture_and_gives_new_cell_a_text_line() {
         28421
     );
     core.merge_table_cells_native(0, 12, 0, 0, 0, 1, 0).unwrap();
-    core.split_table_cell_native(0, 12, 0, 0, 0).unwrap();
+    // 합치면 둘째 행이 없어지므로(한글 2024) 줄 수를 정해 다시 나눈다.
+    core.split_table_cell_into_native(0, 12, 0, 0, 0, 2, 1, false, false)
+        .unwrap();
     assert_blank_cell(&core);
     for _ in 0..2 {
         core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();

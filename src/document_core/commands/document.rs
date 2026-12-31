@@ -414,6 +414,7 @@ impl DocumentCore {
         storage.bytes(0).map_err(storage_error)?;
         let mut document = parsed.document;
         let partially_read = parsed.partially_read;
+        let missing_parts = parsed.missing_parts;
         let hml_metadata = parsed.hml_metadata;
         #[cfg(feature = "pdf-import")]
         let pdf_metadata = parsed.pdf_metadata;
@@ -699,6 +700,7 @@ impl DocumentCore {
             para_offset: Vec::new(),
             source_format,
             partially_read,
+            missing_parts,
             hml_metadata,
             #[cfg(feature = "pdf-import")]
             pdf_metadata,
@@ -1326,6 +1328,7 @@ impl DocumentCore {
                         );
                         let owner_widths = table.paragraph_frame_owner_widths();
                         let table_padding = table.padding;
+                        let zones = table.zone_fill_areas();
                         for (cell, owner_width) in table.cells.iter_mut().zip(owner_widths) {
                             let Some(cell_inner_width) = cell_line_frame::inline_extent_px(
                                 cell,
@@ -1348,12 +1351,10 @@ impl DocumentCore {
                                         )
                             };
                             let cell_diagonal = bf_has_diagonal(cell.border_fill_id)
-                                || table.zones.iter().any(|z| {
-                                    z.start_row <= cell.row
-                                        && cell.row <= z.end_row
-                                        && z.start_col <= cell.col
-                                        && cell.col <= z.end_col
-                                        && bf_has_diagonal(z.border_fill_id)
+                                || zones.iter().any(|&([top, left, bottom, right], id)| {
+                                    (top..bottom).contains(&cell.row)
+                                        && (left..right).contains(&cell.col)
+                                        && bf_has_diagonal(id)
                                 });
                             for cell_para in &mut cell.paragraphs {
                                 // [#2195] 셀 NO_LS 확장은 **컨트롤 없는 순수 빈 문단**
@@ -2897,6 +2898,7 @@ impl DocumentCore {
             };
             let owner_widths = table.paragraph_frame_owner_widths();
             let table_padding = table.padding;
+            let zones = table.zone_fill_areas();
             let bf_has_diagonal = |id: u16| {
                 id != 0
                     && styles
@@ -2911,12 +2913,10 @@ impl DocumentCore {
                     continue;
                 };
                 let diagonal = bf_has_diagonal(cell.border_fill_id)
-                    || table.zones.iter().any(|zone| {
-                        zone.start_row <= cell.row
-                            && cell.row <= zone.end_row
-                            && zone.start_col <= cell.col
-                            && cell.col <= zone.end_col
-                            && bf_has_diagonal(zone.border_fill_id)
+                    || zones.iter().any(|&([top, left, bottom, right], id)| {
+                        (top..bottom).contains(&cell.row)
+                            && (left..right).contains(&cell.col)
+                            && bf_has_diagonal(id)
                     });
                 for child_para in &mut cell.paragraphs {
                     if !diagonal
@@ -3363,6 +3363,7 @@ impl DocumentCore {
         self.next_snapshot_id = 0;
         self.source_format = crate::parser::FileFormat::Hwp;
         self.partially_read = false;
+        self.missing_parts.clear();
         self.hml_metadata = None;
         #[cfg(feature = "pdf-import")]
         {

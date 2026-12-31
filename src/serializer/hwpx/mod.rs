@@ -162,6 +162,13 @@ where
 {
     use static_assets::*;
 
+    let doc = &*crate::model::table_row_grid::for_save(doc);
+    if crate::model::table_row_grid::has_row_without_cells(doc) {
+        return Err(SerializeError::UnsupportedInput(
+            "HWPX 표의 빈 논리 행을 내용·경계 손실 없이 표현할 수 없습니다".into(),
+        ));
+    }
+
     // 1-pass: ID 풀 구성
     let mut ctx = SerializeContext::try_collect_from_document(doc, storage, reservation)?;
 
@@ -321,14 +328,6 @@ where
         }
     }
 
-    if let Some(bytes) = ctx
-        .table_row_grids
-        .encode_with_storage(storage)
-        .map_err(SerializeError::UnsupportedInput)?
-    {
-        // 한컴은 실제 칸 경계로 같은 표를 그린다 — 내부 왕복 기록이라 손실로 남기지 않는다.
-        z.write_deflated(crate::model::table_row_grid::HWPX_ENTRY, &bytes)?;
-    }
     if let Some(bytes) = crate::model::border_paint::encode_with_storage(doc, storage)
         .map_err(SerializeError::UnsupportedInput)?
     {

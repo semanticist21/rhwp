@@ -89,13 +89,7 @@ fn html_cell_border_fill_id(
         .zones
         .iter()
         .rev()
-        .find(|zone| {
-            zone.border_fill_id > 0
-                && zone.start_row <= cell.row
-                && cell.row <= zone.end_row
-                && zone.start_col <= cell.col
-                && cell.col <= zone.end_col
-        })
+        .find(|zone| zone.border_fill_id > 0 && table.zone_covers(zone, cell))
         .map(|zone| zone.border_fill_id)
         .unwrap_or(cell.border_fill_id)
 }
@@ -1168,6 +1162,13 @@ impl DocumentCore {
     /// 기록 하나가 두 곳을 덮어, 거절할 때 지운 글이 붙인 자리에도 살아난다. 원본을 잘라 내 기록이 이 조각에만
     /// 남았으면 그대로 옮긴다.
     pub(super) fn clipboard_fragment(&mut self) -> Option<Vec<Paragraph>> {
+        let mut paragraphs = self.clipboard_copy()?;
+        crate::model::table_row_grid::drop_rows_in(&mut paragraphs);
+        Some(paragraphs)
+    }
+
+    /// `clipboard_fragment`에서 복사한 셀 블록의 행을 그대로 둔 것. 블록의 행마다 셀을 덮어 쓰는 셀 붙이기가 쓴다.
+    pub(super) fn clipboard_copy(&mut self) -> Option<Vec<Paragraph>> {
         let clip = (self.clipboard.as_ref()).filter(|clip| !clip.paragraphs.is_empty())?;
         let mut paragraphs = clip.paragraphs.clone();
         let moves = clip.moves_history;
