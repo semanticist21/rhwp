@@ -82,56 +82,13 @@ impl Paragraph {
             // 위치를 모르는 글자는 앞 글자에 이어 놓는다.
             let limit = (char_idx < chars.len())
                 .then(|| self.char_offsets.get(char_idx).copied().unwrap_or(cursor));
-            // 문단 끝에서는 남은 표지와 컨트롤이 모두 끝날 때까지 채운다.
-            loop {
-                let mark = marks
-                    .peek()
-                    .map(|&(pos, _)| pos)
-                    .filter(|&pos| limit.is_none_or(|limit| pos < limit));
-                if let Some(pos) = mark.filter(|&pos| pos <= cursor) {
-                    if pos < cursor {
-                        faults.push(StreamFault::Overlap(pos));
-                    }
-                    let (_, slot) = marks.next().unwrap();
-                    out.push(StreamEntry {
-                        pos: cursor,
-                        char_idx,
-                        slot,
-                        owns_char: false,
-                    });
-                    cursor += WIDTH;
-                    continue;
-                }
-                let stop = mark.or(limit);
-                let room = stop.is_none_or(|stop| cursor + WIDTH <= stop);
-                match self.controls.get(next_control) {
-                    Some(control) if room => {
-                        // 저장본에 자리가 없는 컨트롤은 놓인 곳만 가지고 폭은 쓰지 않는다.
-                        let width = u32::from(control.occupies_ctrl_char_slot()) * WIDTH;
-                        if stop.is_none() && cursor + WIDTH >= self.char_count.max(1) {
-                            faults.push(StreamFault::NoRoom(next_control));
-                        }
-                        out.push(StreamEntry {
-                            pos: cursor,
-                            char_idx,
-                            slot: StreamSlot::Control(next_control),
-                            owns_char: false,
-                        });
-                        next_control += 1;
-                        cursor += width;
-                    }
-                    _ => {
-                        let Some(stop) = stop else { break };
-                        if stop > cursor {
-                            faults.push(StreamFault::Hole(cursor, stop - cursor));
-                            cursor = stop;
-                        }
-                        if mark.is_none() {
-                            break;
-                        }
-                    }
-                }
-            }
+            self.fill_gap(
+                (char_idx, limit),
+                (&mut cursor, &mut next_control),
+                &mut marks,
+                &mut out,
+                faults,
+            );
             let (Some(&ch), Some(offset)) = (chars.get(char_idx), limit) else {
                 continue;
             };
@@ -163,6 +120,101 @@ impl Paragraph {
             faults.push(StreamFault::Hole(cursor, self.char_count - 1 - cursor));
         }
         (out, cursor)
+    }
+
+    /// `char_idx` 글자 앞 틈에 표지와 컨트롤을 차례대로 놓는다. `limit`은 그 글자의 위치이고, 문단 끝이면 없어서 남은 표지와
+    /// 컨트롤이 모두 끝날 때까지 채운다.
+    fn fill_gap(
+        &self,
+        (char_idx, limit): (usize, Option<u32>),
+        (cursor, next_control): (&mut u32, &mut usize),
+        marks: &mut std::iter::Peekable<std::vec::IntoIter<(u32, StreamSlot)>>,
+        out: &mut Vec<StreamEntry>,
+        faults: &mut Vec<StreamFault>,
+    ) {
+        const WIDTH: u32 = CTRL_CHAR_CODE_UNITS;
+        loop {
+            let mark = marks
+                .peek()
+                .map(|&(pos, _)| pos)
+                .filter(|&pos| limit.is_none_or(|limit| pos < limit));
+            if let Some(pos) = mark.filter(|&pos| pos <= *cursor) {
+                if pos < *cursor {
+                    faults.push(StreamFault::Overlap(pos));
+                }
+                let (_, slot) = marks.next().unwrap();
+                out.push(StreamEntry {
+                    pos: *cursor,
+                    char_idx,
+                    slot,
+                    owns_char: false,
+                });
+                *cursor += WIDTH;
+                continue;
+            }
+            let stop = mark.or(limit);
+            let room = stop.is_none_or(|stop| *cursor + WIDTH <= stop);
+            match self.controls.get(*next_control) {
+                Some(control) if room => {
+                    // 저장본에 자리가 없는 컨트롤은 놓인 곳만 가지고 폭은 쓰지 않는다.
+                    let width = u32::from(control.occupies_ctrl_char_slot()) * WIDTH;
+                    if stop.is_none() && *cursor + WIDTH >= self.char_count.max(1) {
+                        faults.push(StreamFault::NoRoom(*next_control));
+                    }
+                    out.push(StreamEntry {
+                        pos: *cursor,
+                        char_idx,
+                        slot: StreamSlot::Control(*next_control),
+                        owns_char: false,
+                    });
+                    *next_control += 1;
+                    *cursor += width;
+                }
+                _ => {
+                    let Some(stop) = stop else { break };
+                    if stop > *cursor {
+                        faults.push(StreamFault::Hole(*cursor, stop - *cursor));
+                        *cursor = stop;
+                    }
+                    if mark.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 제어마다, 마지막 글자 뒤에서 그 제어보다 앞에 놓이는 `controls[]` 밖 8유닛 슬롯의 수. `first`는 글이 끝난 뒤 처음
+    /// 놓이는 컨트롤이고 `text_end`는 글이 끝나는 위치다. 줄마다 부르므로 글자를 훑지 않는다.
+    ///
+    /// 누름틀 끝·다단락 누름틀 끝·제목 차례 표시는 CTRL_HEADER 없이 원시 스트림의 8유닛을 차지한다.
+    /// 한/글이 저장한 줄 시작(`LineSeg::text_start`)도 이 슬롯을 센 값이다.
+    pub(crate) fn trailing_auxiliary_slots(&self, first: usize, text_end: u32) -> Vec<u32> {
+        let mut before = vec![0; self.controls.len()];
+        let mut marks = self.stream_marks();
+        // 마지막 글자보다 앞에 놓인 표지는 글 사이에서 이미 놓였다.
+        let last = self.char_offsets.last().copied().unwrap_or(0);
+        marks.retain(|&(pos, _)| pos >= last);
+        if before.is_empty() || marks.is_empty() {
+            return before;
+        }
+        let (mut cursor, mut next_control) = (text_end, first);
+        let mut slots = Vec::with_capacity(self.controls.len() + marks.len());
+        self.fill_gap(
+            (0, None),
+            (&mut cursor, &mut next_control),
+            &mut marks.into_iter().peekable(),
+            &mut slots,
+            &mut Vec::new(),
+        );
+        let mut seen = 0;
+        for entry in slots {
+            match entry.slot {
+                StreamSlot::Control(index) => before[index] = seen,
+                _ => seen += 1,
+            }
+        }
+        before
     }
 
     /// 글과 컨트롤이 실제로 차지하는 저장 폭. 문단 끝 표지는 세지 않는다.
@@ -548,6 +600,44 @@ mod tests {
     }
 
     /// 손상된 파일은 필드 범위만 있고 그 컨트롤이 없을 수 있다. 그런 문단도 어디서든 나눌 수 있고 글을 잃지 않는다.
+    /// 글이 끝난 뒤의 개체 자리는 글자를 훑지 않고 세지만, 스트림을 처음부터 훑은 자리와 같다.
+    #[test]
+    fn control_positions_behind_the_text_follow_the_stream() {
+        fn orders(left: &str, made: String, out: &mut Vec<String>) {
+            if left.is_empty() {
+                out.push(made);
+                return;
+            }
+            for (at, ch) in left.char_indices() {
+                let rest = format!("{}{}", &left[..at], &left[at + ch.len_utf8()..]);
+                orders(&rest, format!("{made}{ch}"), out);
+            }
+        }
+        let mut seen = 0;
+        for (head, tail) in [
+            ("(가나", ")NQST"),
+            ("(가\t", ")NSP"),
+            ("(가)N나[다", "]NQT"),
+            ("T가N나", "()QT"),
+            ("", "()NQT"),
+        ] {
+            let mut specs = Vec::new();
+            orders(tail, head.to_string(), &mut specs);
+            specs.retain(|spec| spec.find('(') < spec.find(')'));
+            for spec in specs {
+                let p = Paragraph::spelled(&spec);
+                let positions = p.control_source_positions();
+                for entry in p.stream_slots(&mut Vec::new()) {
+                    if let StreamSlot::Control(index) = entry.slot {
+                        assert_eq!(positions[index].utf16, entry.pos, "{spec:?} {index}");
+                    }
+                }
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 120 + 24 + 24 + 12 + 60);
+    }
+
     #[test]
     fn a_range_without_its_control_can_be_split_anywhere() {
         for text_first in [true, false] {
