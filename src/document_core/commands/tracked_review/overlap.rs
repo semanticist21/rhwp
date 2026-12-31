@@ -544,13 +544,16 @@ pub(super) fn resolve(
         }
         ends.apply(paragraphs, index, decision, erase)?;
     }
-    // 두 조각에 나뉜 필드는 한 결정이 두 표지를 모두 지워야 한다. 짝이 없던 시작 표지는 혼자 지운다.
-    let [mut begins, mut ends] = erased;
+    // 한쪽 표지를 지운 필드는 남은 표지도 걷는다. 짝이 없던 시작 표지는 혼자 지운다.
+    let [begins, ends] = erased;
     let paired = |id: &u32| before.iter().any(|[_, ends]| ends.contains(id));
-    begins.retain(paired);
-    begins.sort_unstable();
-    ends.sort_unstable();
-    if begins != ends || torn_fields(paragraphs) > torn {
+    let lifted = (begins.iter())
+        .filter(|id| paired(id) && !ends.contains(id))
+        .all(|&id| lift_half(paragraphs, id, false))
+        && (ends.iter())
+            .filter(|id| !begins.contains(id))
+            .all(|&id| lift_half(paragraphs, id, true));
+    if !lifted || torn_fields(paragraphs) > torn {
         return Err(unsupported());
     }
     Ok(count)
@@ -747,6 +750,31 @@ fn torn_fields(paragraphs: &[Paragraph]) -> usize {
     let [seen, hidden] = halves_of(paragraphs);
     let torn = |mine: &[u32], other: &[u32]| mine.iter().filter(|id| other.contains(id)).count();
     torn(&seen[0], &hidden[1]) + torn(&seen[1], &hidden[0])
+}
+
+/// 보이는 글이나 숨은 원문에서 짝과 떨어진 표지 하나를 걷는다. `begin`이면 시작 표지, 아니면 끝 표지다.
+fn lift_half(paragraphs: &mut [Paragraph], id: u32, begin: bool) -> bool {
+    fn lift(p: &mut Paragraph, id: u32, begin: bool) -> bool {
+        let ranges = &p.field_ranges;
+        let control = (0..p.controls.len()).find(|&index| {
+            matches!(&p.controls[index], Control::Field(field) if field.field_id == id)
+                && !ranges.iter().any(|range| range.control_idx == index)
+        });
+        let end = (p.orphan_field_ends.iter()).position(|end| end.begin_id_ref == id);
+        match (begin, control, end) {
+            (true, Some(index), _) => return p.remove_unclosed_field_begin(index),
+            (false, _, Some(index)) => {
+                p.remove_orphan_field_end(index);
+                return true;
+            }
+            _ => {}
+        }
+        (p.tracking.iter_mut().flat_map(|t| &mut t.items)).any(|entry| match &mut entry.item {
+            TrackedItem::Hidden(fragment) => lift(fragment, id, begin),
+            _ => false,
+        })
+    }
+    paragraphs.iter_mut().any(|p| lift(p, id, begin))
 }
 
 /// `pos` 앞에서 걷은 필드 표지의 폭.

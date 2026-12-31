@@ -68,7 +68,8 @@ fn type_text(doc: &mut HwpDocument, path: Path, at: usize, text: &str) {
     if path.is_empty() {
         doc.insert_text_native(0, 0, at, text).unwrap();
     } else {
-        doc.insert_text_in_cell_by_path(0, 0, path, at, text).unwrap();
+        doc.insert_text_in_cell_by_path(0, 0, path, at, text)
+            .unwrap();
     }
 }
 
@@ -94,8 +95,7 @@ fn fill(doc: &mut HwpDocument, kind: Kind, path: Path) {
         }
         Kind::Link => {
             type_text(doc, path, 0, "abCDef");
-            doc.insert_hyperlink_native(&target(path), 2, 4, "https://example.com")
-                .unwrap();
+            link(doc, path);
         }
         Kind::Bookmark => {
             type_text(doc, path, 0, "abCDef");
@@ -104,6 +104,19 @@ fn fill(doc: &mut HwpDocument, kind: Kind, path: Path) {
         }
     }
     assert_eq!(show(paragraph(doc, path)), "ab[CD]ef", "{kind:?}");
+}
+
+/// 글자 2..4에 링크를 걸고 앱처럼 링크 글자 모양을 입힌다.
+fn link(doc: &mut HwpDocument, path: Path) {
+    doc.insert_hyperlink_native(&target(path), 2, 4, "https://example.com")
+        .unwrap();
+    let look = r##"{"textColor":"#0000ff","underlineType":"Bottom","underlineColor":"#0000ff"}"##;
+    if path.is_empty() {
+        doc.apply_char_format_native(0, 0, 2, 4, look).unwrap();
+    } else {
+        doc.apply_char_format_in_cell_by_path(0, 0, path, 2, 4, look)
+            .unwrap();
+    }
 }
 
 fn activate(doc: &mut HwpDocument, path: Path, control: usize) {
@@ -144,7 +157,8 @@ fn show(p: &Paragraph) -> String {
 /// 링크 안의 글만 첫 글자와 모양이 다르다. 새로 친 X는 보지 않는다.
 fn wrong_colors(p: &Paragraph) -> Vec<char> {
     let plain = p.char_shape_id_at(0);
-    let linked = |at: usize| (p.field_ranges.iter()).any(|r| r.start_char_idx <= at && at < r.end_char_idx);
+    let linked =
+        |at: usize| (p.field_ranges.iter()).any(|r| r.start_char_idx <= at && at < r.end_char_idx);
     (p.text.chars().enumerate())
         .filter(|&(at, c)| c != 'X' && (p.char_shape_id_at(at) != plain) != linked(at))
         .map(|(_, c)| c)
@@ -155,7 +169,10 @@ fn reopened(doc: &HwpDocument) -> [(&'static str, HwpDocument); 3] {
     let hwp = doc.export_hwp_native().expect("HWP 저장");
     let hwpx = doc.export_hwpx_native().expect("HWPX 저장");
     // 상태가 같은 문서를 하나 더 얻으려고 HWPX를 다시 연 것을 HWP로 한 번 더 저장한다.
-    let twice = HwpDocument::new(&hwpx).unwrap().export_hwp_native().unwrap();
+    let twice = HwpDocument::new(&hwpx)
+        .unwrap()
+        .export_hwp_native()
+        .unwrap();
     [("hwp", hwp), ("hwpx", hwpx), ("hwpx-hwp", twice)]
         .map(|(kind, bytes)| (kind, HwpDocument::new(&bytes).expect("다시 열기")))
 }
@@ -192,7 +209,10 @@ fn decide_everywhere(
         if got != want {
             failures.push(format!("{name} {what}: {got}, 한글 {want}"));
         } else if link && !wrong_colors(p).is_empty() {
-            failures.push(format!("{name} {what}: {want}의 글자 모양 {:?}", wrong_colors(p)));
+            failures.push(format!(
+                "{name} {what}: {want}의 글자 모양 {:?}",
+                wrong_colors(p)
+            ));
         }
     };
     let live = make();
@@ -224,7 +244,12 @@ fn decide_everywhere(
 }
 
 fn assert_none(failures: Vec<String>) {
-    assert!(failures.is_empty(), "{}건\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{}건\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// 고른 글자 범위와 지운 뒤의 문단. 한컴 2024의 n-·f-·k- 단계가 세 필드에서 같다.
@@ -268,7 +293,9 @@ fn a_deletion_across_one_mark_drops_the_field_and_keeps_the_rest() {
                     let p = paragraph(&doc, path);
                     let got = show(p);
                     if got != want {
-                        failures.push(format!("{kind:?} {path:?} {name} {way}: {got}, 한글 {want}"));
+                        failures.push(format!(
+                            "{kind:?} {path:?} {name} {way}: {got}, 한글 {want}"
+                        ));
                     } else if kind == Kind::Link && from > 0 && !wrong_colors(p).is_empty() {
                         failures.push(format!(
                             "{path:?} {name} {way}: 링크 모양이 남은 글 {:?}",
@@ -287,15 +314,20 @@ fn a_bookmark_over_two_paragraphs_goes_with_either_mark() {
     let sample = || {
         let mut doc = blank();
         type_text(&mut doc, &[], 0, "abCDef");
-        doc.add_block_bookmark_native(&place(&[]), 2, 0, 4, "bm").unwrap();
+        doc.add_block_bookmark_native(&place(&[]), 2, 0, 4, "bm")
+            .unwrap();
         doc.split_paragraph_native(0, 0, 3, None).unwrap();
         doc
     };
     let marks = |doc: &HwpDocument| {
         (doc.document().sections[0].paragraphs.iter())
-            .map(|p| p.orphan_field_ends.len() + p.controls.iter()
-                .filter(|c| matches!(c, Control::Field(_)))
-                .count())
+            .map(|p| {
+                p.orphan_field_ends.len()
+                    + p.controls
+                        .iter()
+                        .filter(|c| matches!(c, Control::Field(_)))
+                        .count()
+            })
             .sum::<usize>()
     };
     let text = |doc: &HwpDocument| {
@@ -311,7 +343,8 @@ fn a_bookmark_over_two_paragraphs_goes_with_either_mark() {
         ((0, 1, 1, 1), "aef"),
     ] {
         let mut doc = sample();
-        doc.delete_range_native(0, range.0, range.1, range.2, range.3, None).unwrap();
+        doc.delete_range_native(0, range.0, range.1, range.2, range.3, None)
+            .unwrap();
         assert_eq!((text(&doc).as_str(), marks(&doc)), (want, 0), "{range:?}");
     }
     // 두 표지가 모두 남으면 책갈피도 남는다.
@@ -347,10 +380,18 @@ fn backspace_and_delete_beside_a_mark_remove_only_the_field() {
             ] {
                 let edge = doc
                     .field_edge_at_caret_native(
-                        0, 0, path, offset, false, inside.then_some(control), forward,
+                        0,
+                        0,
+                        path,
+                        offset,
+                        false,
+                        inside.then_some(control),
+                        forward,
                     )
                     .unwrap();
-                let found = edge.as_ref().map(|edge| (edge.control_index, edge.kind, edge.begin));
+                let found = edge
+                    .as_ref()
+                    .map(|edge| (edge.control_index, edge.kind, edge.begin));
                 assert_eq!(
                     found,
                     begin.map(|begin| (control, kind_name(kind), begin)),
@@ -358,7 +399,8 @@ fn backspace_and_delete_beside_a_mark_remove_only_the_field() {
                 );
             }
             let mut doc = doc;
-            doc.remove_field_marks_native(0, 0, path, control, None).unwrap();
+            doc.remove_field_marks_native(0, 0, path, control, None)
+                .unwrap();
             assert_eq!(show(paragraph(&doc, path)), "abCDef");
             assert_eq!(wrong_colors(paragraph(&doc, path)), [], "{kind:?}");
             // 글을 모두 지운 필드 안에서는 백스페이스와 Delete가 아무것도 하지 않는다.
@@ -370,7 +412,8 @@ fn backspace_and_delete_beside_a_mark_remove_only_the_field() {
             }
             let control = paragraph(&doc, path).field_ranges[0].control_idx;
             for forward in [false, true] {
-                let edge = doc.field_edge_at_caret_native(0, 0, path, 2, false, Some(control), forward);
+                let edge =
+                    doc.field_edge_at_caret_native(0, 0, path, 2, false, Some(control), forward);
                 assert_eq!(edge.unwrap(), None, "{kind:?} 빈 필드");
             }
         }
@@ -437,16 +480,21 @@ fn a_tracked_deletion_across_one_mark_hides_both_marks() {
 /// 링크를 걸고 앱처럼 글자 모양 변경까지 적는다.
 fn add_tracked_link(doc: &mut HwpDocument) {
     let before = paragraph(doc, &[]).char_shape_id_at(2).unwrap();
-    doc.insert_hyperlink_native(&target(&[]), 2, 4, "https://example.com").unwrap();
+    link(doc, &[]);
     let p = paragraph(doc, &[]);
-    let (control, after) = (p.field_ranges[0].control_idx, p.char_shape_id_at(2).unwrap());
-    doc.record_new_field_native(0, 0, &[], control, "Me", DATE).unwrap();
+    let (control, after) = (
+        p.field_ranges[0].control_idx,
+        p.char_shape_id_at(2).unwrap(),
+    );
+    doc.record_new_field_native(0, 0, &[], control, "Me", DATE)
+        .unwrap();
     let row = json!([{
         "kind": "CharShape", "sectionIndex": 0, "paragraphIndex": 0, "cellPath": [],
         "charOffset": 2, "endCharOffset": 4,
         "previousShapeId": before, "currentShapeId": after,
     }]);
-    doc.record_format_changes_json(&row.to_string(), "Me", DATE).unwrap();
+    doc.record_format_changes_json(&row.to_string(), "Me", DATE)
+        .unwrap();
 }
 
 fn plain() -> HwpDocument {
@@ -465,28 +513,48 @@ fn adding_and_removing_a_link_are_recorded() {
         assert_eq!(records(&doc), 2);
         doc
     };
-    decide_everywhere("걸기", true, &add, ["ab[CD]ef", "ab[CD]ef", "abCDef"], &mut failures);
+    decide_everywhere(
+        "걸기",
+        true,
+        &add,
+        ["ab[CD]ef", "ab[CD]ef", "abCDef"],
+        &mut failures,
+    );
     // 한컴 t-unlink: 두 표지의 삭제 한 기록과 글자 모양 변경 한 기록
     for kind in KINDS {
         let remove = || {
             let mut doc = sample(kind);
             let control = paragraph(&doc, &[]).field_ranges[0].control_idx;
-            doc.remove_field_marks_native(0, 0, &[], control, Some(("Me", DATE))).unwrap();
+            doc.remove_field_marks_native(0, 0, &[], control, Some(("Me", DATE)))
+                .unwrap();
             assert_eq!(records(&doc), 1 + u32::from(kind == Kind::Link));
             doc
         };
         let name = format!("{kind:?} 걷기");
-        decide_everywhere(&name, kind == Kind::Link, &remove, ["abCDef", "abCDef", "ab[CD]ef"], &mut failures);
+        decide_everywhere(
+            &name,
+            kind == Kind::Link,
+            &remove,
+            ["abCDef", "abCDef", "ab[CD]ef"],
+            &mut failures,
+        );
     }
     // 필드를 걷고 그 글까지 지우면 한글에서 두 표지까지 고른 삭제와 같다. 한글은 HWPX로 다시 열면 이 기록을 잃는다.
     let both = || {
         let mut doc = sample(Kind::Link);
         let control = paragraph(&doc, &[]).field_ranges[0].control_idx;
-        doc.remove_field_marks_native(0, 0, &[], control, Some(("Me", DATE))).unwrap();
+        doc.remove_field_marks_native(0, 0, &[], control, Some(("Me", DATE)))
+            .unwrap();
         tracked(&mut doc, (2, 4), "");
         doc
     };
-    decide_everywhere("표지까지 지움", true, &both, ["abef", "abef", "ab[CD]ef"], &mut failures);
+    decide_everywhere(
+        "표지까지 지움",
+        true,
+        &both,
+        ["abef", "abef", "ab[CD]ef"],
+        &mut failures,
+    );
     assert_none(failures);
 }
 
@@ -495,8 +563,12 @@ fn undoing_my_own_link_leaves_no_record() {
     let mut doc = plain();
     add_tracked_link(&mut doc);
     let control = paragraph(&doc, &[]).field_ranges[0].control_idx;
-    doc.remove_field_marks_native(0, 0, &[], control, Some(("Me", DATE))).unwrap();
-    assert_eq!((show(paragraph(&doc, &[])).as_str(), records(&doc)), ("abCDef", 0));
+    doc.remove_field_marks_native(0, 0, &[], control, Some(("Me", DATE)))
+        .unwrap();
+    assert_eq!(
+        (show(paragraph(&doc, &[])).as_str(), records(&doc)),
+        ("abCDef", 0)
+    );
     assert_eq!(wrong_colors(paragraph(&doc, &[])), []);
 
     let mut failures = Vec::new();
@@ -506,6 +578,12 @@ fn undoing_my_own_link_leaves_no_record() {
         tracked(&mut doc, (1, 3), "");
         doc
     };
-    decide_everywhere("내 링크에 걸친 지우기", true, &crossed, ["aDef", "aDef", "abCDef"], &mut failures);
+    decide_everywhere(
+        "내 링크에 걸친 지우기",
+        true,
+        &crossed,
+        ["aDef", "aDef", "abCDef"],
+        &mut failures,
+    );
     assert_none(failures);
 }

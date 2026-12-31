@@ -19,8 +19,13 @@ fn change_name(info: &DocInfo, kind: u8, change: u32) -> String {
     format!("{sign}{author}")
 }
 
-/// 숨은 원문까지 저장 순서로 편 자리들.
-fn tokens(info: &DocInfo, p: &Paragraph, open: &mut Vec<(u8, u32)>) -> Vec<Token> {
+/// 숨은 원문까지 저장 순서로 편 자리들. `begun`에는 지나온 필드의 번호와 이름을 적어 다른 조각에서 닫는 끝 표지의 이름을 찾는다.
+fn tokens(
+    info: &DocInfo,
+    p: &Paragraph,
+    open: &mut Vec<(u8, u32)>,
+    begun: &mut Vec<(u32, String)>,
+) -> Vec<Token> {
     let field = |index: usize| {
         let Control::Field(field) = &p.controls[index] else {
             return "?".into();
@@ -39,13 +44,20 @@ fn tokens(info: &DocInfo, p: &Paragraph, open: &mut Vec<(u8, u32)>) -> Vec<Token
         let name = match entry.slot {
             StreamSlot::Control(i) => match &p.controls[i] {
                 Control::SectionDef(_) | Control::ColumnDef(_) => continue,
-                Control::Field(_) => format!("<{}", field(i)),
+                Control::Field(f) => {
+                    begun.push((f.field_id, field(i)));
+                    format!("<{}", field(i))
+                }
                 Control::Footnote(_) => "{fn}".into(),
                 Control::Equation(_) => "{eq}".into(),
                 _ => "{?}".into(),
             },
             StreamSlot::FieldEnd(i) => format!("{}>", field(p.field_ranges[i].control_idx)),
-            StreamSlot::OrphanEnd(_) | StreamSlot::TitleMark(_) => "?>".into(),
+            StreamSlot::OrphanEnd(i) => {
+                // 조각을 펴며 만난 차례가 저장 순서와 다를 수 있어, 이름은 문단을 다 편 뒤에 붙인다.
+                format!("#{}>", p.orphan_field_ends[i].begin_id_ref)
+            }
+            StreamSlot::TitleMark(_) => "?>".into(),
         };
         places.push((entry.pos, name));
     }
@@ -62,7 +74,7 @@ fn tokens(info: &DocInfo, p: &Paragraph, open: &mut Vec<(u8, u32)>) -> Vec<Token
                     let at = open.iter().rposition(|key| *key == (*kind, *change));
                     open.remove(at.expect("짝 없는 끝 표지"));
                 }
-                TrackedItem::Hidden(fragment) => out.extend(tokens(info, fragment, open)),
+                TrackedItem::Hidden(fragment) => out.extend(tokens(info, fragment, open, begun)),
                 TrackedItem::Break(_) => out.push(("¶".into(), BTreeSet::new())),
             }
         }
@@ -80,7 +92,14 @@ fn read(document: &Document) -> Vec<Token> {
     assert_eq!(p.stream_disagreement(), None);
     assert_eq!(p.char_count, p.stream_len() + 1, "{}", p.text);
     let mut open = Vec::new();
-    let found = tokens(&document.doc_info, p, &mut open);
+    let mut begun = Vec::new();
+    let mut found = tokens(&document.doc_info, p, &mut open, &mut begun);
+    for (name, _) in &mut found {
+        if let Some(id) = name.strip_prefix('#').and_then(|n| n.strip_suffix('>')) {
+            let own = begun.iter().find(|(begin, _)| begin.to_string() == id);
+            *name = format!("{}>", own.map_or("?", |(_, name)| name));
+        }
+    }
     assert!(open.is_empty(), "닫지 않은 변경 {open:?}");
     found
 }
@@ -375,19 +394,24 @@ fn random_edits(seed: u64) -> Result<Vec<String>, String> {
                 let span = (shown[from], shown[to - 1]);
                 doc.edit(who, from..to, "", None).map(|()| {
                     let found = read(&doc.0);
-                    let exists = |name: &String| found.iter().any(|(n, _)| n == name);
-                    // 표지가 고른 글자 사이에 든 링크는 두 표지가 함께 사라질 수 있다.
+                    // 표지가 고른 글자 사이에 든 링크와 책갈피는 두 표지가 함께 사라지거나 삭제에 덮인다.
                     let across: Vec<String> = (before[span.0..=span.1].iter())
-                        .filter(|(name, _)| name.contains('L') && !exists(name))
+                        .filter(|(name, covers)| {
+                            name.contains(['L', 'B']) && !covers.iter().any(|c| c.starts_with('-'))
+                        })
                         .map(|(name, _)| name.trim_matches(['<', '>']).to_string())
                         .collect();
+                    let left = (found.iter()).any(|(name, covers)| {
+                        across.contains(&name.trim_matches(['<', '>']).into())
+                            && !covers.contains(&format!("-{who}"))
+                    });
                     let gone = |name: &str| across.contains(&name.trim_matches(['<', '>']).into());
                     let want: Vec<Token> = (erased(&before, span, who).into_iter().flatten())
                         .filter(|(name, _)| !gone(name))
                         .collect();
                     // 고른 글자 사이의 개체와 표지를 뺀 자리들이 차례까지 같아야 한다.
                     let mut rest = found.iter();
-                    want.iter().all(|token| rest.any(|found| found == token))
+                    !left && want.iter().all(|token| rest.any(|found| found == token))
                 })
             }
             6 if from < to => {

@@ -577,8 +577,6 @@ fn a_deletion_over_only_the_start_of_a_field_leaves_no_loose_end() {
         let case = Case::read(text, field);
         let mut found = run(&case, &[(0, true)]);
         found.extend(run(&case, &[(0, false)]));
-        // 링크의 한쪽 끝에만 걸친 삭제는 아직 받지 않는다.
-        found.retain(|why| field != FieldType::Hyperlink || !why.ends_with("Refused"));
         assert!(found.is_empty(), "{field:?}\n{}", found.join("\n"));
     }
 }
@@ -627,14 +625,8 @@ fn a_change_over_the_whole_text_of_a_field_is_decided() {
     }
     // 삭제가 링크의 끝 표지에 걸쳐 있을 때 링크 글을 넣은 삽입을 거절한다.
     all_right("가<[나다](>라)마", FieldType::Hyperlink, &[&[(0, false)]]);
-    // 넣은 글을 거절하면 링크의 끝 표지만 덮은 삭제가 남는다. 링크의 한쪽 끝에만 걸친 삭제는 아직 숨기지 못하므로 거절을
-    // 받지 않는다.
-    let case = Case::read("가<[나(다]>)라", FieldType::Hyperlink);
-    let found = run(&case, &[(0, false)]);
-    assert!(
-        !found.is_empty() && found.iter().all(|why| why.ends_with("Refused")),
-        "{found:?}"
-    );
+    // 넣은 글을 거절하면 링크의 끝 표지까지 덮은 삭제가 남는다.
+    all_right("가<[나(다]>)라", FieldType::Hyperlink, &[&[(0, false)]]);
 }
 
 /// 문단 끝에 있는 필드의 글을 모두 지우고 HWPX로 저장해도 숨은 글은 필드 안에 남아야 한다.
