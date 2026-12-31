@@ -819,3 +819,83 @@ fn irregular_nested_rows_keep_unselected_widths_and_match_hancom_grid() {
         assert_eq!(summary(inner_table(&second).1), want, "{format} second");
     }
 }
+
+/// 간격이 있는 안쪽 표의 모든 행 높이를 같게 맞추고 저장해도 바깥 표의 높이가 그대로다.
+#[test]
+fn equalized_nested_rows_with_spacing_reopen_at_the_same_height() {
+    use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+    fn tables(node: &RenderNode, out: &mut Vec<f64>) {
+        if matches!(node.node_type, RenderNodeType::Table(_)) {
+            out.push((node.bbox.height * 10.0).round() / 10.0);
+        }
+        for child in &node.children {
+            tables(child, out);
+        }
+    }
+    let state = |doc: &DocumentCore| {
+        let mut drawn = Vec::new();
+        tables(&doc.build_page_render_tree(0).unwrap().root, &mut drawn);
+        let (_, _, outer) = body_table(doc);
+        let host = &outer.cells[4].paragraphs[0];
+        let Control::Table(inner) = &host.controls[0] else {
+            panic!("안쪽 표");
+        };
+        let rows = |t: &Table| {
+            t.cells
+                .iter()
+                .step_by(3)
+                .map(|c| c.height)
+                .collect::<Vec<_>>()
+        };
+        let lines: Vec<_> = host.line_segs.iter().map(|l| l.line_height).collect();
+        let model = format!(
+            "바깥 {} {:?} 안쪽 {} {:?} 줄 {lines:?}",
+            outer.common.height,
+            rows(outer),
+            inner.common.height,
+            rows(inner)
+        );
+        (drawn, model)
+    };
+    let mut wrong = Vec::new();
+    for spacing in [0, 283, 600] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.create_table_ex_native(0, 0, 0, 5, 3, true, None, None)
+            .unwrap();
+        let (para, control, _) = body_table(&doc);
+        doc.create_table_in_cell_by_path_native(
+            0,
+            para,
+            &[(control, 4, 0)],
+            0,
+            5,
+            3,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        let path = [(control, 4, 0), (0, 0, 0)];
+        doc.set_table_properties_by_path_native(
+            0,
+            para,
+            &path,
+            &format!("{{\"cellSpacing\":{spacing}}}"),
+        )
+        .unwrap();
+        let before = state(&doc);
+        doc.equalize_table_cell_sizes_by_path_native(0, para, &path, (0, 0, 4, 2), H)
+            .unwrap();
+        let live = state(&doc);
+        for (name, save) in FORMATS {
+            let saved = state(&reopened(&save(&doc)));
+            if saved.0 != live.0 {
+                wrong.push(format!(
+                    "{spacing} {name}: 전 {before:?} 화면 {live:?} 다시 연 뒤 {saved:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
