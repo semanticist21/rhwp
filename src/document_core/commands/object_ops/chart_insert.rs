@@ -18,7 +18,8 @@ use crate::document_core::queries::chart_extract::collect_charts;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::bin_data::{
-    BinData, BinDataBytes, BinDataCompression, BinDataContent, BinDataStatus, BinDataType,
+    append_bin_data, BinData, BinDataBytes, BinDataCompression, BinDataContent, BinDataStatus,
+    BinDataType,
 };
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
@@ -448,29 +449,13 @@ impl DocumentCore {
     fn register_ole_storage(&mut self, data: BinDataBytes) -> u32 {
         let hwpx = matches!(self.source_format, FileFormat::Hwpx);
         let doc = &mut self.document;
-        let storage_id = doc
-            .bin_data_content
-            .iter()
-            .filter(|c| c.extension != "ooxml_chart")
-            .map(|c| c.id)
-            .chain(doc.doc_info.bin_data_list.iter().map(|b| b.storage_id))
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let at = doc
-            .bin_data_content
-            .iter()
-            .position(|c| c.extension == "ooxml_chart")
-            .unwrap_or(doc.bin_data_content.len());
-        doc.bin_data_content.insert(
-            at,
-            BinDataContent {
-                id: storage_id,
-                data,
-                extension: "OLE".to_string(),
-            },
-        );
-        doc.doc_info.bin_data_list.push(BinData {
+        let storage_id = doc.next_bin_data_storage_id();
+        let content = BinDataContent {
+            id: storage_id,
+            data,
+            extension: "OLE".to_string(),
+        };
+        let record = BinData {
             raw_data: None,
             attr: if hwpx { 0 } else { 0x0002 },
             data_type: BinDataType::Storage,
@@ -480,10 +465,11 @@ impl DocumentCore {
             rel_path: None,
             storage_id,
             extension: Some("OLE".to_string()),
-        });
+        };
+        let position = append_bin_data(doc, content, record);
         doc.doc_info.raw_stream_dirty = true;
         self.bump_bin_data_epoch();
-        at as u32 + 1
+        u32::from(position)
     }
 
     /// HWPX 차트 파트 `Chart/chartN.xml`(id 60000+N)을 싣고 N 을 준다.

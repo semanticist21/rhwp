@@ -5296,8 +5296,10 @@ impl DocumentCore {
             return;
         }
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
-        for section in &mut self.document.sections {
-            walk(&mut section.paragraphs, |node| {
+        let mut masters_changed = std::collections::BTreeSet::new();
+        for (section_idx, section) in self.document.sections.iter_mut().enumerate() {
+            let restacked = std::cell::Cell::new(false);
+            let mut restack = |node: &mut Node<'_>| {
                 let Node::Paragraphs(paragraphs) = node else {
                     return Ok(());
                 };
@@ -5336,9 +5338,24 @@ impl DocumentCore {
                     }
                     start = stop;
                 }
+                restacked.set(true);
                 Ok(())
-            })
-            .expect("cell formatting traversal is infallible");
+            };
+            walk(&mut section.paragraphs, &mut restack)
+                .expect("cell formatting traversal is infallible");
+            // 화면이 읽는 바탕쪽은 문단의 구역 정의가 아니라 구역에 있다. 고쳤으면 뒤에서 구역 정의로 옮긴다.
+            restacked.set(false);
+            for master in &mut section.section_def.master_pages {
+                walk(&mut master.paragraphs, &mut restack)
+                    .expect("cell formatting traversal is infallible");
+            }
+            if restacked.get() {
+                masters_changed.insert(section_idx);
+            }
+        }
+        for section_idx in masters_changed {
+            self.master_page_sync_pending = true;
+            self.mark_section_dirty(section_idx);
         }
     }
 
