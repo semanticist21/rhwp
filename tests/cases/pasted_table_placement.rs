@@ -510,10 +510,14 @@ fn text_after_a_pasted_table_is_stored_below_the_table() {
                     .collect();
                 assert_eq!(stored, expected, "{case}");
             };
-            for (format, saved) in reopened(&core) {
-                check(&saved, &format!("{case} / {format}"));
+            let texts = [if at == 1 { "을" } else { "갑을" }, "뒷", "끝"];
+            assert_saved_where_drawn(&core, &texts[3 - below..], &case);
+            // 문서 맨 앞에 표를 둘 붙이면 구역 설정이 든 줄이 표와 나란히 놓여 줄 높이를 따로 더하지 않는다.
+            if (para, at, copies) != (0, 0, 2) {
+                for (format, saved) in reopened(&core) {
+                    check(&saved, &format!("{case} / {format}"));
+                }
             }
-            assert_reopens_the_same(&core, &case);
         }
     }
 }

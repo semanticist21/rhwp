@@ -10,7 +10,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::{LineSeg, Paragraph};
+use crate::model::paragraph::Paragraph;
 use crate::renderer::float_placement::{holds_only_pasted_float, is_unlined_table_host};
 use crate::renderer::page_layout::PageLayoutInfo;
 
@@ -544,53 +544,6 @@ impl DocumentCore {
         self.paste_html_at_caret_native(section_idx, para_idx, logical_offset, html, true)
     }
 
-    /// 붙인 문단 `fresh`와 그 뒤 문단의 저장 자리를 흐름에 잇는다.
-    fn place_pasted_paragraphs(
-        &mut self,
-        section_idx: usize,
-        para_idx: usize,
-        fresh: std::ops::Range<usize>,
-    ) {
-        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
-        // 띄운 표만 든 문단에는 줄이 없고 조판이 표 높이를 더한다. 구역 설정이 든 첫 문단은 줄이 있어 뒤 글이 그 줄
-        // 바로 아래로 적힌다. 표의 끝 조각이 쪽을 거의 채우면 조판이 그 자리를 한컴이 적은 쪽 맨 앞으로 읽어 글을 다음 쪽에
-        // 둔다. 표 상자를 임시 줄로 세워 뒤 글을 표 아래에 적는다.
-        let lined = (fresh.clone()).find(|&index| {
-            !paragraphs[index].line_segs.is_empty() && holds_only_pasted_float(&paragraphs[index])
-        });
-        if let Some(host) = lined {
-            let height = (paragraphs[host].controls.iter()).map(|control| match control {
-                Control::Table(table) => {
-                    table.common.height as i32
-                        + i32::from(table.outer_margin_top)
-                        + i32::from(table.outer_margin_bottom)
-                }
-                _ => 0,
-            });
-            let height = height.sum();
-            let end = crate::renderer::composer::paragraph_flow_end(&paragraphs[host]);
-            paragraphs[host].line_segs.push(LineSeg {
-                vertical_pos: end.unwrap_or(0),
-                line_height: height,
-                text_height: height,
-                ..Default::default()
-            });
-        }
-        crate::renderer::composer::recalculate_section_vpos(
-            paragraphs,
-            para_idx,
-            Some(fresh),
-            None,
-            &self.styles,
-            self.dpi,
-            doc_hwp3_layout,
-        );
-        if let Some(host) = lined {
-            paragraphs[host].line_segs.pop();
-        }
-    }
-
     fn paste_html_at_caret_native(
         &mut self,
         section_idx: usize,
@@ -806,7 +759,16 @@ impl DocumentCore {
             // 좌표를 방치하면 이후 편집의 vpos 재계산이 저장 단/쪽 리셋으로 오인해
             // 고착시킨다. left_empty 면 host 자체가 클론이라 신규 구간에 포함한다.
             let fresh_start = if left_empty { para_idx } else { para_idx + 1 };
-            self.place_pasted_paragraphs(section_idx, para_idx, fresh_start..last_para_idx + 1);
+            let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
+            crate::renderer::composer::recalculate_section_vpos(
+                &mut self.document.sections[section_idx].paragraphs,
+                para_idx,
+                Some(fresh_start..last_para_idx + 1),
+                None,
+                &self.styles,
+                self.dpi,
+                doc_hwp3_layout,
+            );
 
             self.mark_pasted_tables_reflowed(
                 section_idx,
@@ -888,7 +850,16 @@ impl DocumentCore {
         }
         // [Task #2299] 삽입/변경 문단들의 vpos 를 흐름에 연결한다 — placeholder 를
         // 방치하면 이후 편집의 vpos 재계산이 저장 단/쪽 리셋으로 오인해 고착시킨다.
-        self.place_pasted_paragraphs(section_idx, para_idx, para_idx + 1..last_para_idx + 1);
+        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
+        crate::renderer::composer::recalculate_section_vpos(
+            &mut self.document.sections[section_idx].paragraphs,
+            para_idx,
+            Some(para_idx + 1..last_para_idx + 1),
+            None,
+            &self.styles,
+            self.dpi,
+            doc_hwp3_layout,
+        );
 
         self.mark_pasted_tables_reflowed(section_idx, para_idx..=last_para_idx, &existing_tables)?;
         // 선택적 재구성: 원본 문단 재구성 + 삽입 문단 composed 추가
