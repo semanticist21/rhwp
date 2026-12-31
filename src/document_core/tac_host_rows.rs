@@ -732,9 +732,7 @@ impl DocumentCore {
         let body = &self.pagination[section_idx].pages[page_idx]
             .layout
             .body_area;
-        // 한컴 파일은 표가 든 문단에도 글줄을 적는다. 그 파일의 저장 자리는 바꾸지 않는다.
-        if !crate::renderer::float_placement::is_unlined_table_host(&paragraphs[*host])
-            || !crate::renderer::float_placement::is_para_topbottom_float(&table.common)
+        if !crate::renderer::float_placement::owns_place_below(&paragraphs[*host], table)
             || !paragraphs[next].stored_flow_shifted
             || continues_previous(paragraphs, (next, 0)).is_none()
         {

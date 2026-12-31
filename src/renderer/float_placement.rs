@@ -12342,6 +12342,13 @@ pub(crate) fn is_unlined_table_host(para: &Paragraph) -> bool {
     )
 }
 
+/// 이 세션에서 넣은 띄운 표이거나, 그렇게 저장했다가 다시 연 표. 뒤 글의 자리를 rhwp가 정했으므로 편집하고
+/// 저장할 때도 표 아래로 맞춘다. 한컴이 자리를 적은 파일의 표는 해당하지 않는다.
+pub(crate) fn owns_place_below(para: &Paragraph, table: &Table) -> bool {
+    is_para_topbottom_float(&table.common)
+        && (table.loaded_frame.is_none() || reflow_empty_table_host(para, table))
+}
+
 /// 저장 줄 없이 재조판한 빈 문단의 계산 줄을 글자처럼 취급한 표가 채우고, 문단 기준
 /// 자리차지 표 하나가 함께 있는 호스트. 자리차지 표는 계산 줄과 같은 문단 위끝에서
 /// 세로 오프셋으로 놓이며, 줄과 표는 병렬로 점유한다. 문단 끝은 둘 중 아래쪽이다.

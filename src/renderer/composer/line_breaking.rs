@@ -10285,12 +10285,14 @@ pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32>
         })
 }
 
-/// 문단에 띄운 자리차지 표가 바깥 여백까지 차지하는 높이의 합.
-pub(crate) fn float_table_box(para: &Paragraph) -> i64 {
+/// 이 세션에서 띄운 표([`owns_place_below`])가 바깥 여백까지 차지하는 높이의 합.
+///
+/// [`owns_place_below`]: crate::renderer::float_placement::owns_place_below
+fn float_table_box(para: &Paragraph) -> i64 {
     (para.controls.iter())
         .filter_map(|control| match control {
             Control::Table(table)
-                if crate::renderer::float_placement::is_para_topbottom_float(&table.common) =>
+                if crate::renderer::float_placement::owns_place_below(para, table) =>
             {
                 Some(
                     i64::from(table.common.height)
@@ -10498,15 +10500,13 @@ pub(crate) fn recalculate_section_vpos_with_start(
                                 && stored_float_successor_at_box_end(host, table, &paragraphs[pi]))
                     })
             });
-        // 글줄 없이 띄운 표만 든 문단이 바로 위에 있고 이 문단이 그 상자만큼 내려가 있으면 표 아래 자리다. 앞줄 끝에
+        // 이 세션에서 띄운 표가 바로 위에 있고 이 문단이 그 상자만큼 내려가 있으면 표 아래 자리다. 앞줄 끝에
         // 다시 이으면 글이 표 위로 올라간 자리를 저장하고, 다시 나눌 때 옛 쪽 경계로 읽힌다.
         let below_float_box = pi == start_para
             && !is_ignored(pi)
             && pi
                 .checked_sub(1)
-                .map(|host| &paragraphs[host])
-                .filter(|host| crate::renderer::float_placement::is_unlined_table_host(host))
-                .map(float_table_box)
+                .map(|host| float_table_box(&paragraphs[host]))
                 .is_some_and(|height| {
                     height > 0 && i64::from(current_start) - i64::from(next_vpos) >= height
                 });
