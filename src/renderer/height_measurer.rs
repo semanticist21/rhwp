@@ -1796,9 +1796,8 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     let target_body_height = declared_table_body_height(table, dpi);
     let target_row_sum = (target_body_height - cell_spacing_total).max(0.0);
     let current_row_sum = fitted.row_heights.iter().sum::<f64>();
-    if crate::renderer::float_placement::reflow_table_uses_row_height_constraints(table)
-        && target_row_sum > current_row_sum + 0.5
-    {
+    // 한컴 2024는 적힌 표 높이가 행보다 커도 행을 늘리지 않는다(8000 행에 12000을 적은 표는 8000으로 열린다).
+    if target_row_sum >= current_row_sum {
         return Ok((fitted, false));
     }
 
@@ -1828,7 +1827,6 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     // 행을 쪽에서 자르는 표는 행 중간에서 끊긴 첫 조각의 높이도 적는다. 위 둘째 보기의 차이(1088HU)도 쪽 끝에서
     // 버린 몫이다. 어느 쪽인지는 쪽을 나눌 때 정한다(한컴 2024의 126경우).
     if table.layout_page_break() == TablePageBreak::RowBreak
-        && target_row_sum < current_row_sum
         && measured_rows_match_declared(&fitted, table, dpi)
     {
         return Ok((fitted, false));
@@ -1845,8 +1843,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     // 적용한다. 콘텐츠가 선언 높이보다 훨씬 큰 표를 강제로 압축하면 행/중첩 표 분할
     // 페이지가 앞당겨진다(#1073).
     let min_reasonable = current_row_sum * 0.75;
-    let max_reasonable = current_row_sum * 1.35;
-    if target_row_sum < min_reasonable || target_row_sum > max_reasonable {
+    if target_row_sum < min_reasonable {
         return Ok((fitted, false));
     }
 
@@ -1864,52 +1861,43 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     // `decl=37.3 req=41.1 content=37.3 pad=3.8` 처럼 선언 높이가 패딩을 안 담아
     // 줄어드는 몫이 정확히 패딩이면 글자는 하나도 안 잘린다. 반면 #5879 는
     // `decl=541.0 req=589.2 content=585.5` 로 내용 자체가 선언보다 크다.
-    // 늘리는 방향(scale >= 1)과 내용을 안 자르는 축소는 종전 그대로다.
-    if target_row_sum > 0.0 && current_row_sum > 0.0 {
+    // 내용을 안 자르는 축소는 종전 그대로다.
+    if target_row_sum > 0.0 {
         let scale = target_row_sum / current_row_sum;
-        if scale < 1.0 {
-            let cuts_content = (0..row_count).any(|row| {
-                let floor = fitted
-                    .cells
-                    .iter()
-                    .filter(|cell| cell.row == row && cell.row_span == 1)
-                    .map(|cell| {
-                        // 저장 줄 없는 그림 전용 칸은 개체 선언이 닫힌 행 프레임을
-                        // 증명하지 않는다. 그림이 차지한 높이에 안 여백을 더한 물리
-                        // 상자까지 보존해야 예약과 paint가 같은 행 경계를 소비한다.
-                        // 저장 표의 패딩 회수(#1510)는 기존 내용 하한을 유지한다.
-                        let owns_picture_padding = table.cells.iter().any(|source| {
-                            usize::from(source.row) == cell.row
-                                && usize::from(source.col) == cell.col
-                                && unstored_square_picture_cell_owns_padding(source)
-                        });
-                        cell.total_content_height
-                            + if owns_picture_padding {
-                                cell.padding_top.max(0.0) + cell.padding_bottom.max(0.0)
-                            } else {
-                                0.0
-                            }
-                    })
-                    .fold(0.0f64, f64::max);
-                floor > 0.0 && fitted.row_heights[row] * scale < floor - 0.5
-            });
-            if cuts_content {
-                return Ok((fitted, true));
-            }
+        let cuts_content = (0..row_count).any(|row| {
+            let floor = fitted
+                .cells
+                .iter()
+                .filter(|cell| cell.row == row && cell.row_span == 1)
+                .map(|cell| {
+                    // 저장 줄 없는 그림 전용 칸은 개체 선언이 닫힌 행 프레임을
+                    // 증명하지 않는다. 그림이 차지한 높이에 안 여백을 더한 물리
+                    // 상자까지 보존해야 예약과 paint가 같은 행 경계를 소비한다.
+                    // 저장 표의 패딩 회수(#1510)는 기존 내용 하한을 유지한다.
+                    let owns_picture_padding = table.cells.iter().any(|source| {
+                        usize::from(source.row) == cell.row
+                            && usize::from(source.col) == cell.col
+                            && unstored_square_picture_cell_owns_padding(source)
+                    });
+                    cell.total_content_height
+                        + if owns_picture_padding {
+                            cell.padding_top.max(0.0) + cell.padding_bottom.max(0.0)
+                        } else {
+                            0.0
+                        }
+                })
+                .fold(0.0f64, f64::max);
+            floor > 0.0 && fitted.row_heights[row] * scale < floor - 0.5
+        });
+        if cuts_content {
+            return Ok((fitted, true));
         }
     }
 
     if target_row_sum > 0.0 && (current_row_sum - target_row_sum).abs() > 0.5 {
-        if current_row_sum > 0.0 {
-            let scale = target_row_sum / current_row_sum;
-            for row_height in &mut fitted.row_heights {
-                *row_height *= scale;
-            }
-        } else {
-            let per_row = target_row_sum / row_count as f64;
-            for row_height in &mut fitted.row_heights {
-                *row_height = per_row;
-            }
+        let scale = target_row_sum / current_row_sum;
+        for row_height in &mut fitted.row_heights {
+            *row_height *= scale;
         }
     }
 

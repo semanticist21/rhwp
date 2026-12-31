@@ -150,7 +150,7 @@ fn import(html: &str) -> DocumentCore {
 }
 
 /// 저장은 rhwp가 짠 표의 실제 높이를 표 크기로 적는다(#8298). 칸 크기는 그대로다.
-fn assert_saved_geometry_as(mut core: DocumentCore, expected: &Geometry, saved_shape: &Geometry) {
+fn assert_saved_geometry(mut core: DocumentCore, expected: &Geometry) {
     assert_eq!(&geometry(&core), expected);
     let (_, _, table) = table(&core);
     assert_eq!(
@@ -167,7 +167,7 @@ fn assert_saved_geometry_as(mut core: DocumentCore, expected: &Geometry, saved_s
     ];
     for bytes in saved {
         let reopened = DocumentCore::from_bytes(&bytes).expect("reopen saved table");
-        assert_eq!(&geometry(&reopened), saved_shape);
+        assert_eq!(&geometry(&reopened), expected);
     }
 }
 

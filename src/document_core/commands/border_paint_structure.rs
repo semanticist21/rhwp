@@ -1480,7 +1480,8 @@ impl DocumentCore {
             Paint::Unproven => {
                 let mut fitted = table.clone();
                 self.fit_banded_rows(&mut fitted, si, pi, ti);
-                if fitted.common.height != table.common.height {
+                let mut cells = fitted.cells.iter().zip(&table.cells);
+                if cells.any(|(a, b)| a.height != b.height) {
                     super::border_paint_rehome::refit_unproven(
                         &self.document,
                         &mut parent,
