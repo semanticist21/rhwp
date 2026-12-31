@@ -21,7 +21,7 @@ fn pasted(page_def: Option<&str>, html: &str) -> HwpDocument {
     if let Some(json) = page_def {
         doc.set_page_def(0, json).unwrap();
     }
-    doc.paste_html(0, 0, 0, html).unwrap();
+    doc.paste_html(0, 0, 0, html, None).unwrap();
     doc
 }
 
