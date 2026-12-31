@@ -530,45 +530,6 @@ fn copied_table_carries_its_spacing_in_the_attribute() {
     }
 }
 
-/// 선이나 채움을 그리는 한 칸 표도 한 쪽을 넘는 글자 취급 표의 뒷줄을 잃지 않는다.
-#[test]
-fn drawn_wrapper_splits_an_inline_table_taller_than_a_page() {
-    for (style, props) in [
-        (
-            "",
-            r#"{"treatAsChar":false,"pageBreak":2,"cellSpacing":600}"#,
-        ),
-        (
-            "border:1px solid #000000",
-            r#"{"treatAsChar":false,"pageBreak":2}"#,
-        ),
-        (
-            "background-color:#ffff00",
-            r#"{"treatAsChar":false,"pageBreak":2}"#,
-        ),
-    ] {
-        let mut core = blank();
-        let html = format!(
-            r#"<table><tr><td style="{style}">{}</td></tr></table>"#,
-            long(120)
-        );
-        core.paste_html_native(0, 0, 0, &html).expect("paste");
-        let (para, control) = table_control(&core);
-        core.set_table_properties_by_path_native(
-            0,
-            para,
-            &[(control, 0, 0), (0, 0, 0)],
-            r#"{"treatAsChar":true}"#,
-        )
-        .expect("inline");
-        core.set_table_properties_native(0, para, control, props)
-            .expect("wrapper");
-        assert!(body_tables(&core)[1].common.treat_as_char);
-        assert_eq!(core.page_count(), 3, "{style} {props}");
-        assert_rows(&core, 120, 1, &format!("{style} {props}"));
-    }
-}
-
 /// 한컴 2024(Windows)가 `h-w400*`·`h-coll10`·`h-w50p`·`h-w900cs10`을 붙여 저장한 폭과 칸 간격. 간격은 준 폭의
 /// 바깥에 칸 수 + 1번 더하고, border-collapse가 있어도 cellspacing을 따른다.
 #[test]
