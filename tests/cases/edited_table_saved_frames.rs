@@ -123,8 +123,13 @@ fn deleting_appended_rows_restores_the_original_table_height() {
     for path in ["samples/byeolpyo1.hwp", "samples/byeolpyo4.hwp"] {
         let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
         let geometry = |doc: &DocumentCore| {
-            let table = first_table(doc);
-            (table.row_count, table.common.height)
+            // 세션 문서의 표 높이는 모든 행의 높이다. 속성과 저장본은 첫 쪽 조각의 높이를 적는다.
+            let properties: serde_json::Value =
+                serde_json::from_str(&doc.get_table_properties_native(0, 0, 2).unwrap()).unwrap();
+            (
+                first_table(doc).row_count,
+                properties["tableHeight"].as_u64().unwrap(),
+            )
         };
         let original = geometry(&core);
         for _ in 0..2 {

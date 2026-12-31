@@ -102,6 +102,8 @@ fn nested_and_disagreeing_raw_identity_are_reserved_without_rewriting_originals(
         .controls
         .push(Control::Table(Box::new(nested)));
     core.document_mut().sections[0].paragraphs[0].controls = vec![Control::Table(Box::new(outer))];
+    // 손으로 끼운 안쪽 표만큼 표 높이를 먼저 정한다.
+    core.repaginate_all_native();
     let original = serde_json::to_value(&core.document().sections[0].paragraphs[0]).unwrap();
     create(&mut core, false);
     let allocated = tables(&core).last().unwrap().common.instance_id;

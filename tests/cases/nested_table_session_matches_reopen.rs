@@ -114,8 +114,8 @@ fn a_table_made_in_a_long_cell_splits_across_pages_after_reopening() {
     let (stored, outer, nested) = heights(&doc);
     let (_, outer_reopened, nested_reopened) = heights(&reopened);
     assert!(
-        u64::from(stored) < outer,
-        "세션 sz {stored}는 내용보다 작다"
+        u64::from(stored) >= outer,
+        "세션 sz {stored}는 모든 행의 높이고 속성 {outer}는 첫 쪽 조각의 높이다"
     );
     assert_eq!((outer, nested), (outer_reopened, nested_reopened));
 

@@ -1242,7 +1242,14 @@ impl TypesetEngine {
                 // carried height past the page or replay the already consumed units.
                 // 새 쪽보다 큰 선언 행은 저장 글줄이어도 같은 빈 꼬리 컷을 쓰고, 그 띠는 다른
                 // 선언 최소처럼 빈 띠 닫는 선까지만 예약한다(내용 컷의 예산은 바꾸지 않는다).
-                let band_avail = if declared_band_row {
+                // 마지막 행의 글 없는 나머지가 1282 이하이면 한컴은 버리고 표를 쪽 끝에서 닫는다.
+                let blank_rest =
+                    (v.blank_row_available_height().min(avail_for_rows) - consumed - cs_before)
+                        .max(0.0);
+                let drops_blank_rest = r + 1 == row_count
+                    && row_total > blank_rest
+                    && layout_engine.complete_row_blank_tail_is_absorbed(row_total - blank_rest);
+                let band_avail = if declared_band_row || drops_blank_rest {
                     v.blank_row_available_height().min(avail_for_rows)
                 } else {
                     avail_for_rows
@@ -1259,6 +1266,7 @@ impl TypesetEngine {
                                 styles,
                             )
                             .is_some())
+                    || drops_blank_rest && !rowspan_touched[r]
                     || declared_band_row
                         && (row_start_cut.is_empty()
                             || r == cursor_row && start_row_height_override.is_some())
@@ -1273,10 +1281,7 @@ impl TypesetEngine {
                     consumed += cs_before + rest;
                     end_row = r + 1;
                     end_row_height_override = Some(rest);
-                    // 마지막 행의 글 없는 나머지가 1282 이하이면 한컴은 버리고 표를 쪽 끝에서 닫는다.
-                    if end_row == row_count
-                        && layout_engine.complete_row_blank_tail_is_absorbed(row_total - rest)
-                    {
+                    if drops_blank_rest {
                         split_end_cut.clear();
                         split_end_limit = 0.0;
                         return false;

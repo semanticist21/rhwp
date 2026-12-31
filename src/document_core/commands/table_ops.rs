@@ -7215,6 +7215,8 @@ mod neighbor_border_raw_data_tests {
             section.paragraphs.push(para);
             let mut core = DocumentCore::new_empty();
             core.document.sections.push(section);
+            core.composed = vec![Vec::new()];
+            core.recompose_section(0);
             core
         }
 

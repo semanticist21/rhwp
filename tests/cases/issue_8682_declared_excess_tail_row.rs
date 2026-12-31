@@ -14,8 +14,7 @@
 //! 65.1·74.9·74.9·61.9·54.5·84.2·367.0px 로 줄였다. 한/글 괘선은 앞 6행이 선언과 같고
 //! 마지막 행만 360.5px 이다.
 //!
-//! 마지막 행이 중첩 표를 담아 회수를 입증하지 못하는 표는 종전 비례 축소를 유지한다
-//! (`ai_procurement_appendix` 3쪽 pi=12).
+//! 마지막 행이 중첩 표를 담은 표(`ai_procurement_appendix` 3쪽 pi=12)도 앞 행을 그대로 둔다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
@@ -151,23 +150,19 @@ fn issue_8682_tail_row_absorbs_artifact_loan_form() {
     assert_tail_absorbs_excess("samples/issue8682/artifact_loan_form.hwp");
 }
 
-/// 반례: 마지막 행이 중첩 표를 담으면 회수를 입증할 수 없어 앞 행도 함께 줄어든다.
+/// 행을 쪽에서 자르는 표는 앞 행을 줄이지 않고 마지막 행의 글 없는 끝만 버린다. 기대값은 한/글 2020 인쇄본
+/// (`pdf/issue8682/ai_procurement_appendix-2020.pdf`) 3쪽 괘선 사이의 거리다.
 #[test]
-fn issue_8682_nested_tail_keeps_proportional_shrink() {
+fn issue_8682_nested_tail_keeps_the_rows_above_it() {
     const PARA: usize = 12;
+    const PRINTED: [f64; 4] = [33.41, 16.94, 256.99, 245.82];
     let core = load("samples/issue8682/ai_procurement_appendix.hwp");
     assert_eq!(core.page_count(), 4);
-    let table = table_at(&core, PARA);
-    let declared = declared_rows(table);
-    let rows = rendered_rows(&core, 2, PARA, declared.len());
-    let target = f64::from(table.common.height) / HU_PER_PX;
+    let rows = rendered_rows(&core, 2, PARA, PRINTED.len());
     assert!(
-        (rows.iter().sum::<f64>() - target).abs() <= 0.5,
-        "표는 선언 높이를 지킨다"
-    );
-    let last = declared.len() - 1;
-    assert!(
-        (0..last).any(|row| rows[row] < declared[row] - 0.1),
-        "마지막 행을 회수하지 못하면 앞 행도 줄어든다 — 그림 {rows:?}, 선언 {declared:?}"
+        rows.iter()
+            .zip(PRINTED)
+            .all(|(row, printed)| (row - printed).abs() <= 0.5),
+        "그림 {rows:?}, 인쇄 {PRINTED:?}"
     );
 }

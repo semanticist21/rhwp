@@ -2,7 +2,7 @@
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::LineSeg;
-use rhwp::model::table::VerticalAlign;
+use rhwp::model::table::{TablePageBreak, VerticalAlign};
 use serde_json::Value;
 
 const FIXTURE: &[u8] = include_bytes!("../fixtures/multiline_cell_zero_positions/two_lines.hwpx");
@@ -67,6 +67,8 @@ fn shrinking_table_uses_slack_without_clipping_two_lines() {
     table.row_count = 2;
     table.row_sizes = vec![1, 1];
     table.common.height = 5600;
+    // 행을 쪽에서 자르는 표는 표 높이로 행을 줄이지 않는다(한컴 2024).
+    table.page_break = TablePageBreak::CellBreak;
     table.rebuild_grid();
     let mut core = DocumentCore::new_empty();
     core.set_document(doc);
@@ -132,6 +134,8 @@ fn duplicate_and_reset_segments_preserve_stored_shrink_floor() {
         table.row_count = 2;
         table.row_sizes = vec![1, 1];
         table.common.height = 5600;
+        // 행을 쪽에서 자르는 표는 표 높이로 행을 줄이지 않는다(한컴 2024).
+        table.page_break = TablePageBreak::CellBreak;
         table.rebuild_grid();
         let mut core = DocumentCore::new_empty();
         core.set_document(doc);

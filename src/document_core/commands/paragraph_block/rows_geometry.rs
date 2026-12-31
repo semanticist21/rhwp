@@ -142,5 +142,14 @@ pub(super) fn inspect(t: &Table, r: &RepeatTableRowsRequest) -> Result<Geometry,
     if zones.is_none_or(|v| v > usize::from(u16::MAX)) {
         return Err(invalid("rows/zone count overflow"));
     }
+    let heights = t.get_row_heights();
+    let sum = |rows: &[u32]| rows.iter().map(|&height| u64::from(height)).sum::<u64>();
+    let source = sum(&heights[usize::from(r.start_row)..usize::from(r.end_row)]);
+    let height = source
+        .saturating_mul(n as u64)
+        .saturating_add(sum(&heights));
+    if u32::try_from(height).is_err() {
+        return Err(invalid("rows/height overflow"));
+    }
     Ok(result)
 }

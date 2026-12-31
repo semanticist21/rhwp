@@ -597,6 +597,17 @@ pub(crate) fn declared_tail_row_height(
     if reduction <= 0.5 {
         return None;
     }
+    // 행을 쪽에서 자르는 표의 높이는 첫 쪽 조각의 높이다. 한컴이 쪽 끝에서 버리는 몫보다 많이 모자라면 나머지는
+    // 다음 쪽으로 이어진다(한컴 2024의 126경우).
+    if table.layout_page_break() == crate::model::table::TablePageBreak::RowBreak
+        && reduction
+            > hwpunit_to_px(
+                crate::renderer::layout::table_layout::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU,
+                dpi,
+            ) + 0.01
+    {
+        return None;
+    }
     let target_tail = row_heights[last_row] - reduction;
     if target_tail < content_floor - 0.5 {
         return None;

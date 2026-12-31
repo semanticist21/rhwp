@@ -1020,7 +1020,13 @@ pub(super) fn wrap_area_text_around_objects(
                 seg.vertical_pos = seg.vertical_pos.saturating_add(top);
             }
         }
-        if !has_flow(&paragraphs[index]) {
+        // 글 없는 문단의 줄은 칸 폭을 막은 개체 하나의 위끝에 폭 0으로 남는다. 개체 여럿이 함께 막으면 줄도 모두의
+        // 아래로 간다(한컴 인쇄본 `pdf/issue8695`).
+        let objects = paragraphs[index]
+            .controls
+            .iter()
+            .filter(|c| wraps_cell_text(c));
+        if objects.count() == 1 && !has_flow(&paragraphs[index]) {
             if let Some(row) = paragraphs[index]
                 .line_segs
                 .first_mut()
@@ -10776,6 +10782,7 @@ mod tests {
         core.composed = vec![Vec::new()];
         core.dirty_sections = vec![true];
         core.dirty_paragraphs = vec![None];
+        core.recompose_section(0);
         core
     }
 

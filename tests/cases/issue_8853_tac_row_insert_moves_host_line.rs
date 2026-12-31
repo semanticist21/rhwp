@@ -133,9 +133,9 @@ fn deleting_inserted_row_restores_host_line() {
     assert_eq!(reopened_pages(&doc), 1);
 }
 
-/// 반례: 표가 다른 글자처럼 취급 개체(수식)와 저장 줄을 함께 쓰면 표 높이만 바뀌고 저장 줄은 그대로다.
+/// 표가 다른 글자처럼 취급 개체(수식)와 저장 줄을 함께 써도 줄은 가장 큰 개체인 표를 따라 자란다.
 #[test]
-fn line_shared_with_an_inline_equation_is_left_alone() {
+fn line_shared_with_an_inline_equation_follows_the_taller_table() {
     let (mut doc, para, ctrl) = fixture();
     let paragraph = &mut doc.document_mut().sections[0].paragraphs[para];
     assert_eq!(paragraph.line_segs.len(), 1);
@@ -159,18 +159,14 @@ fn line_shared_with_an_inline_equation_is_left_alone() {
     let (band_after, _, _) = host_state(&doc, para, ctrl);
     assert!(band_after > band_before, "표 높이는 바뀐다");
     let line_after = &doc.document().sections[0].paragraphs[para].line_segs[0];
+    let grown = i32::try_from(band_after - band_before).unwrap();
     assert_eq!(
+        (line_after.line_height, line_after.text_height),
         (
-            line_after.line_height,
-            line_after.text_height,
-            line_after.baseline_distance
+            line_before.line_height + grown,
+            line_before.text_height + grown
         ),
-        (
-            line_before.line_height,
-            line_before.text_height,
-            line_before.baseline_distance
-        ),
-        "수식과 함께 쓰는 저장 줄 보존"
+        "표가 자란 만큼 줄도 자란다"
     );
 }
 
