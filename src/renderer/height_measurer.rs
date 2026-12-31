@@ -7333,6 +7333,17 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                 }
             }
         }
+        if let Some(rows) = crate::document_core::table_height::rule_rows_px(table, self.dpi) {
+            total_height += rows.iter().sum::<f64>() - row_heights.iter().sum::<f64>();
+            row_heights = storage.collect(rows.iter().copied())?;
+            for (row, height) in rows.iter().enumerate() {
+                let spacing = if row > 0 { cell_spacing } else { 0.0 };
+                cumulative_heights[row + 1] = cumulative_heights[row] + spacing + height;
+            }
+            if let Some(frames) = &mut row_frame_heights {
+                *frames = storage.collect(rows.iter().copied())?;
+            }
+        }
         // 크기 고정 표는 내용이 넘쳐도 행이 선언 높이보다 자라지 않는다(한/글 12.30 라벨
         // 문서: 이름표 칸은 크기를 지키고 넘친 글을 감춘다).
         if table.common.size_protect {

@@ -6475,6 +6475,9 @@ impl LayoutEngine {
         relaxed_pad: bool,
         suppress_unused_padding: bool,
     ) -> Vec<f64> {
+        if let Some(rows) = crate::document_core::table_height::rule_rows_px(table, self.dpi) {
+            return rows;
+        }
         // 줄 구성, 중첩 본체 높이 조회와 실제 배치가 같은 재조판 측정을 소비한다.
         // layout_table 진입점에서만 공급하면 중간 높이 조회가 옛 선언으로 되돌린다.
         let inline_measured = measured_table

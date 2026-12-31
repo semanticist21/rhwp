@@ -21,7 +21,10 @@ use crate::renderer::cell_object_box::ObjectBox;
 use crate::renderer::composer::{caption_height_px_in_context, inline_control_occupied_size_hwp};
 use crate::renderer::layout::control_line_seg_index;
 use crate::renderer::style_resolver::ResolvedStyleSet;
-use crate::renderer::{para_has_no_stored_line_segs, px_to_hwpunit};
+use crate::renderer::{
+    cell_reflowed_vpos_ladder_is_anchored, cell_vpos_ladder_is_intact,
+    para_has_no_stored_line_segs, px_to_hwpunit, HWPUNIT_PER_INCH,
+};
 
 /// 규칙으로 정한 행 높이(HWPUNIT).
 pub(crate) fn row_heights(table: &Table) -> Vec<i64> {
@@ -47,6 +50,37 @@ pub(crate) fn row_heights(table: &Table) -> Vec<i64> {
         rows[last] += (need - have).max(0);
     }
     rows
+}
+
+/// 측정과 그리기가 함께 쓰는 행 높이(px). 규칙이 표에 적힌 높이를 설명하는 표는 규칙의 행을 그대로 그린다. 편집한 표는
+/// 쪽을 나누기 앞에서 규칙으로 높이를 정하므로 늘 그렇다. 줄 자리를 모르는 칸이 있거나 높이가 맞지 않으면 None이다.
+pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
+    if table.common.size_protect || table.cells.iter().any(|cell| cell.height >= 0x8000_0000) {
+        return None;
+    }
+    let rows = row_heights(table);
+    let height =
+        rows.iter().sum::<i64>() + i64::from(table.cell_spacing) * (i64::from(table.row_count) + 1);
+    let lack = height - i64::from(table.common.height);
+    let mut text = (table.cells.iter())
+        .filter(|cell| cell.text_direction == 0)
+        .map(|cell| &cell.paragraphs);
+    // 행을 쪽에서 자른 표에 적힌 높이는 첫 쪽 조각의 높이다.
+    let first_piece = lack > 2
+        && !table.common.treat_as_char
+        && table.layout_page_break() == TablePageBreak::RowBreak
+        && (text.clone().flatten()).all(|para| !para_has_no_stored_line_segs(para));
+    let explained = lack.abs() <= 2 || first_piece;
+    let placed = text.all(|paragraphs| {
+        paragraphs.iter().all(|para| !para.line_segs.is_empty())
+            && (cell_vpos_ladder_is_intact(paragraphs)
+                || cell_reflowed_vpos_ladder_is_anchored(paragraphs))
+    });
+    (explained && placed && rows.iter().all(|&row| row > 0)).then(|| {
+        (rows.iter())
+            .map(|&row| row as f64 * dpi / HWPUNIT_PER_INCH)
+            .collect()
+    })
 }
 
 /// 규칙으로 정한 표 높이(HWPUNIT).
