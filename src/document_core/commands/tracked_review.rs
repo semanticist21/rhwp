@@ -37,6 +37,14 @@ fn axis(p: &Paragraph, index: usize) -> u32 {
     })
 }
 
+/// 글자 범위에 준 모양이 끝나는 저장 축 자리. 링크 끝에서 끝나는 서식은 끝 표지 앞까지만 바뀐다.
+fn format_end(p: &Paragraph, start: usize, end: usize) -> u32 {
+    match p.char_shape_range_bounds(start, end) {
+        Some((_, to, _)) if end < p.char_offsets.len() => to,
+        _ => axis(p, end),
+    }
+}
+
 fn author_record(info: &mut DocInfo, name: &str) -> Result<u16, HwpError> {
     let found = tc::author_records(info)
         .position(|r| tc::author_from_record(&r.data).is_some_and(|a| a.name == name));

@@ -218,7 +218,9 @@ impl Review {
                         });
                         continue;
                     }
-                    if self.kind == tc::CHAR_SHAPE && (axis(p, start) != from || axis(p, end) != to)
+                    if self.kind == tc::CHAR_SHAPE
+                        && (axis(p, start) != from
+                            || ![axis(p, end), format_end(p, start, end)].contains(&to))
                     {
                         complete = false;
                         continue;
