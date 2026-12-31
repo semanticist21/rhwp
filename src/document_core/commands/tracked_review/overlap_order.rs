@@ -286,6 +286,16 @@ fn erasing_own_and_original_text_keeps_the_field_around_them() {
     doc.shows("<M«+갑»강«-갑»갇갎«»M>걍", "<M강M>걍", "<M갇갎M>걍");
 }
 
+/// 원문 사이에 넣은 자기 글까지 한 번에 지우면 남는 삭제는 한 기록이라 한 번에 수락하고 거절한다.
+#[test]
+fn one_deletion_over_own_text_is_one_record() {
+    let mut doc = Doc::new("갇갎걍걎");
+    doc.edit("갑", 2..2, "강", None).unwrap();
+    doc.edit("갑", 1..4, "", None).unwrap();
+    assert_eq!(tc::change_records(&doc.0.doc_info).count(), 1);
+    doc.shows("갇«-갑»갎걍«»걎", "갇걎", "갇갎걍걎");
+}
+
 /// 문단 처음에 친 글은 그 자리의 링크와 각주보다 앞에, 같은 삽입 안에 놓인다(한컴 12.30 측정).
 #[test]
 fn typing_before_an_emptied_link_joins_the_same_insertion() {

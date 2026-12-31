@@ -690,7 +690,7 @@ impl DocumentCore {
                     for field in fields {
                         self.release_link_format(section, para, path, field, &keep, author, date)?;
                     }
-                    // 필드의 두 표지는 한 기록이어야 함께 수락하고 거절한다.
+                    // 한 번에 지운 조각들은 한 기록이어야 함께 수락하고 거절한다.
                     let mut joins = false;
                     for (start, end, piece) in pieces.into_iter().rev() {
                         joins |= self.record_text_span(
@@ -704,7 +704,7 @@ impl DocumentCore {
                             date,
                             typing,
                             [None; 2],
-                            Some((piece, joins && !crossed.is_empty())),
+                            Some((piece, joins)),
                         )?;
                     }
                     if new_text.is_empty() {
