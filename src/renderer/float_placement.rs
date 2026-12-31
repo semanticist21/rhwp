@@ -12342,16 +12342,15 @@ pub(crate) fn is_unlined_table_host(para: &Paragraph) -> bool {
     )
 }
 
-/// 이 세션에서 띄운 표. 연 파일의 표는 그 파일이 뒤 글의 자리를 적어 두었으므로 해당하지 않는다.
-pub(crate) fn is_new_float_table(table: &Table) -> bool {
-    table.loaded_frame.is_none() && is_para_topbottom_float(&table.common)
+/// 다른 앱에서 복사해 이 세션에서 본문에 띄운 표.
+pub(crate) fn is_pasted_float(control: &Control) -> bool {
+    matches!(control, Control::Table(table)
+        if table.pasted_float && is_para_topbottom_float(&table.common))
 }
 
-/// 글 없이 이 세션에서 띄운 표만 든 문단.
-pub(crate) fn holds_only_new_float_table(para: &Paragraph) -> bool {
-    para.text.is_empty()
-        && (para.controls.iter())
-            .any(|control| matches!(control, Control::Table(table) if is_new_float_table(table)))
+/// 글 없이 그런 표만 든 문단.
+pub(crate) fn holds_only_pasted_float(para: &Paragraph) -> bool {
+    para.text.is_empty() && para.controls.iter().any(is_pasted_float)
 }
 
 /// 저장 줄 없이 재조판한 빈 문단의 계산 줄을 글자처럼 취급한 표가 채우고, 문단 기준

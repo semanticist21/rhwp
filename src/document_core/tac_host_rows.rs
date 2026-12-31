@@ -16,7 +16,7 @@ use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::model::table::{Table, TablePageBreak};
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end, reflow_line_segs};
-use crate::renderer::float_placement::{is_new_float_table, is_new_table_laid_out_by_rows};
+use crate::renderer::float_placement::{is_new_table_laid_out_by_rows, is_pasted_float};
 use crate::renderer::height_measurer::{
     declared_and_object_row_heights, CommandedRows, HeightMeasurer, MeasuredTable,
 };
@@ -518,7 +518,7 @@ impl DocumentCore {
     /// 쪽에서 맨 앞에 놓였는데 앞 쪽에 이어 있거나, 앞 문단과 같은 쪽인데 쪽 맨 앞으로 적혀 있다.
     pub(crate) fn shifted_page_starts(&self) -> Vec<ShiftedPageEdge> {
         let mut starts = self.moved_page_edges(true);
-        starts.extend(self.lines_below_new_tables());
+        starts.extend(self.lines_below_pasted_tables());
         starts
     }
 
@@ -712,10 +712,10 @@ impl DocumentCore {
         Some((next, end.saturating_add(after)))
     }
 
-    /// 이 세션에서 띄운 표 아래에 놓인 줄과, 그 쪽 맨 위에서 잰 그린 자리. 편집 중인 줄 자리에는 띄운 표 높이가 들지
+    /// 붙인 표 아래에 놓인 줄과, 그 쪽 맨 위에서 잰 그린 자리. 편집 중인 줄 자리에는 띄운 표 높이가 들지
     /// 않고 조판이 더한다. 한컴은 표 아래 자리를 표가 끝난 쪽의 맨 위에서 재어 적으므로 저장할 때 그린 자리를 그대로 적는다.
     /// 표에 밀려 쪽 나누기가 달라진 뒤 쪽도 적고, 옛 자리에서 시작하는 쪽을 만나면 멈춘다.
-    fn lines_below_new_tables(&self) -> Vec<ShiftedPageEdge> {
+    fn lines_below_pasted_tables(&self) -> Vec<ShiftedPageEdge> {
         let mut starts = Vec::new();
         let mut section_page = 0;
         for (section_idx, result) in self.pagination.iter().enumerate() {
@@ -725,13 +725,10 @@ impl DocumentCore {
                 continue;
             };
             let paragraphs = &section.paragraphs;
-            let new_table = |para_idx: usize, control_idx: usize| {
-                (paragraphs
-                    .get(para_idx)
-                    .and_then(|para| para.controls.get(control_idx)))
-                .is_some_and(
-                    |control| matches!(control, Control::Table(table) if is_new_float_table(table)),
-                )
+            let pasted_table = |para_idx: usize, control_idx: usize| {
+                (paragraphs.get(para_idx))
+                    .and_then(|para| para.controls.get(control_idx))
+                    .is_some_and(is_pasted_float)
             };
             if crate::renderer::composer::single_column_body_height(paragraphs).is_none() {
                 continue;
@@ -745,7 +742,7 @@ impl DocumentCore {
                 let table = column.items.iter().position(|item| {
                     matches!(item, PageItem::Table { para_index, control_index }
                         | PageItem::PartialTable { para_index, control_index, .. }
-                        if new_table(*para_index, *control_index))
+                        if pasted_table(*para_index, *control_index))
                 });
                 if table.is_none() && !pushed {
                     continue;
@@ -763,8 +760,7 @@ impl DocumentCore {
                     let para = paragraphs.get(at.0)?;
                     let line = para.line_segs.get(at.1)?;
                     // 표가 든 문단의 줄은 표 자리를 정한다. 표와 함께 놓인 글의 자리를 적으면 표가 그만큼 더 내려간다.
-                    let holds_table =
-                        (0..para.controls.len()).any(|control_idx| new_table(at.0, control_idx));
+                    let holds_table = para.controls.iter().any(is_pasted_float);
                     let top = tops.get(&at).filter(|_| !holds_table)? - page.layout.body_area.y;
                     Some((
                         at,

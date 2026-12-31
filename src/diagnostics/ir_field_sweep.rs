@@ -986,6 +986,7 @@ fn sweep_table(base: &str, a: &Table, b: &Table, out: &mut DivergenceCollector) 
         label,
         layout_page_break_cache: _,
         loaded_frame: _,
+        pasted_float: _,
     } = a;
 
     macro_rules! f {

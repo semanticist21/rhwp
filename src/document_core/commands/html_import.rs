@@ -10,8 +10,8 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::Paragraph;
-use crate::renderer::float_placement::{holds_only_new_float_table, is_unlined_table_host};
+use crate::model::paragraph::{LineSeg, Paragraph};
+use crate::renderer::float_placement::{holds_only_pasted_float, is_unlined_table_host};
 use crate::renderer::page_layout::PageLayoutInfo;
 
 /// parse_inline_content 가 서식으로 읽는 span·b·strong·i·em·u 태그면
@@ -394,11 +394,11 @@ fn begins_with_inline_paragraph(html: &str) -> bool {
             .is_some_and(|inner| inline_paragraph_runs(inner).is_some())
 }
 
-/// 붙일 자리에서 문단을 나눈다. 이 세션에서 띄운 표만 든 문단에는 글줄이 없다. 나누며 생긴 줄이 남으면 그 표가 줄에
+/// 붙일 자리에서 문단을 나눈다. 붙인 표만 든 문단에는 글줄이 없다. 나누며 생긴 줄이 남으면 그 표가 줄에
 /// 매여 앞 표와 겹친다.
 fn split_for_paste(paragraph: &mut Paragraph, offset: usize) -> Paragraph {
     let mut right = paragraph.split_at(offset);
-    if holds_only_new_float_table(&right) {
+    if holds_only_pasted_float(&right) {
         right.line_segs.clear();
     }
     right
@@ -553,25 +553,41 @@ impl DocumentCore {
     ) {
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
         let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+        // 띄운 표만 든 문단에는 줄이 없고 조판이 표 높이를 더한다. 구역 설정이 든 첫 문단은 줄이 있어 뒤 글이 그 줄
+        // 바로 아래로 적힌다. 표의 끝 조각이 쪽을 거의 채우면 조판이 그 자리를 한컴이 적은 쪽 맨 앞으로 읽어 글을 다음 쪽에
+        // 둔다. 표 상자를 임시 줄로 세워 뒤 글을 표 아래에 적는다.
+        let lined = (fresh.clone()).find(|&index| {
+            !paragraphs[index].line_segs.is_empty() && holds_only_pasted_float(&paragraphs[index])
+        });
+        if let Some(host) = lined {
+            let height = (paragraphs[host].controls.iter()).map(|control| match control {
+                Control::Table(table) => {
+                    table.common.height as i32
+                        + i32::from(table.outer_margin_top)
+                        + i32::from(table.outer_margin_bottom)
+                }
+                _ => 0,
+            });
+            let height = height.sum();
+            let end = crate::renderer::composer::paragraph_flow_end(&paragraphs[host]);
+            paragraphs[host].line_segs.push(LineSeg {
+                vertical_pos: end.unwrap_or(0),
+                line_height: height,
+                text_height: height,
+                ..Default::default()
+            });
+        }
         crate::renderer::composer::recalculate_section_vpos(
             paragraphs,
             para_idx,
-            Some(fresh.clone()),
+            Some(fresh),
             None,
             &self.styles,
             self.dpi,
             doc_hwp3_layout,
         );
-        // 띄운 표 높이는 줄 자리에 들지 않는다. 바로 아래 글의 줄을 한컴이 적은 쪽 맨 앞으로 읽으면, 표의 끝 조각이 쪽을
-        // 거의 채울 때 글이 다음 쪽으로 간다. 표가 자란 문단처럼 옮긴 줄이라고 표시한다.
-        if let Some(host) = fresh
-            .rev()
-            .find(|&index| holds_only_new_float_table(&paragraphs[index]))
-        {
-            let below = &mut paragraphs[host + 1..];
-            if let Some(next) = below.iter_mut().find(|para| !para.line_segs.is_empty()) {
-                next.stored_flow_shifted = true;
-            }
+        if let Some(host) = lined {
+            paragraphs[host].line_segs.pop();
         }
     }
 
@@ -820,7 +836,7 @@ impl DocumentCore {
         // 다중 문단 삽입 (컨트롤 없는 텍스트만)
         // 줄 없이 띄운 표만 있던 문단에는 글이 들어올 때 줄을 새로 짓는다. 나누며 생긴 줄은 쪽 맨 위 자리라 쓰지 않는다.
         let host = &self.document.sections[section_idx].paragraphs[para_idx];
-        let unlined = host.line_segs.is_empty() && holds_only_new_float_table(host);
+        let unlined = host.line_segs.is_empty() && holds_only_pasted_float(host);
         let right_half = split_for_paste(
             &mut self.document.sections[section_idx].paragraphs[para_idx],
             char_offset,

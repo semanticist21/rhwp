@@ -209,6 +209,9 @@ pub struct Table {
     /// 불러온 표 높이와 그때의 [`Table::height_frame`]. 저장되지 않는다.
     #[serde(skip)]
     pub loaded_frame: Option<(HwpUnit, u64)>,
+    /// 다른 앱에서 복사해 본문에 띄운 표. 이 세션에서만 알고, 저장되지 않는다.
+    #[serde(skip)]
+    pub pasted_float: bool,
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어

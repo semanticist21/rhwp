@@ -958,6 +958,7 @@ impl DocumentCore {
             raw_table_record_extra: Vec::new(),
             layout_page_break_cache: Default::default(),
             loaded_frame: None,
+            pasted_float: false,
             label: None,
         };
         table.rebuild_grid();
@@ -1324,6 +1325,7 @@ impl DocumentCore {
             raw_table_record_extra: Vec::new(),
             layout_page_break_cache: Default::default(),
             loaded_frame: None,
+            pasted_float: false,
             label: None,
         };
         table.rebuild_grid();

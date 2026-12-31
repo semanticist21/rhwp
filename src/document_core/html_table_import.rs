@@ -1050,6 +1050,7 @@ impl DocumentCore {
             raw_table_record_extra: vec![0u8; 2], // 표준 추가 2바이트
             layout_page_break_cache: Default::default(),
             loaded_frame: None,
+            pasted_float: floats,
             label: None,
         };
         if floats {

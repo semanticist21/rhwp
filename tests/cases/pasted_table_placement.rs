@@ -578,7 +578,7 @@ fn text_after_a_split_table_is_stored_from_the_top_of_its_page() {
 /// 남은 자리에 들어가지 않아 다음 쪽으로 통째로 넘어간 표도 뒤 글을 그 쪽의 표 아래에 저장한다.
 #[test]
 fn text_after_a_table_moved_to_the_next_page_is_stored_below_it() {
-    let lines: Vec<String> = (0..130).map(|line| format!("글{line}.")).collect();
+    let lines: Vec<String> = (0..130).map(|line| format!("k{line}.")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     for rows in [3, 30, 46, 48, 50, 60] {
         for at in [39, 40, 41] {
@@ -593,7 +593,7 @@ fn text_after_a_table_moved_to_the_next_page_is_stored_below_it() {
 
 /// 표 만들기로 넣거나 붙인 표의 옆과 아래에서 글을 쓰고 문단을 나눠도 뒤 글이 표 아래에 남는다. 표를 아래로 옮겨도 같다.
 #[test]
-fn editing_around_a_new_table_saves_the_text_where_it_is_drawn() {
+fn text_around_an_edited_table_reopens_where_it_was() {
     for made in [true, false] {
         for rows in [3, 30] {
             for offset in [0, 1000, 3000] {
@@ -628,7 +628,9 @@ fn editing_around_a_new_table_saves_the_text_where_it_is_drawn() {
                         _ => Ok(String::new()),
                     };
                     edited.expect("edit");
-                    assert_saved_where_drawn(&core, &["나", "다"], &case);
+                    // 표 만들기는 뒤 줄에 표 높이를 적지 않고, 다시 열 때 조판이 더한다.
+                    let texts: &[&str] = if made { &[] } else { &["나", "다"] };
+                    assert_saved_where_drawn(&core, texts, &case);
                 }
             }
         }
