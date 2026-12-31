@@ -3161,6 +3161,12 @@ pub(crate) fn collect_max_field_id(para: &Paragraph, max_id: &mut u32) {
     for range in &para.field_ranges {
         *max_id = (*max_id).max(range.end_field_id);
     }
+    // 변경 추적으로 숨은 원문의 필드도 거절하면 돌아오므로 번호를 나눠 쓰지 않는다.
+    for entry in para.tracking.iter().flat_map(|tracking| &tracking.items) {
+        if let crate::model::track_change::TrackedItem::Hidden(fragment) = &entry.item {
+            collect_max_field_id(fragment, max_id);
+        }
+    }
     for ctrl in &para.controls {
         match ctrl {
             Control::Field(field) => {

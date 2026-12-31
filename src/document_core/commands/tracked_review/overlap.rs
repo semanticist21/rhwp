@@ -1396,7 +1396,7 @@ mod tests {
     }
 
     #[test]
-    fn a_field_closed_in_another_paragraph_is_not_cut_in_half() {
+    fn a_field_closed_in_another_paragraph_goes_with_either_mark() {
         let mut core = open(RECORDED);
         let paragraphs = &mut core.document.sections[0].paragraphs;
         let id = paragraphs[3].spanning_field_id(0).unwrap().0;
@@ -1414,9 +1414,24 @@ mod tests {
                 crate::serializer::hwpx::serialize_hwpx(document).unwrap(),
             )
         };
-        let before = saved(&core.document);
-        assert!(core.decide_text_change(1, true).is_err());
-        assert!(saved(&core.document) == before);
+        let mut refused = core.document.clone();
+        let begin = |p: &Paragraph| {
+            let is_begin = |c: &Control| matches!(c, Control::Field(f) if f.field_id == id);
+            p.controls.iter().position(is_begin)
+        };
+        let at = begin(&refused.sections[0].paragraphs[3]).unwrap();
+        refused.sections[0].paragraphs[3].controls[at] = Control::ColumnDef(Default::default());
+        let mut other = DocumentCore::new_empty();
+        other.set_document(refused);
+        let before = saved(&other.document);
+        assert!(other.decide_text_change(1, true).is_err());
+        assert!(saved(&other.document) == before);
+        // 시작 표지를 지우면 다른 문단의 끝 표지도 걷는다.
+        core.decide_text_change(1, true).unwrap();
+        for p in &core.document.sections[0].paragraphs {
+            assert!(begin(p).is_none() && p.orphan_field_ends.is_empty());
+            assert_eq!(p.stream_disagreement(), None);
+        }
     }
 
     #[test]

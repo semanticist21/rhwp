@@ -5,6 +5,7 @@
 //! 그대로 유효하다고 가정한다), 외부 문서는 서식표를 먼저 현재 문서로 옮겨 심고
 //! 문단이 참조하는 id 를 전부 새 번호로 바꿔야 한다.
 
+use crate::document_core::queries::field_query::document_max_field_id;
 use crate::error::HwpError;
 use crate::model::bin_data::{
     append_index, release_append_slots, BinData, BinDataContent, BinDataType,
@@ -108,7 +109,7 @@ impl crate::document_core::DocumentCore {
                 map: &id_map,
                 foreign: &foreign,
                 pool: &mut pool,
-                next_field_id: next_free_field_id(&self.document),
+                next_field_id: document_max_field_id(&self.document).saturating_add(1),
             };
             crate::model::marks::clear_position_marks(&mut foreign_paras);
             ctx.paragraphs(&mut foreign_paras);
@@ -890,98 +891,6 @@ impl RemapCtx<'_> {
     }
 }
 
-/// 현재 문서에서 아직 쓰지 않은 누름틀 필드 id.
-fn next_free_field_id(doc: &Document) -> u32 {
-    let mut max_id = 0u32;
-    for section in &doc.sections {
-        collect_max_field_id(&section.paragraphs, &mut max_id);
-    }
-    max_id.saturating_add(1).max(1)
-}
-
-fn collect_max_field_id(paragraphs: &[Paragraph], max_id: &mut u32) {
-    for para in paragraphs {
-        for ctrl in &para.controls {
-            collect_max_field_id_from_control(ctrl, max_id);
-        }
-    }
-}
-
-/// `RemapCtx::control` 과 같은 문단 트리를 훑어 field id 최대값을 수집한다.
-///
-/// 새 필드 id는 이 순회가 본 문서에서 이미 쓰인 모든 id보다 커야 한다. 재작성 경로가
-/// 닿는 하위 문단을 하나라도 빼면 붙여넣은 필드가 기존 field id와 충돌한다.
-fn collect_max_field_id_from_control(ctrl: &Control, max_id: &mut u32) {
-    match ctrl {
-        Control::Field(field) => {
-            *max_id = (*max_id).max(field.field_id);
-            collect_max_field_id(&field.memo_paragraphs, max_id);
-        }
-        Control::Table(table) => {
-            for cell in &table.cells {
-                collect_max_field_id(&cell.paragraphs, max_id);
-            }
-            if let Some(caption) = &table.caption {
-                collect_max_field_id(&caption.paragraphs, max_id);
-            }
-        }
-        Control::Picture(picture) => {
-            if let Some(caption) = &picture.caption {
-                collect_max_field_id(&caption.paragraphs, max_id);
-            }
-        }
-        Control::Equation(eq) => {
-            if let Some(caption) = &eq.caption {
-                collect_max_field_id(&caption.paragraphs, max_id);
-            }
-        }
-        Control::Shape(shape) => collect_max_field_id_from_shape(shape, max_id),
-        Control::Header(header) => collect_max_field_id(&header.paragraphs, max_id),
-        Control::Footer(footer) => collect_max_field_id(&footer.paragraphs, max_id),
-        Control::Footnote(footnote) => collect_max_field_id(&footnote.paragraphs, max_id),
-        Control::Endnote(endnote) => collect_max_field_id(&endnote.paragraphs, max_id),
-        Control::HiddenComment(comment) => collect_max_field_id(&comment.paragraphs, max_id),
-        _ => {}
-    }
-}
-
-fn collect_max_field_id_from_shape(shape: &crate::model::shape::ShapeObject, max_id: &mut u32) {
-    match shape {
-        crate::model::shape::ShapeObject::Picture(picture) => {
-            if let Some(caption) = &picture.caption {
-                collect_max_field_id(&caption.paragraphs, max_id);
-            }
-        }
-        crate::model::shape::ShapeObject::Ole(ole) => {
-            if let Some(caption) = &ole.caption {
-                collect_max_field_id(&caption.paragraphs, max_id);
-            }
-        }
-        crate::model::shape::ShapeObject::Group(group) => {
-            for child in &group.children {
-                collect_max_field_id_from_shape(child, max_id);
-            }
-            if let Some(caption) = &group.caption {
-                collect_max_field_id(&caption.paragraphs, max_id);
-            }
-        }
-        crate::model::shape::ShapeObject::Chart(chart) => {
-            if let Some(caption) = &chart.caption {
-                collect_max_field_id(&caption.paragraphs, max_id);
-            }
-        }
-        _ => {}
-    }
-    if let Some(drawing) = shape.drawing() {
-        if let Some(text_box) = &drawing.text_box {
-            collect_max_field_id(&text_box.paragraphs, max_id);
-        }
-        if let Some(caption) = &drawing.caption {
-            collect_max_field_id(&caption.paragraphs, max_id);
-        }
-    }
-}
-
 /// 구역 정의(secd)·단 정의(cold)를 떼어낸다.
 ///
 /// 이 둘은 구역 첫 문단에만 붙는 **구역 범위** 컨트롤이라 본문 한가운데 끼면 그 자리에
@@ -1146,7 +1055,7 @@ impl crate::document_core::DocumentCore {
                 map: &id_map,
                 foreign,
                 pool: &mut pool,
-                next_field_id: next_free_field_id(&self.document),
+                next_field_id: document_max_field_id(&self.document).saturating_add(1),
             };
             crate::model::marks::clear_position_marks(&mut paras);
             ctx.paragraphs(&mut paras);

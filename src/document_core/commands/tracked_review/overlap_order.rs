@@ -286,6 +286,24 @@ fn erasing_own_and_original_text_keeps_the_field_around_them() {
     doc.shows("<M«+갑»강«-갑»갇갎«»M>걍", "<M강M>걍", "<M갇갎M>걍");
 }
 
+/// 지워서 숨은 링크도 거절하면 돌아오므로 새 링크는 그 번호를 다시 쓰지 않는다.
+#[test]
+fn a_new_link_does_not_take_the_number_of_a_hidden_one() {
+    let mut doc = Doc::new("갇갎걍걎걏");
+    assert!(doc.field('L', 1..2, 1));
+    doc.edit("갑", 0..3, "", None).unwrap();
+    assert!(doc.field('L', 0..1, 2));
+    let left = doc.decide(false).unwrap();
+    let ids: Vec<u32> = (left.0.sections[0].paragraphs[1].controls.iter())
+        .filter_map(|c| match c {
+            Control::Field(field) => Some(field.field_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
 /// 원문 사이에 넣은 자기 글까지 한 번에 지우면 남는 삭제는 한 기록이라 한 번에 수락하고 거절한다.
 #[test]
 fn one_deletion_over_own_text_is_one_record() {

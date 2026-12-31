@@ -218,7 +218,11 @@ impl DocumentCore {
                         return Err(invalid_format());
                     }
                     let from = axis(p, a);
-                    let to = axis(p, b);
+                    // 링크 끝에서 끝나는 서식은 끝 표지 앞까지만 바뀐다.
+                    let to = match p.char_shape_range_bounds(a, b) {
+                        Some((_, end, _)) if b < p.char_offsets.len() => end,
+                        _ => axis(p, b),
+                    };
                     if p.char_shape_id_at(a) != Some(row.current_shape_id.into())
                         || p.char_shapes.iter().any(|r| {
                             r.start_pos > from
