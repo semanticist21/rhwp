@@ -22,7 +22,11 @@ impl DocumentCore {
             .get_mut(control)
         {
             crate::document_core::html_table_width::reserve_content_heights(
-                table, &styles, self.dpi,
+                table,
+                &[],
+                0,
+                &styles,
+                self.dpi,
             );
         }
         // 동일 reflow는 실제 표 측정·바깥 여백을 줄 폭/높이에 함께 소비한다.

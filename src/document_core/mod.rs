@@ -420,8 +420,10 @@ pub struct DocumentCore {
     /// 칸·글상자 안 떠 있는 개체를 고른 채 붙이는 중이다. 한컴 12.30처럼 붙인 글을 그 앵커 앞에 둔다.
     /// 캐럿 자리에 친 글은 앵커 뒤로 가므로(`insert_text_at_slot`) 붙이는 쪽이 켜고 끈다.
     pub(crate) paste_before_object: bool,
-    /// 글상자에 붙이는 HTML이나 앱이 글줄에 든 표로 적은 HTML을 읽는 중이다. 그 안의 표는 글자처럼 둔다.
+    /// 앱이 글줄에 든 표로 적은 HTML을 읽는 중이다. 그 안의 표는 글자처럼 둔다.
     pub(crate) html_tables_inline: bool,
+    /// 워드나 엑셀이 만든 HTML을 읽는 중이다.
+    pub(crate) html_office: bool,
     /// 문서를 표 칸·글상자에 끼워 넣는 중이다. 한컴 12.30처럼 끼운 문단의 머리말·꼬리말을 함께 넣는다.
     /// 보통 붙이기는 본문의 머리말·꼬리말을 칸에 들이지 않으므로 끼워 넣는 쪽이 켜고 끈다.
     pub(crate) paste_keeps_header_footer: bool,
@@ -1113,6 +1115,7 @@ impl DocumentCore {
             split_when_loaded: Default::default(),
             paste_before_object: false,
             html_tables_inline: false,
+            html_office: false,
             paste_keeps_header_footer: false,
             removed_changes: Vec::new(),
             dirty_paragraphs: Vec::new(),

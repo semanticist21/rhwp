@@ -472,6 +472,10 @@ fn is_text_only_html(html: &str) -> bool {
     open.is_empty()
 }
 
+fn is_floating_table(control: &Control) -> bool {
+    matches!(control, Control::Table(table) if !table.common.treat_as_char)
+}
+
 impl DocumentCore {
     /// 그림과 글 중 어떤 형식으로 붙일지 정할 때 실제 붙이기와 같은 본문을 읽는다.
     pub fn visible_clipboard_body(&self, html: &str) -> Result<String, HwpError> {
@@ -656,10 +660,14 @@ impl DocumentCore {
             ));
         }
 
-        // 글 없이 개체만 든 문단(표·단독 그림)이 있는지 확인한다.
-        // 글 사이에 든 그림은 아래 다중 문단 경로가 글과 함께 캐럿 문단에 병합한다.
+        // 글 없이 개체만 든 문단(글자처럼 둔 표·단독 그림)이 있는지 확인한다.
+        // 글 사이에 든 그림은 아래 다중 문단 경로가 글과 함께 캐럿 문단에 병합한다. 떠 있는 표는 글줄을 쓰지 않으므로
+        // 한컴처럼 캐럿 문단을 나누지 않고 그 자리에 앵커만 넣는다.
         let has_controls = parsed_paras.iter().enumerate().any(|(index, p)| {
-            p.text.is_empty() && !p.controls.is_empty() && !(index == 0 && first_inline_paragraph)
+            p.text.is_empty()
+                && !p.controls.is_empty()
+                && !p.controls.iter().all(is_floating_table)
+                && !(index == 0 && first_inline_paragraph)
         });
 
         if has_controls {
@@ -721,15 +729,7 @@ impl DocumentCore {
             }
 
             for i in para_idx..=last_para_idx {
-                let paragraph = &self.document.sections[section_idx].paragraphs[i];
-                // 새 빈 블록 표에는 글줄을 합성하지 않고 공통 표 포맷 상자를 유지한다.
-                let empty_block_host = paragraph.controls.iter().any(|control| {
-                    matches!(control, Control::Table(table)
-                        if crate::renderer::float_placement::reflow_empty_table_host(paragraph, table))
-                });
-                if !empty_block_host {
-                    self.reflow_paragraph(section_idx, i);
-                }
+                self.reflow_pasted_paragraph(section_idx, i);
             }
             // [Task #2299] 삽입 문단들의 vpos 를 흐름에 연결한다 — 클론/placeholder
             // 좌표를 방치하면 이후 편집의 vpos 재계산이 저장 단/쪽 리셋으로 오인해
@@ -784,7 +784,7 @@ impl DocumentCore {
                 .controls
                 .iter()
                 .all(|control| matches!(control, Control::SectionDef(_) | Control::ColumnDef(_)))
-            && first_inline_paragraph
+            && (first_inline_paragraph || parsed_paras[0].controls.iter().any(is_floating_table))
         {
             host.para_shape_id = parsed_paras[0].para_shape_id;
         }
@@ -814,7 +814,7 @@ impl DocumentCore {
             self.document.sections[section_idx].paragraphs[last_para_idx].merge_from(&right_half);
 
         for i in para_idx..=last_para_idx {
-            self.reflow_paragraph(section_idx, i);
+            self.reflow_pasted_paragraph(section_idx, i);
         }
         // [Task #2299] 삽입/변경 문단들의 vpos 를 흐름에 연결한다 — placeholder 를
         // 방치하면 이후 편집의 vpos 재계산이 저장 단/쪽 리셋으로 오인해 고착시킨다.
@@ -845,6 +845,18 @@ impl DocumentCore {
             "{{\"ok\":true,\"paraIdx\":{},\"charOffset\":{}}}",
             last_para_idx, merge_point
         ))
+    }
+
+    /// 새 빈 블록 표에는 글줄을 합성하지 않고 공통 표 포맷 상자를 유지한다.
+    fn reflow_pasted_paragraph(&mut self, section_idx: usize, para_idx: usize) {
+        let paragraph = &self.document.sections[section_idx].paragraphs[para_idx];
+        let empty_block_host = paragraph.controls.iter().any(|control| {
+            matches!(control, Control::Table(table)
+                if crate::renderer::float_placement::reflow_empty_table_host(paragraph, table))
+        });
+        if !empty_block_host {
+            self.reflow_paragraph(section_idx, para_idx);
+        }
     }
 
     fn paragraph_table_keys(
@@ -902,12 +914,14 @@ impl DocumentCore {
                     .get(cell_idx)
                     .copied()
             })
-            .map_or(42520, |metrics| {
-                metrics
-                    .width
-                    .saturating_sub(metrics.horizontal_padding)
-                    .max(1) as u32
-            })
+            .map_or(42520, Self::html_place_width)
+    }
+
+    fn html_place_width(metrics: super::text_editing::CellReflowMetrics) -> u32 {
+        metrics
+            .width
+            .saturating_sub(metrics.horizontal_padding)
+            .max(1) as u32
     }
 
     /// 각주·미주에 붙일 문단. 한/글 12.30처럼 다른 문서에서 복사한 그림도 주석에 넣는다. 글자처럼 둔 그림은
@@ -1074,22 +1088,10 @@ impl DocumentCore {
         let parsed_paras = if self.path_terminates_at_note(section_idx, parent_para_idx, path) {
             self.parse_html_to_note_paragraphs(html)?
         } else {
-            let width = Self::html_cell_width(
-                self.resolve_table_by_path(section_idx, parent_para_idx, path)
-                    .ok(),
-                path[path.len() - 1].1,
-            );
-            self.html_tables_inline =
-                self.document
-                    .sections
-                    .get(section_idx)
-                    .is_some_and(|section| {
-                        Self::cell_path_terminates_at_textbox(section, parent_para_idx, path)
-                            .is_ok_and(|text_box| text_box)
-                    });
-            let parsed = self.parse_html_to_paragraphs(html, width);
-            self.html_tables_inline = false;
-            let mut parsed = parsed?;
+            let width = self
+                .resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)
+                .map_or(42520, Self::html_place_width);
+            let mut parsed = self.parse_html_to_paragraphs(html, width)?;
             super::clipboard::place_floats_for_note(&mut parsed);
             parsed
         };
@@ -1162,6 +1164,8 @@ impl DocumentCore {
         html: &str,
         width: u32,
     ) -> Result<Vec<Paragraph>, HwpError> {
+        // 이름 공간은 조각 밖의 <html>에 있다.
+        self.html_office = crate::document_core::html_table_import::is_office_html(html);
         let (content, discard_empty_fallback) = visible_fragment(html)?;
         let html = content.as_ref();
         let metadata_count = crate::document_core::html_table_import::validate_html_common(html)?;
@@ -1274,6 +1278,8 @@ impl DocumentCore {
         // 블록 밖 인라인 구간: 글과 <span>·<b> 등 서식 태그 원문
         let mut pending_text = String::new();
         let mut line_break = false;
+        // 방금 넣은 떠 있는 표의 문단. 한컴처럼 표 바로 뒤의 글은 그 문단에 잇고, 바로 뒤의 <br>은 그 문단을 끝낸다.
+        let mut open_table: Option<usize> = None;
 
         while pos < len {
             if chars[pos] == '<' {
@@ -1288,7 +1294,7 @@ impl DocumentCore {
                 let tag_lower = tag_str.to_lowercase();
 
                 if opens_tag(&tag_lower, "table") {
-                    self.flush_inline_run(&mut paragraphs, &mut pending_text);
+                    self.flush_inline_run(&mut paragraphs, &mut pending_text, &mut open_table);
 
                     // 표 전체 추출
                     let table_end = find_closing_tag_chars(&chars, pos, "table");
@@ -1304,10 +1310,14 @@ impl DocumentCore {
                             None,
                         )?;
                     }
+                    open_table = paragraphs
+                        .last()
+                        .is_some_and(|para| para.controls.iter().any(is_floating_table))
+                        .then(|| paragraphs.len() - 1);
                     pos = table_end;
                     continue;
                 } else if opens_tag(&tag_lower, "img") {
-                    self.flush_inline_run(&mut paragraphs, &mut pending_text);
+                    self.flush_inline_run(&mut paragraphs, &mut pending_text, &mut open_table);
 
                     self.parse_img_html(&mut paragraphs, &tag_str);
                     pos = tag_end + 1;
@@ -1316,7 +1326,7 @@ impl DocumentCore {
                     .into_iter()
                     .find(|name| opens_tag(&tag_lower, name))
                 {
-                    self.flush_inline_run(&mut paragraphs, &mut pending_text);
+                    self.flush_inline_run(&mut paragraphs, &mut pending_text, &mut open_table);
 
                     // <p> 블록 추출
                     let p_content_start = tag_end + 1;
@@ -1361,7 +1371,7 @@ impl DocumentCore {
                     pos = p_end;
                     continue;
                 } else if opens_tag(&tag_lower, "div") {
-                    self.flush_inline_run(&mut paragraphs, &mut pending_text);
+                    self.flush_inline_run(&mut paragraphs, &mut pending_text, &mut open_table);
                     // div 내부의 콘텐츠를 재귀적으로 처리
                     let div_content_start = tag_end + 1;
                     let div_end = find_closing_tag_chars(&chars, pos, "div");
@@ -1434,7 +1444,7 @@ impl DocumentCore {
                     // [Gmail 등 웹메일 서명 붙여넣기가 raw 태그로 나오던 결함] 목록 태그
                     // 자체는 컨테이너일 뿐이라 <div>처럼 내부를 재귀 처리한다 — <li> 각각이
                     // 실제 항목 문단이 된다.
-                    self.flush_inline_run(&mut paragraphs, &mut pending_text);
+                    self.flush_inline_run(&mut paragraphs, &mut pending_text, &mut open_table);
                     let list_tag_name = if opens_tag(&tag_lower, "ul") {
                         "ul"
                     } else {
@@ -1460,7 +1470,7 @@ impl DocumentCore {
                     // <li> 내부 전체(중첩 span/strong 등 포함)를 한 문단으로 묶어
                     // parse_inline_content 로 서식까지 보존해 파싱하고, 글머리 기호를
                     // 앞에 붙인다. 표 없는 최상위 <p> 처리와 동일한 패턴.
-                    self.flush_inline_run(&mut paragraphs, &mut pending_text);
+                    self.flush_inline_run(&mut paragraphs, &mut pending_text, &mut open_table);
                     let li_content_start = tag_end + 1;
                     let li_end = find_closing_tag_chars(&chars, pos, "li");
                     let li_inner: String =
@@ -1496,8 +1506,9 @@ impl DocumentCore {
                     let blank = pending_text.is_empty() || pending_text.contains('<');
                     let reopen = open_format_tags(&pending_text);
                     let before = paragraphs.len();
-                    self.flush_inline_run(&mut paragraphs, &mut pending_text);
-                    if blank && paragraphs.len() == before {
+                    let after_table =
+                        self.flush_inline_run(&mut paragraphs, &mut pending_text, &mut open_table);
+                    if !after_table && blank && paragraphs.len() == before {
                         paragraphs.push(Paragraph::default());
                     }
                     // <b>가<br>나</b> 의 "나" 도 굵게 남도록 열린 서식을 다음 줄에 다시 연다.
@@ -1533,7 +1544,7 @@ impl DocumentCore {
         }
 
         // 남은 텍스트 처리
-        self.flush_inline_run(&mut paragraphs, &mut pending_text);
+        self.flush_inline_run(&mut paragraphs, &mut pending_text, &mut open_table);
         // 바깥 조각에 줄바꿈만 있을 때는 마지막 줄도 남긴다. div 안의 빈 줄은 이미 문단 하나다.
         if depth == 0
             && line_break
@@ -1574,10 +1585,28 @@ impl DocumentCore {
     /// 하나가 이 정도로 크면 줄바꿈 계산 등 조판 경로가 원래 가정하지 않은 크기라 무너진다.
     const FLUSH_LINE_CHAR_CAP: usize = 4000;
 
-    /// 블록 밖 인라인 구간을 문단으로 만들고 비운다.
+    /// 블록 밖 인라인 구간을 문단으로 만들고 비운다. `after_table`번째 문단의 떠 있는 표 바로 뒤에 온 글이면 그 문단에
+    /// 잇고, 표 바로 뒤였는지를 돌려준다.
+    fn flush_inline_run(
+        &mut self,
+        paragraphs: &mut Vec<Paragraph>,
+        run: &mut String,
+        after_table: &mut Option<usize>,
+    ) -> bool {
+        self.push_inline_run(paragraphs, run);
+        let Some(at) = after_table.take() else {
+            return false;
+        };
+        if paragraphs.len() > at + 1 {
+            let text = paragraphs.remove(at + 1);
+            paragraphs[at].merge_from(&text);
+        }
+        true
+    }
+
     /// 서식 태그가 있으면 `<p>` 안처럼 한 문단으로 읽어 서식을 살린다.
     /// 글뿐이면 종전처럼 줄마다 문단을 나눈다.
-    fn flush_inline_run(&mut self, paragraphs: &mut Vec<Paragraph>, run: &mut String) {
+    fn push_inline_run(&mut self, paragraphs: &mut Vec<Paragraph>, run: &mut String) {
         let run = std::mem::take(run);
         // 글 속 '<' 는 엔티티로 남으므로 '<' 가 있으면 서식 태그가 든 구간이다.
         if !run.contains('<') {
