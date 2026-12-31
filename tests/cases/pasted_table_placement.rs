@@ -520,6 +520,34 @@ fn text_stays_below_a_table_that_almost_fills_its_last_page() {
     }
 }
 
+/// 표 바로 뒤 글을 고쳐도 그 글의 저장 자리와 쪽이 표 아래에 남는다.
+#[test]
+fn typing_right_after_a_pasted_table_keeps_the_text_below_it() {
+    for rows in [3, 60, 97] {
+        for at in [0, 1] {
+            let mut core = with_text("갑을");
+            core.paste_html_native(0, 0, at, &long(rows))
+                .expect("paste");
+            let text = &"갑을"[at * 3..];
+            let place = |core: &DocumentCore| {
+                let paragraphs = &core.document().sections[0].paragraphs;
+                let index = (paragraphs.iter())
+                    .position(|para| para.text.contains('을'))
+                    .expect("para");
+                (index, paragraphs[index].line_segs[0].vertical_pos)
+            };
+            let (before, drawn) = (place(&core), find(&pages(&core), text));
+            for typed in 1..=2 {
+                let case = format!("{rows}행 {at}번째 자리 {typed}글자");
+                core.insert_text_native(0, before.0, 0, "ㅋ").expect("type");
+                assert_eq!(place(&core), before, "{case}");
+                assert_eq!(find(&pages(&core), text), drawn, "{case}");
+                assert_rows(&core, rows, 1, &case);
+            }
+        }
+    }
+}
+
 /// 첫 쪽 조각의 높이가 표 전체 높이와 5% 안에서 비슷한 표도 다시 열 때 한 쪽에 눌러 담지 않는다.
 #[test]
 fn table_just_longer_than_the_page_reopens_split() {

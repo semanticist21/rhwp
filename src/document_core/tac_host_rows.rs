@@ -733,10 +733,11 @@ impl DocumentCore {
             .layout
             .body_area;
         let stored = paragraphs[next].line_segs.first()?.vertical_pos;
+        // 한컴이 적은 자리는 편집으로 옮겨도 표의 모든 줄보다 아래로 내려가지 않는다.
+        let rows: i64 = table.get_row_heights().into_iter().map(i64::from).sum();
         if !crate::renderer::float_placement::is_para_topbottom_float(&table.common)
             || !paragraphs[next].stored_flow_shifted
-            // 쪽 안의 자리는 한컴이 적은 값일 수 있다.
-            || stored <= px_to_hwpunit(body.height, self.dpi)
+            || i64::from(stored) <= rows
             || continues_previous(paragraphs, (next, 0)).is_none()
         {
             return None;

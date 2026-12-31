@@ -10285,6 +10285,24 @@ pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32>
         })
 }
 
+/// 문단에 띄운 자리차지 표가 바깥 여백까지 차지하는 높이의 합.
+pub(crate) fn float_table_box(para: &Paragraph) -> i64 {
+    (para.controls.iter())
+        .filter_map(|control| match control {
+            Control::Table(table)
+                if crate::renderer::float_placement::is_para_topbottom_float(&table.common) =>
+            {
+                Some(
+                    i64::from(table.common.height)
+                        + i64::from(table.outer_margin_top)
+                        + i64::from(table.outer_margin_bottom),
+                )
+            }
+            _ => None,
+        })
+        .sum()
+}
+
 pub(crate) fn recalculate_section_vpos_with_start(
     paragraphs: &mut [Paragraph],
     start_para: usize,
@@ -10480,8 +10498,20 @@ pub(crate) fn recalculate_section_vpos_with_start(
                                 && stored_float_successor_at_box_end(host, table, &paragraphs[pi]))
                     })
             });
-        let retained_start =
-            pi == start_para && !is_ignored(pi) && start.retained_origin == Some(current_start);
+        // 줄 높이에 들지 않는 표가 바로 위에 있고 이 문단이 그 상자만큼 내려가 있으면 표 아래 자리다. 앞줄 끝에
+        // 다시 이으면 글이 표 위로 올라간 자리를 저장하고, 다시 나눌 때 옛 쪽 경계로 읽힌다.
+        let below_float_box = pi == start_para
+            && !is_ignored(pi)
+            && pi
+                .checked_sub(1)
+                .map(|host| float_table_box(&paragraphs[host]))
+                .is_some_and(|height| {
+                    height > 0 && i64::from(current_start) - i64::from(next_vpos) >= height
+                });
+        let retained_start = below_float_box
+            || (pi == start_para
+                && !is_ignored(pi)
+                && start.retained_origin == Some(current_start));
         // 편집이 앞 문단을 아래로 밀어 바닥을 넘겼으면 이 저장 쪽 원점은 옛 경계다.
         // 명시적 쪽·단·구역 나눔은 내용 이동과 무관하므로 그대로 둔다. 파서가 HWP3 자연 쪽
         // 경계에서 승격한 합성 쪽 나눔은 저장 당시 쪽 끝일 뿐이라 같은 옛 경계로 본다. 두면

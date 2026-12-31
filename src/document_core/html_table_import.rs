@@ -898,6 +898,13 @@ impl DocumentCore {
                         }
                     }
                 }
+                if self.html_paste_in_body {
+                    // 붙이며 지은 줄이다. 표시가 없으면 겹친 표의 칸은 이 줄을 한컴이 한 쪽에 둔 행으로 읽어
+                    // 쪽 경계에서 나누지 않는다.
+                    for ls in &mut cp_para.line_segs {
+                        ls.tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+                    }
+                }
             }
 
             if pc.is_header {
