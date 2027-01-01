@@ -1,7 +1,10 @@
-use crate::model::control::{Control, Equation};
+use crate::model::control::{Control, Equation, HiddenComment};
 use crate::model::document::{Document, FileHeader, HwpVersion, Section, SectionDef};
-use crate::model::paragraph::{CharShapeRef, Paragraph};
-use crate::model::shape::{CommonObjAttr, DrawingObjAttr, RectangleShape, ShapeObject, TextBox};
+use crate::model::footnote::{Endnote, Footnote};
+use crate::model::paragraph::{CharShapeRef, Paragraph, TAB_EXT_PLACEHOLDER};
+use crate::model::shape::{
+    Caption, CommonObjAttr, DrawingObjAttr, RectangleShape, ShapeObject, TextBox,
+};
 use crate::model::style::{BorderFill, CharShape, Font, Style, TabDef};
 use crate::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
 
@@ -10,7 +13,8 @@ use crate::model::header_footer::{Footer, Header};
 
 use super::error::HmlError;
 use super::reader::{
-    HmlControl, HmlEquation, HmlHeaderFooter, HmlParagraph, HmlRectangle, HmlSource, HmlTable,
+    HmlCaption, HmlControl, HmlEquation, HmlHeaderFooter, HmlNote, HmlNoteKind, HmlParagraph,
+    HmlRectangle, HmlSource, HmlTable,
 };
 
 pub(crate) fn into_document(mut source: HmlSource) -> Result<Document, HmlError> {
@@ -43,13 +47,11 @@ pub(crate) fn into_document(mut source: HmlSource) -> Result<Document, HmlError>
             page_def: source_section
                 .page_def
                 .unwrap_or_else(crate::model::page::PageDef::a4_default),
+            footnote_shape: source_section.footnote_shape,
+            endnote_shape: source_section.endnote_shape,
             ..Default::default()
         };
-        let paragraphs = source_section
-            .paragraphs
-            .into_iter()
-            .map(|paragraph| into_paragraph(paragraph, default_para_shape_id))
-            .collect::<Result<Vec<_>, _>>()?;
+        let paragraphs = into_paragraphs(source_section.paragraphs, default_para_shape_id)?;
         document.sections.push(Section {
             trailing_lists: None,
             section_def,
@@ -146,6 +148,16 @@ fn add_default_resources(document: &mut Document) {
     }];
 }
 
+fn into_paragraphs(
+    source: Vec<HmlParagraph>,
+    default_para_shape_id: u16,
+) -> Result<Vec<Paragraph>, HmlError> {
+    source
+        .into_iter()
+        .map(|paragraph| into_paragraph(paragraph, default_para_shape_id))
+        .collect()
+}
+
 fn into_paragraph(source: HmlParagraph, default_para_shape_id: u16) -> Result<Paragraph, HmlError> {
     let controls = source
         .controls
@@ -156,7 +168,7 @@ fn into_paragraph(source: HmlParagraph, default_para_shape_id: u16) -> Result<Pa
     if char_shapes.is_empty() {
         char_shapes.push(CharShapeRef::default());
     }
-    Ok(Paragraph {
+    let mut paragraph = Paragraph {
         para_shape_id: if source.uses_default_para_shape {
             default_para_shape_id
         } else {
@@ -166,14 +178,28 @@ fn into_paragraph(source: HmlParagraph, default_para_shape_id: u16) -> Result<Pa
         column_type: source.column_type,
         raw_break_type: source.raw_break_type,
         char_count: source.raw_pos + 1,
-        has_para_text: !source.text.is_empty() || !controls.is_empty(),
+        control_mask: source.control_mask,
+        has_para_text: !source.text.is_empty()
+            || !controls.is_empty()
+            || !source.title_marks.is_empty(),
+        // HWPML `TAB` 은 폭·채움을 싣지 않는다 — 탭마다 자리표를 두어 탭 정의로 계산하게 한다.
+        tab_extended: vec![TAB_EXT_PLACEHOLDER; source.text.matches('\t').count()],
+        literal_figure_spaces: source.literal_figure_spaces,
+        nb_space_control_indices: Some(source.nb_space_control_indices),
+        title_marks: source.title_marks,
+        markpen_marks: source.markpen_marks,
         text: source.text,
         char_offsets: source.char_offsets,
         char_shapes,
         ctrl_data_records: vec![None; controls.len()],
         controls,
         ..Default::default()
-    })
+    };
+    // 렌더러와 편집 명령은 형광펜을 RangeTag 로 읽는다(HWPX 파서와 같은 계약).
+    if !paragraph.markpen_marks.is_empty() {
+        paragraph.range_tags = paragraph.effective_markpen_range_tags();
+    }
+    Ok(paragraph)
 }
 
 fn into_control(source: HmlControl, default_para_shape_id: u16) -> Result<Control, HmlError> {
@@ -186,8 +212,66 @@ fn into_control(source: HmlControl, default_para_shape_id: u16) -> Result<Contro
             into_header_footer(header_footer, default_para_shape_id)
         }
         HmlControl::AutoNumber(auto_number) => Ok(Control::AutoNumber(auto_number)),
-        HmlControl::Picture(picture) => Ok(Control::Picture(picture)),
+        HmlControl::Picture(mut picture, caption) => {
+            picture.caption = into_caption(caption, default_para_shape_id)?;
+            Ok(Control::Picture(picture))
+        }
+        HmlControl::Note(note) => into_note(note, default_para_shape_id),
     }
+}
+
+/// 각주·미주의 번호와 장식은 HWPML 에서 주석 본문의 `AUTONUM` 에만 있다. HWP5·HWPX 는 같은
+/// 값을 컨트롤에도 두고 본문 쪽 번호를 그 값으로 그리므로 본문 번호에서 옮긴다.
+fn into_note(source: HmlNote, default_para_shape_id: u16) -> Result<Control, HmlError> {
+    let paragraphs = into_paragraphs(source.paragraphs, default_para_shape_id)?;
+    if source.kind == HmlNoteKind::HiddenComment {
+        return Ok(Control::HiddenComment(Box::new(HiddenComment {
+            paragraphs,
+        })));
+    }
+    let number = paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::AutoNumber(number) => Some(number.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    // 장식 문자가 BMP 밖이면 HWP5 칸에 담을 수 없어 없음(0)으로 둔다.
+    let letter = |value: char| u16::try_from(u32::from(value)).unwrap_or(0);
+    Ok(if source.kind == HmlNoteKind::Footnote {
+        Control::Footnote(Box::new(Footnote {
+            number: number.number,
+            before_decoration_letter: letter(number.prefix_char),
+            after_decoration_letter: letter(number.suffix_char),
+            number_shape: number.format.into(),
+            paragraphs,
+            ..Default::default()
+        }))
+    } else {
+        Control::Endnote(Box::new(Endnote {
+            number: number.number,
+            before_decoration_letter: letter(number.prefix_char),
+            after_decoration_letter: letter(number.suffix_char),
+            number_shape: number.format.into(),
+            paragraphs,
+            ..Default::default()
+        }))
+    })
+}
+
+fn into_caption(
+    source: Option<HmlCaption>,
+    default_para_shape_id: u16,
+) -> Result<Option<Caption>, HmlError> {
+    source
+        .map(|source| {
+            Ok(Caption {
+                paragraphs: into_paragraphs(source.paragraphs, default_para_shape_id)?,
+                ..source.caption
+            })
+        })
+        .transpose()
 }
 
 /// [#9031] `HEADER`/`FOOTER` → 공통 머리말·꼬리말 컨트롤. HWPX `parse_ctrl_header`·
@@ -196,11 +280,7 @@ fn into_header_footer(
     source: HmlHeaderFooter,
     default_para_shape_id: u16,
 ) -> Result<Control, HmlError> {
-    let paragraphs = source
-        .paragraphs
-        .into_iter()
-        .map(|paragraph| into_paragraph(paragraph, default_para_shape_id))
-        .collect::<Result<Vec<_>, _>>()?;
+    let paragraphs = into_paragraphs(source.paragraphs, default_para_shape_id)?;
     Ok(if source.is_footer {
         Control::Footer(Box::new(Footer {
             apply_to: source.apply_to,
@@ -250,11 +330,7 @@ fn into_rectangle(source: HmlRectangle, default_para_shape_id: u16) -> Result<Co
     let text_box = if source.text_box.is_empty() {
         None
     } else {
-        let paragraphs = source
-            .text_box
-            .into_iter()
-            .map(|paragraph| into_paragraph(paragraph, default_para_shape_id))
-            .collect::<Result<Vec<_>, _>>()?;
+        let paragraphs = into_paragraphs(source.text_box, default_para_shape_id)?;
         Some(TextBox {
             paragraphs,
             max_width: source.width,
@@ -287,6 +363,7 @@ fn into_rectangle(source: HmlRectangle, default_para_shape_id: u16) -> Result<Co
         border_line: source.border_line,
         fill: source.fill,
         text_box,
+        caption: into_caption(source.caption, default_para_shape_id)?,
         ..Default::default()
     };
     let x_coords = resolved_coords(source.x_coords, source.width as i32);
@@ -313,11 +390,7 @@ fn resolved_coords(coords: [i32; 4], extent: i32) -> [i32; 4] {
 fn into_table(source: HmlTable, default_para_shape_id: u16) -> Result<Control, HmlError> {
     let mut cells = Vec::with_capacity(source.cells.len());
     for source_cell in source.cells {
-        let paragraphs = source_cell
-            .paragraphs
-            .into_iter()
-            .map(|paragraph| into_paragraph(paragraph, default_para_shape_id))
-            .collect::<Result<Vec<_>, _>>()?;
+        let paragraphs = into_paragraphs(source_cell.paragraphs, default_para_shape_id)?;
         cells.push(Cell {
             col: source_cell.col,
             row: source_cell.row,
@@ -365,6 +438,7 @@ fn into_table(source: HmlTable, default_para_shape_id: u16) -> Result<Control, H
         row_sizes,
         border_fill_id: source.border_fill_id,
         cells,
+        caption: into_caption(source.caption, default_para_shape_id)?,
         page_break: TablePageBreak::CellBreak,
         repeat_header: true,
         ..Default::default()

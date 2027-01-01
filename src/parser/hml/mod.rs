@@ -3,6 +3,7 @@ pub mod encoding;
 mod envelope;
 pub mod error;
 pub(crate) mod implicit_equation_print;
+pub(crate) mod names;
 mod reader;
 mod warnings;
 

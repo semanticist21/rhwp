@@ -1,6 +1,7 @@
-use crate::model::control::{Control, Equation};
-use crate::model::document::{Document, Section};
-use crate::model::page::{ColumnDef, ColumnDirection, ColumnType, PageDef};
+use crate::model::control::{AutoNumber, AutoNumberType, Control, Equation};
+use crate::model::document::{Document, Section, SectionDef};
+use crate::model::footnote::{FootnoteNumbering, FootnotePlacement, FootnoteShape};
+use crate::model::page::{ColumnDef, ColumnDirection, ColumnType};
 use crate::model::paragraph::{ColumnBreakType, Paragraph};
 use crate::model::shape::{
     CommonObjAttr, HorzAlign, HorzRelTo, RectangleShape, ShapeObject, TextWrap, VertAlign,
@@ -9,7 +10,11 @@ use crate::model::shape::{
 use crate::model::table::{Cell, Table, VerticalAlign};
 use crate::parser::HmlImportMetadata;
 
+use crate::model::style::border_width_mm_str;
+use crate::parser::hml::names;
+
 use super::error::{unsupported_ir, HmlExportError};
+use super::inline::{self, InlineItem};
 use super::xml::XmlWriter;
 
 pub(crate) fn write_body(
@@ -34,9 +39,9 @@ fn write_section(
 ) -> Result<(), HmlExportError> {
     writer.open("SECTION", &[("Id", section_index.to_string())]);
     for (paragraph_index, paragraph) in section.paragraphs.iter().enumerate() {
-        let page_def = (paragraph_index == 0).then_some(&section.section_def.page_def);
+        let section_def = (paragraph_index == 0).then_some(&section.section_def);
         let path = format!("/HWPML/BODY/SECTION[{section_index}]/P[{paragraph_index}]");
-        write_paragraph(writer, paragraph, page_def, &path)?;
+        write_paragraph(writer, paragraph, section_def, &path)?;
     }
     writer.close("SECTION");
     Ok(())
@@ -45,7 +50,7 @@ fn write_section(
 fn write_paragraph(
     writer: &mut XmlWriter,
     paragraph: &Paragraph,
-    page_def: Option<&PageDef>,
+    section_def: Option<&SectionDef>,
     path: &str,
 ) -> Result<(), HmlExportError> {
     writer.open(
@@ -63,15 +68,20 @@ fn write_paragraph(
             ),
         ],
     );
-    if let Some(page_def) = page_def {
-        write_section_definition(writer, paragraph, page_def);
+    if let Some(section_def) = section_def {
+        write_section_definition(writer, paragraph, section_def);
     }
     write_paragraph_content(writer, paragraph, path)?;
     writer.close("P");
     Ok(())
 }
 
-fn write_section_definition(writer: &mut XmlWriter, paragraph: &Paragraph, page: &PageDef) {
+fn write_section_definition(
+    writer: &mut XmlWriter,
+    paragraph: &Paragraph,
+    section_def: &SectionDef,
+) {
+    let page = &section_def.page_def;
     writer.open(
         "TEXT",
         &[("CharShape", char_shape_at(paragraph, 0).to_string())],
@@ -98,8 +108,118 @@ fn write_section_definition(writer: &mut XmlWriter, paragraph: &Paragraph, page:
         ],
     );
     writer.close("PAGEDEF");
+    write_note_shape(writer, "FOOTNOTESHAPE", &section_def.footnote_shape);
+    write_note_shape(writer, "ENDNOTESHAPE", &section_def.endnote_shape);
     writer.close("SECDEF");
     writer.close("TEXT");
+}
+
+/// 각주·미주 모양. 모양을 받은 적 없는 구역(기본값)에는 쓰지 않아 여는 쪽 기본값에 맡긴다.
+fn write_note_shape(writer: &mut XmlWriter, name: &str, shape: &FootnoteShape) {
+    if *shape == FootnoteShape::default() {
+        return;
+    }
+    writer.open(name, &[]);
+    let format = FootnoteShape::number_format_attr_code(shape.number_format) as u8;
+    writer.empty(
+        "AUTONUMFORMAT",
+        &auto_number_format_attributes(
+            format,
+            shape.number_code_superscript,
+            shape.user_char,
+            shape.prefix_char,
+            shape.suffix_char,
+        ),
+    );
+    let length = match shape.separator_length {
+        -1 => "5cm".to_string(),
+        -2 => "2cm".to_string(),
+        -3 => "Column/3".to_string(),
+        -4 => "Column".to_string(),
+        length => length.to_string(),
+    };
+    writer.empty(
+        "NOTELINE",
+        &[
+            ("Length", length),
+            (
+                "Type",
+                names::line_type_name(shape.separator_line_type)
+                    .unwrap_or("Solid")
+                    .into(),
+            ),
+            (
+                "Width",
+                format!("{}mm", border_width_mm_str(shape.separator_line_width)),
+            ),
+            ("Color", shape.separator_color.to_string()),
+        ],
+    );
+    writer.empty(
+        "NOTESPACING",
+        &[
+            ("AboveLine", shape.separator_above_margin_hu().to_string()),
+            ("BelowLine", shape.note_spacing.to_string()),
+            ("BetweenNotes", shape.raw_unknown.to_string()),
+        ],
+    );
+    let numbering = match shape.numbering {
+        FootnoteNumbering::Continue => "Continuous",
+        FootnoteNumbering::RestartSection => "OnSection",
+        FootnoteNumbering::RestartPage => "OnPage",
+    };
+    writer.empty(
+        "NOTENUMBERING",
+        &[
+            ("Type", numbering.into()),
+            ("NewNumber", shape.start_number.to_string()),
+        ],
+    );
+    let place = match (name, shape.placement) {
+        ("ENDNOTESHAPE", FootnotePlacement::BelowText) => "EndOfSection",
+        ("ENDNOTESHAPE", _) => "EndOfDocument",
+        (_, FootnotePlacement::EachColumn) => "EachColumn",
+        (_, FootnotePlacement::BelowText) => "MergedColumn",
+        (_, FootnotePlacement::RightColumn) => "RightMostColumn",
+    };
+    writer.empty(
+        "NOTEPLACEMENT",
+        &[
+            ("Place", place.into()),
+            ("BeneathText", shape.print_inline_after_text.to_string()),
+        ],
+    );
+    writer.close(name);
+}
+
+fn auto_number_format_attributes(
+    format: u8,
+    superscript: bool,
+    user_symbol: char,
+    prefix: char,
+    suffix: char,
+) -> Vec<(&'static str, String)> {
+    let mut attributes = vec![(
+        "Type",
+        names::number_format_name(format).unwrap_or("Digit").into(),
+    )];
+    for (name, value) in [
+        ("UserChar", user_symbol),
+        ("PrefixChar", prefix),
+        ("SuffixChar", suffix),
+    ] {
+        // 빈 값도 적는다 — 명세의 기본값은 `)` 라서 빼면 "장식 없음"이 사라진다.
+        let value = if value == '\0' {
+            String::new()
+        } else {
+            value.to_string()
+        };
+        if name == "SuffixChar" || !value.is_empty() {
+            attributes.push((name, value));
+        }
+    }
+    attributes.push(("Superscript", superscript.to_string()));
+    attributes
 }
 
 fn write_paragraph_content(
@@ -107,122 +227,81 @@ fn write_paragraph_content(
     paragraph: &Paragraph,
     path: &str,
 ) -> Result<(), HmlExportError> {
-    let characters = paragraph.text.chars().collect::<Vec<_>>();
-    let offsets = paragraph_offsets(paragraph, &characters, path)?;
-    let mut expected_offset = 0u32;
-    let mut control_index = 0usize;
-    let mut text_start = 0usize;
-
-    for (index, actual_offset) in offsets.iter().copied().enumerate() {
-        if actual_offset > expected_offset {
-            write_text_slice(writer, paragraph, &characters, &offsets, text_start, index);
-            insert_controls_until(
+    let Some((items, _)) = inline::items(paragraph) else {
+        return Err(unsupported_ir(
+            path,
+            "문단 문자 위치 정보가 편집된 텍스트와 일치하지 않습니다",
+        ));
+    };
+    // 열려 있는 `TEXT/CHAR` 의 글자 모양.
+    let mut open_shape = None;
+    for &(offset, item) in &items {
+        let shape_id = char_shape_at(paragraph, offset);
+        let is_control = matches!(item, InlineItem::Control(_));
+        if open_shape.is_some_and(|open| is_control || open != shape_id) {
+            writer.close("CHAR");
+            writer.close("TEXT");
+            open_shape = None;
+        }
+        if let InlineItem::Control(index) = item {
+            write_control_run(
                 writer,
                 paragraph,
-                path,
-                &mut control_index,
-                &mut expected_offset,
-                actual_offset,
+                &paragraph.controls[index],
+                offset,
+                &format!("{path}/CONTROL[{index}]"),
             )?;
-            text_start = index;
+            continue;
         }
-        ensure_offset(path, actual_offset, expected_offset)?;
-        expected_offset += characters[index].len_utf16() as u32;
+        if open_shape.is_none() {
+            writer.open("TEXT", &[("CharShape", shape_id.to_string())]);
+            writer.open("CHAR", &[]);
+            open_shape = Some(shape_id);
+        }
+        match item {
+            InlineItem::Character(index, character) => {
+                write_character(writer, paragraph, index, character)
+            }
+            InlineItem::TitleMark { ignore } => {
+                writer.empty("TITLEMARK", &[("Ignore", ignore.to_string())])
+            }
+            InlineItem::MarkpenBegin(color) => writer.empty(
+                "MARKPENBEGIN",
+                &[("Color", markpen_color(color).unwrap_or(0).to_string())],
+            ),
+            InlineItem::MarkpenEnd => writer.empty("MARKPENEND", &[]),
+            InlineItem::Control(_) => {}
+        }
     }
-    write_text_slice(
-        writer,
-        paragraph,
-        &characters,
-        &offsets,
-        text_start,
-        characters.len(),
-    );
-    write_remaining_controls(writer, paragraph, path, control_index, expected_offset)?;
-    if characters.is_empty() && paragraph.controls.is_empty() {
+    if open_shape.is_some() {
+        writer.close("CHAR");
+        writer.close("TEXT");
+    }
+    if items.is_empty() {
         write_empty_text(writer, paragraph);
     }
     Ok(())
 }
 
-fn paragraph_offsets(
-    paragraph: &Paragraph,
-    characters: &[char],
-    path: &str,
-) -> Result<Vec<u32>, HmlExportError> {
-    if paragraph.char_offsets.len() == characters.len() {
-        return Ok(paragraph.char_offsets.clone());
-    }
-    Err(unsupported_ir(
-        path,
-        "문단 문자 위치 정보가 편집된 텍스트와 일치하지 않습니다",
-    ))
+/// 제어 글자는 reader 의 `capture_char_child` 가 읽는 빈 요소로 적는다. 같은 글자의 리터럴
+/// 표기가 따로 있는 고정폭 빈칸·묶음 빈칸·하이픈은 문단이 기억한 원래 표기를 따른다.
+fn write_character(writer: &mut XmlWriter, paragraph: &Paragraph, index: usize, character: char) {
+    let element = match character {
+        '\t' => "TAB",
+        '\n' => "LINEBREAK",
+        '\u{2007}' if !paragraph.literal_figure_spaces.contains(&index) => "FWSPACE",
+        '\u{00A0}' if paragraph.nb_space_is_control_at(index) => "NBSPACE",
+        '\u{00AD}' if paragraph.control_mask & (1 << 0x18) != 0 => "HYPEN",
+        _ => return writer.text(character.encode_utf8(&mut [0; 4])),
+    };
+    writer.empty(element, &[]);
 }
 
-fn insert_controls_until(
-    writer: &mut XmlWriter,
-    paragraph: &Paragraph,
-    path: &str,
-    control_index: &mut usize,
-    expected_offset: &mut u32,
-    target_offset: u32,
-) -> Result<(), HmlExportError> {
-    while *control_index < paragraph.controls.len() && *expected_offset + 8 <= target_offset {
-        write_control_run(
-            writer,
-            paragraph,
-            &paragraph.controls[*control_index],
-            *expected_offset,
-            &format!("{path}/CONTROL[{control_index}]"),
-        )?;
-        *control_index += 1;
-        *expected_offset += 8;
-    }
-    Ok(())
-}
-
-fn write_remaining_controls(
-    writer: &mut XmlWriter,
-    paragraph: &Paragraph,
-    path: &str,
-    mut control_index: usize,
-    mut offset: u32,
-) -> Result<(), HmlExportError> {
-    while control_index < paragraph.controls.len() {
-        write_control_run(
-            writer,
-            paragraph,
-            &paragraph.controls[control_index],
-            offset,
-            &format!("{path}/CONTROL[{control_index}]"),
-        )?;
-        control_index += 1;
-        offset += 8;
-    }
-    Ok(())
-}
-
-fn write_text_slice(
-    writer: &mut XmlWriter,
-    paragraph: &Paragraph,
-    characters: &[char],
-    offsets: &[u32],
-    start: usize,
-    end: usize,
-) {
-    let mut run_start = start;
-    while run_start < end {
-        let shape_id = char_shape_at(paragraph, offsets[run_start]);
-        let run_end = (run_start + 1..end)
-            .find(|index| char_shape_at(paragraph, offsets[*index]) != shape_id)
-            .unwrap_or(end);
-        let text = characters[run_start..run_end].iter().collect::<String>();
-        writer.open("TEXT", &[("CharShape", shape_id.to_string())]);
-        writer.open("CHAR", &[]);
-        writer.text(&text);
-        writer.close("CHAR");
-        writer.close("TEXT");
-        run_start = run_end;
-    }
+/// 형광펜 표지의 `#RRGGBB` → HWPML 색(0x00BBGGRR).
+pub(super) fn markpen_color(value: &str) -> Option<u32> {
+    let digits = value.strip_prefix('#').filter(|digits| digits.len() == 6)?;
+    let rgb = u32::from_str_radix(digits, 16).ok()?;
+    Some((rgb & 0xFF) << 16 | rgb & 0xFF00 | rgb >> 16)
 }
 
 fn write_empty_text(writer: &mut XmlWriter, paragraph: &Paragraph) {
@@ -250,6 +329,12 @@ fn write_control_run(
         Control::Table(table) => write_table(writer, table, path),
         Control::Shape(shape) => write_shape(writer, shape, path),
         Control::ColumnDef(column_def) => write_column_def(writer, column_def),
+        Control::AutoNumber(number) => write_auto_number(writer, number),
+        Control::Footnote(note) => write_note(writer, "FOOTNOTE", &note.paragraphs, path),
+        Control::Endnote(note) => write_note(writer, "ENDNOTE", &note.paragraphs, path),
+        Control::HiddenComment(comment) => {
+            write_note(writer, "HIDDENCOMMENT", &comment.paragraphs, path)
+        }
         _ => Err(unsupported_ir(
             path,
             "HML reader가 매핑하지 않는 컨트롤입니다",
@@ -257,6 +342,65 @@ fn write_control_run(
     };
     writer.close("TEXT");
     result
+}
+
+/// 주석 번호는 본문 문단의 `AUTONUM` 이 나른다(reader 의 `into_note` 참고).
+fn write_note(
+    writer: &mut XmlWriter,
+    name: &str,
+    paragraphs: &[Paragraph],
+    path: &str,
+) -> Result<(), HmlExportError> {
+    writer.open(name, &[]);
+    writer.open("PARALIST", &[]);
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        write_paragraph(
+            writer,
+            paragraph,
+            None,
+            &format!("{path}/{name}/P[{index}]"),
+        )?;
+    }
+    writer.close("PARALIST");
+    writer.close(name);
+    Ok(())
+}
+
+fn write_auto_number(writer: &mut XmlWriter, number: &AutoNumber) -> Result<(), HmlExportError> {
+    writer.open(
+        "AUTONUM",
+        &[
+            ("Number", number.number.to_string()),
+            (
+                "NumberType",
+                auto_number_type_name(number.number_type).into(),
+            ),
+        ],
+    );
+    writer.empty(
+        "AUTONUMFORMAT",
+        &auto_number_format_attributes(
+            number.format,
+            number.superscript,
+            number.user_symbol,
+            number.prefix_char,
+            number.suffix_char,
+        ),
+    );
+    writer.close("AUTONUM");
+    Ok(())
+}
+
+fn auto_number_type_name(value: AutoNumberType) -> &'static str {
+    match value {
+        AutoNumberType::Page => "Page",
+        AutoNumberType::Footnote => "Footnote",
+        AutoNumberType::Endnote => "Endnote",
+        AutoNumberType::Picture => "Figure",
+        AutoNumberType::Table => "Table",
+        AutoNumberType::Equation => "Equation",
+        AutoNumberType::TotalPage => "TotalPage",
+    }
 }
 
 fn write_equation(writer: &mut XmlWriter, equation: &Equation) -> Result<(), HmlExportError> {
@@ -566,16 +710,6 @@ fn char_shape_at(paragraph: &Paragraph, offset: u32) -> u32 {
         .find(|reference| reference.start_pos <= offset)
         .map(|reference| reference.char_shape_id)
         .unwrap_or(0)
-}
-
-fn ensure_offset(path: &str, actual: u32, expected: u32) -> Result<(), HmlExportError> {
-    if actual == expected {
-        return Ok(());
-    }
-    Err(unsupported_ir(
-        path,
-        &format!("문자 위치 {actual}을 HML 제어문자 위치 {expected}로 역변환할 수 없습니다"),
-    ))
 }
 
 fn vert_rel_name(value: VertRelTo) -> &'static str {

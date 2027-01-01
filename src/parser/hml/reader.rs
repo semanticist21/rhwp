@@ -3,12 +3,14 @@ use quick_xml::Reader;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::control::{AutoNumber, AutoNumberType};
+use crate::model::footnote::{FootnoteNumbering, FootnotePlacement, FootnoteShape};
 use crate::model::header_footer::HeaderFooterApply;
 use crate::model::image::{ImageEffect, Picture};
 use crate::model::page::{ColumnDef, ColumnDirection, ColumnType, PageDef};
-use crate::model::paragraph::{CharShapeRef, ColumnBreakType};
+use crate::model::paragraph::{CharShapeRef, ColumnBreakType, MarkpenMark, TitleMark};
 use crate::model::shape::{
-    CommonObjAttr, HorzAlign, HorzRelTo, ShapeComponentAttr, TextWrap, VertAlign, VertRelTo,
+    Caption, CaptionDirection, CaptionVertAlign, CommonObjAttr, HorzAlign, HorzRelTo,
+    ShapeComponentAttr, TextWrap, VertAlign, VertRelTo,
 };
 use crate::model::style::{
     border_width_index, Alignment, BorderFill, BorderLineType, CharShape, Fill, FillType, Font,
@@ -19,6 +21,7 @@ use crate::model::Padding;
 
 use super::envelope::PreservedFragment;
 use super::error::HmlError;
+use super::names;
 use super::warnings::{HmlWarning, HmlWarningCode};
 
 const LANGUAGE_NAMES: [&str; 7] = [
@@ -108,6 +111,9 @@ pub(crate) struct CharLayoutElements {
 #[derive(Debug, Default)]
 pub(crate) struct HmlSection {
     pub page_def: Option<PageDef>,
+    /// `SECDEF/FOOTNOTESHAPE`·`SECDEF/ENDNOTESHAPE`.
+    pub footnote_shape: FootnoteShape,
+    pub endnote_shape: FootnoteShape,
     pub paragraphs: Vec<HmlParagraph>,
 }
 
@@ -123,6 +129,26 @@ pub(crate) struct HmlParagraph {
     pub char_shapes: Vec<CharShapeRef>,
     pub controls: Vec<HmlControl>,
     pub raw_pos: u32,
+    /// `HYPEN`·`NBSPACE`·`FWSPACE` 요소가 있으면 켜는 HWP5 제어 코드 비트(24·30·31).
+    pub control_mask: u32,
+    /// 리터럴 U+2007의 글자 번호. `FWSPACE` 요소와 구분한다.
+    pub literal_figure_spaces: Vec<usize>,
+    /// `NBSPACE` 요소에서 온 U+00A0의 글자 번호.
+    pub nb_space_control_indices: Vec<usize>,
+    pub title_marks: Vec<TitleMark>,
+    pub markpen_marks: Vec<MarkpenMark>,
+}
+
+impl HmlParagraph {
+    /// 글자 하나를 HWP5 글자 축에 놓는다. 탭은 확장 제어문자라 8유닛을 차지한다.
+    fn push_character(&mut self, character: char) {
+        self.char_offsets.push(self.raw_pos);
+        self.text.push(character);
+        self.raw_pos += match character {
+            '\t' => crate::model::control::CTRL_CHAR_CODE_UNITS,
+            _ => character.len_utf16() as u32,
+        };
+    }
 }
 
 #[derive(Debug)]
@@ -136,7 +162,39 @@ pub(crate) enum HmlControl {
     /// [#9031] `TEXT/AUTONUM` — 쪽 번호·총 쪽수 등 자동 번호.
     AutoNumber(AutoNumber),
     /// [#9031] `TEXT/PICTURE` — `IMAGE@BinItem` 이 `BINDATALIST` 의 순번을 가리키는 그림.
-    Picture(Box<Picture>),
+    Picture(Box<Picture>, Option<HmlCaption>),
+    /// `TEXT/FOOTNOTE`·`TEXT/ENDNOTE`·`TEXT/HIDDENCOMMENT` — 본문 밖 문단 목록.
+    Note(HmlNote),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HmlNoteKind {
+    Footnote,
+    Endnote,
+    HiddenComment,
+}
+
+impl HmlNoteKind {
+    fn element(self) -> &'static str {
+        match self {
+            Self::Footnote => "FOOTNOTE",
+            Self::Endnote => "ENDNOTE",
+            Self::HiddenComment => "HIDDENCOMMENT",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct HmlNote {
+    pub kind: HmlNoteKind,
+    pub paragraphs: Vec<HmlParagraph>,
+}
+
+/// `SHAPEOBJECT/CAPTION`. 문단은 변환 전이라 `caption.paragraphs` 대신 따로 둔다.
+#[derive(Debug, Default)]
+pub(crate) struct HmlCaption {
+    pub caption: Caption,
+    pub paragraphs: Vec<HmlParagraph>,
 }
 
 /// [#9031] `HEADER`/`FOOTER` 요소. `PARALIST` 의 `TextWidth`/`TextHeight` 는 HWPX
@@ -201,6 +259,7 @@ pub(crate) struct HmlRectangle {
     pub fill: Fill,
     pub text_margin: Padding,
     pub text_box: Vec<HmlParagraph>,
+    pub caption: Option<HmlCaption>,
 }
 
 #[derive(Debug, Default)]
@@ -214,6 +273,7 @@ pub(crate) struct HmlTable {
     /// [#9031] `SHAPEOBJECT/OUTSIDEMARGIN`.
     pub outer_margin: Padding,
     pub cells: Vec<HmlCell>,
+    pub caption: Option<HmlCaption>,
 }
 
 #[derive(Debug, Default)]
@@ -252,7 +312,12 @@ enum ParagraphOwner {
     Cell,
     TextBox,
     HeaderFooter,
+    Note,
+    Caption,
     Section,
+    /// 읽지 않는 요소(바탕쪽, 모델링하지 않는 개체)의 문단 — 본문에 섞지 않고 버린다.
+    /// 그 요소의 경고는 [`ReadState::warn_if_unsupported`] 가 남긴다.
+    Unmodeled,
 }
 
 /// 캡처 시작 지점을 기록해두었다가 대응하는 종료 태그에서 원문을 잘라내기 위한 대기 상태.
@@ -280,7 +345,11 @@ struct ReadState<'a> {
     /// [#9031] 열린 `HEADER`/`FOOTER`.
     header_footers: Vec<HmlHeaderFooter>,
     /// [#9031] 열린 `PICTURE`.
-    pictures: Vec<Picture>,
+    pictures: Vec<(Picture, Option<HmlCaption>)>,
+    /// 열린 `FOOTNOTE`/`ENDNOTE`/`HIDDENCOMMENT`.
+    notes: Vec<HmlNote>,
+    /// 열린 `CAPTION`.
+    captions: Vec<HmlCaption>,
     /// [#9031] 열린 `BINDATASTORAGE/BINDATA` 의 `Id`·압축 여부와 누적 Base64 원문.
     open_bin_data: Option<(u16, bool, String)>,
     font_language: Option<usize>,
@@ -321,6 +390,8 @@ impl<'a> ReadState<'a> {
             cells: Vec::new(),
             header_footers: Vec::new(),
             pictures: Vec::new(),
+            notes: Vec::new(),
+            captions: Vec::new(),
             open_bin_data: None,
             font_language: None,
             current_border_fill: None,
@@ -532,12 +603,27 @@ impl<'a> ReadState<'a> {
             "PAGEMARGIN" => self.capture_page_margin(element),
             "P" => self.start_paragraph(element),
             "TEXT" => self.start_text_run(element),
+            // 글자 스타일은 아직 옮기지 않는다.
+            "CHAR" => self
+                .named_attribute(element, "Style", |_| None::<()>)
+                .map(drop),
             "EQUATION" if self.stack.iter().rev().nth(1).map(String::as_str) == Some("TEXT") => {
                 self.start_equation(element)
             }
             "SCRIPT" => self.start_equation_script(element),
             "RECTANGLE" => self.start_rectangle(element),
             "COLDEF" => self.capture_col_def(element),
+            // 모델링하지 않는 개체의 자식은 바깥 표·사각형의 값을 덮어쓰지 않는다.
+            "SHAPEOBJECT" | "SHAPECOMPONENT" | "SIZE" | "POSITION"
+                if self.nearest_object().is_none() =>
+            {
+                Ok(())
+            }
+            "LINESHAPE" | "WINDOWBRUSH" | "TEXTMARGIN"
+                if self.nearest_object() != Some(NearestObject::Rectangle) =>
+            {
+                Ok(())
+            }
             "SHAPEOBJECT" => self.capture_shape_object(element),
             "SHAPECOMPONENT" => self.capture_shape_component(element),
             "LINESHAPE" => self.capture_line_shape(element),
@@ -558,6 +644,15 @@ impl<'a> ReadState<'a> {
             "AUTONUMFORMAT" if self.parent_is("AUTONUM") => {
                 self.capture_auto_number_format(element)
             }
+            "AUTONUMFORMAT" | "NOTELINE" | "NOTESPACING" | "NOTENUMBERING" | "NOTEPLACEMENT"
+                if self.parent_is("FOOTNOTESHAPE") || self.parent_is("ENDNOTESHAPE") =>
+            {
+                self.capture_note_shape(name, element)
+            }
+            "FOOTNOTE" | "ENDNOTE" | "HIDDENCOMMENT" if self.parent_is("TEXT") => {
+                self.start_note(name)
+            }
+            "CAPTION" => self.start_caption(element),
             "PICTURE" if self.parent_is("TEXT") => self.start_picture(element),
             "IMAGERECT" if self.parent_is("PICTURE") => self.capture_image_rect(element),
             "IMAGECLIP" if self.parent_is("PICTURE") => self.capture_image_clip(element),
@@ -576,6 +671,7 @@ impl<'a> ReadState<'a> {
                 }
                 Ok(())
             }
+            _ if self.parent_is("CHAR") => self.capture_char_child(name, element),
             _ => Ok(()),
         }
     }
@@ -601,6 +697,10 @@ impl<'a> ReadState<'a> {
             "TABLE" => self.finish_table()?,
             "HEADER" | "FOOTER" if self.parent_is("TEXT") => self.finish_header_footer()?,
             "PICTURE" if self.parent_is("TEXT") => self.finish_picture()?,
+            "FOOTNOTE" | "ENDNOTE" | "HIDDENCOMMENT" if self.parent_is("TEXT") => {
+                self.finish_note()?
+            }
+            "CAPTION" => self.finish_caption(),
             "BINDATA" if self.parent_is("BINDATASTORAGE") => self.finish_bin_data()?,
             _ => {}
         }
@@ -1166,6 +1266,19 @@ impl<'a> ReadState<'a> {
             }
             return Ok(());
         }
+        if self.parent_is("CAPTION") {
+            let vert_align = match attribute(element, b"VertAlign")?.as_deref() {
+                Some("Center") => CaptionVertAlign::Center,
+                Some("Bottom") => CaptionVertAlign::Bottom,
+                _ => CaptionVertAlign::Top,
+            };
+            let line_wrap = parse_line_wrap(attribute(element, b"LineWrap")?.as_deref()) as u8;
+            if let Some(HmlCaption { caption, .. }) = self.captions.last_mut() {
+                caption.vert_align = vert_align;
+                caption.line_wrap = line_wrap;
+            }
+            return Ok(());
+        }
         if !self.nearest_paragraph_owner_is_cell() {
             return Ok(());
         }
@@ -1179,7 +1292,7 @@ impl<'a> ReadState<'a> {
 
     fn capture_object_size(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         if self.nearest_object() == Some(NearestObject::Picture) {
-            if let Some(picture) = self.pictures.last_mut() {
+            if let Some((picture, _)) = self.pictures.last_mut() {
                 picture.common.width = parse_attribute(element, b"Width")?.unwrap_or(0);
                 picture.common.height = parse_attribute(element, b"Height")?.unwrap_or(0);
                 picture.common.size_protect = parse_bool_attribute(element, b"Protect")?;
@@ -1198,7 +1311,7 @@ impl<'a> ReadState<'a> {
 
     fn capture_object_position(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         if self.nearest_object() == Some(NearestObject::Picture) {
-            if let Some(picture) = self.pictures.last_mut() {
+            if let Some((picture, _)) = self.pictures.last_mut() {
                 let common = &mut picture.common;
                 common.horizontal_offset =
                     parse_attribute::<i32>(element, b"HorzOffset")?.unwrap_or(0) as u32;
@@ -1248,9 +1361,7 @@ impl<'a> ReadState<'a> {
     }
 
     fn nearest_object_is_table(&self) -> bool {
-        let rectangle = self.stack.iter().rposition(|name| name == "RECTANGLE");
-        let table = self.stack.iter().rposition(|name| name == "TABLE");
-        table.is_some_and(|table_index| rectangle.is_none_or(|rect_index| table_index > rect_index))
+        self.nearest_object() == Some(NearestObject::Table)
     }
 
     /// [#2723] 닫히는 P 를 셀에 넣을지 글상자에 넣을지 판정한다.
@@ -1270,10 +1381,26 @@ impl<'a> ReadState<'a> {
         for (index, name) in self.stack.iter().enumerate().rev() {
             match name.as_str() {
                 "CELL" => return ParagraphOwner::Cell,
-                "DRAWTEXT" => return ParagraphOwner::TextBox,
+                "DRAWTEXT" => {
+                    let object = self.stack[..index]
+                        .iter()
+                        .rev()
+                        .find(|name| *name != "DRAWINGOBJECT");
+                    return match object.map(String::as_str) {
+                        Some("RECTANGLE") => ParagraphOwner::TextBox,
+                        _ => ParagraphOwner::Unmodeled,
+                    };
+                }
                 "HEADER" | "FOOTER" if index > 0 && self.stack[index - 1] == "TEXT" => {
                     return ParagraphOwner::HeaderFooter
                 }
+                "FOOTNOTE" | "ENDNOTE" | "HIDDENCOMMENT"
+                    if index > 0 && self.stack[index - 1] == "TEXT" =>
+                {
+                    return ParagraphOwner::Note
+                }
+                "CAPTION" => return ParagraphOwner::Caption,
+                "MASTERPAGE" | "EXT_MASTERPAGE" => return ParagraphOwner::Unmodeled,
                 _ => {}
             }
         }
@@ -1287,7 +1414,7 @@ impl<'a> ReadState<'a> {
         // TextWrap(예: TopAndBottom)이 HML 재로드 시 기본값 Square 로 유실됐다.
         // capture_object_position 과 동일한 표/사각형 판별을 사용한다.
         if self.nearest_object() == Some(NearestObject::Picture) {
-            if let Some(picture) = self.pictures.last_mut() {
+            if let Some((picture, _)) = self.pictures.last_mut() {
                 picture.common.text_wrap = text_wrap;
                 picture.common.z_order = parse_attribute(element, b"ZOrder")?.unwrap_or(0);
             }
@@ -1303,7 +1430,7 @@ impl<'a> ReadState<'a> {
 
     fn capture_shape_component(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         if self.nearest_object() == Some(NearestObject::Picture) {
-            if let Some(picture) = self.pictures.last_mut() {
+            if let Some((picture, _)) = self.pictures.last_mut() {
                 let shape = &mut picture.shape_attr;
                 shape.offset_x = parse_attribute(element, b"XPos")?.unwrap_or(0);
                 shape.offset_y = parse_attribute(element, b"YPos")?.unwrap_or(0);
@@ -1428,7 +1555,7 @@ impl<'a> ReadState<'a> {
     /// 안쪽 여백을 덮어썼다. 부모 요소로 대상을 고른다.
     fn capture_inside_margin(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         if self.parent_is("PICTURE") {
-            if let Some(picture) = self.pictures.last_mut() {
+            if let Some((picture, _)) = self.pictures.last_mut() {
                 picture.padding = parse_padding(element)?;
             }
         } else if self.parent_is("TABLE") {
@@ -1451,7 +1578,7 @@ impl<'a> ReadState<'a> {
         let margin = parse_padding(element)?;
         match self.nearest_object() {
             Some(NearestObject::Picture) => {
-                if let Some(picture) = self.pictures.last_mut() {
+                if let Some((picture, _)) = self.pictures.last_mut() {
                     picture.common.margin = margin;
                 }
             }
@@ -1466,17 +1593,21 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
-    /// 가장 안쪽에서 열려 있는 개체 요소.
+    /// 가장 안쪽에서 열려 있는 개체 요소. 개체는 `TEXT` 나 `CONTAINER` 의 자식이므로 그중
+    /// 가장 안쪽 하나만 본다. 그것이 모델링하지 않는 개체(타원 등)면 `None` 이다.
     fn nearest_object(&self) -> Option<NearestObject> {
-        self.stack
-            .iter()
+        let object = self
+            .stack
+            .windows(2)
             .rev()
-            .find_map(|name| match name.as_str() {
-                "TABLE" => Some(NearestObject::Table),
-                "RECTANGLE" => Some(NearestObject::Rectangle),
-                "PICTURE" => Some(NearestObject::Picture),
-                _ => None,
-            })
+            .find(|pair| matches!(pair[0].as_str(), "TEXT" | "CONTAINER"))?;
+        match object[1].as_str() {
+            "TABLE" => Some(NearestObject::Table),
+            "RECTANGLE" => Some(NearestObject::Rectangle),
+            // 묶음 안의 그림은 아직 만들지 않는다(`start_picture` 와 같은 조건).
+            "PICTURE" if object[0] == "TEXT" => Some(NearestObject::Picture),
+            _ => None,
+        }
     }
 
     /// [#9031] `TEXT/HEADER`·`TEXT/FOOTER` 시작. HWP5 의 머리말·꼬리말은 확장 컨트롤이라
@@ -1525,7 +1656,9 @@ impl<'a> ReadState<'a> {
     }
 
     fn capture_auto_number_format(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let format = parse_number_format(attribute(element, b"Type")?.as_deref());
+        let format = self
+            .named_attribute(element, "Type", names::number_format_code)?
+            .unwrap_or(0);
         let superscript = parse_bool_attribute(element, b"Superscript")?;
         let user_symbol = attribute(element, b"UserChar")?.and_then(|value| value.chars().next());
         let prefix = attribute(element, b"PrefixChar")?.and_then(|value| value.chars().next());
@@ -1556,18 +1689,18 @@ impl<'a> ReadState<'a> {
             ..Default::default()
         };
         picture.common.ctrl_id = crate::parser::tags::CTRL_GEN_SHAPE;
-        self.pictures.push(picture);
+        self.pictures.push((picture, None));
         Ok(())
     }
 
     fn finish_picture(&mut self) -> Result<(), HmlError> {
-        let picture = self
+        let (picture, caption) = self
             .pictures
             .pop()
             .ok_or_else(|| HmlError::InvalidXml("unexpected PICTURE end".to_string()))?;
         self.current_paragraph()?
             .controls
-            .push(HmlControl::Picture(Box::new(picture)));
+            .push(HmlControl::Picture(Box::new(picture), caption));
         Ok(())
     }
 
@@ -1581,7 +1714,7 @@ impl<'a> ReadState<'a> {
         {
             values[index] = parse_attribute(element, *key)?.unwrap_or(0);
         }
-        if let Some(picture) = self.pictures.last_mut() {
+        if let Some((picture, _)) = self.pictures.last_mut() {
             picture.border_x.copy_from_slice(&values[..4]);
             picture.border_y.copy_from_slice(&values[4..]);
         }
@@ -1589,7 +1722,7 @@ impl<'a> ReadState<'a> {
     }
 
     fn capture_image_clip(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        if let Some(picture) = self.pictures.last_mut() {
+        if let Some((picture, _)) = self.pictures.last_mut() {
             picture.crop.left = parse_attribute(element, b"Left")?.unwrap_or(0);
             picture.crop.top = parse_attribute(element, b"Top")?.unwrap_or(0);
             picture.crop.right = parse_attribute(element, b"Right")?.unwrap_or(0);
@@ -1604,7 +1737,7 @@ impl<'a> ReadState<'a> {
         let contrast = parse_attribute(element, b"Contrast")?.unwrap_or(0);
         let transparency = parse_attribute(element, b"Alpha")?.unwrap_or(0);
         let effect = parse_image_effect(attribute(element, b"Effect")?.as_deref());
-        if let Some(picture) = self.pictures.last_mut() {
+        if let Some((picture, _)) = self.pictures.last_mut() {
             picture.image_attr.bin_data_id = bin_item;
             picture.image_attr.brightness = brightness;
             picture.image_attr.contrast = contrast;
@@ -1686,6 +1819,238 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
+    /// `CHAR` 의 자식 — 글자로 적을 수 없는 제어 글자와 글자 사이 표지(명세 표 70~78).
+    /// 이 목록에 없는 자식은 [`Self::warn_if_unsupported`] 가 경고를 남긴다.
+    fn capture_char_child(&mut self, name: &str, element: &BytesStart<'_>) -> Result<(), HmlError> {
+        let ignore = name == "TITLEMARK" && parse_bool_attribute(element, b"Ignore")?;
+        let color: u32 = match name {
+            "MARKPENBEGIN" => parse_attribute(element, b"Color")?.unwrap_or(0),
+            _ => 0,
+        };
+        let paragraph = self.current_paragraph()?;
+        let char_idx = paragraph.char_offsets.len();
+        match name {
+            "TAB" => paragraph.push_character('\t'),
+            "LINEBREAK" => paragraph.push_character('\n'),
+            // 요소 이름은 명세와 한컴 모두 `HYPEN` 이다.
+            "HYPEN" => {
+                paragraph.control_mask |= 1 << 0x18;
+                paragraph.push_character('\u{00AD}');
+            }
+            "NBSPACE" => {
+                paragraph.control_mask |= 1 << 0x1E;
+                paragraph.nb_space_control_indices.push(char_idx);
+                paragraph.push_character('\u{00A0}');
+            }
+            "FWSPACE" => {
+                paragraph.control_mask |= 1 << 0x1F;
+                paragraph.push_character('\u{2007}');
+            }
+            "TITLEMARK" => {
+                paragraph.title_marks.push(TitleMark {
+                    char_idx,
+                    ignore,
+                    pos: paragraph.raw_pos,
+                });
+                paragraph.raw_pos += crate::model::control::CTRL_CHAR_CODE_UNITS;
+            }
+            "MARKPENBEGIN" | "MARKPENEND" => paragraph.markpen_marks.push(MarkpenMark {
+                char_idx,
+                // HWPML 색은 0x00BBGGRR 이고 표지는 HWPX 와 같은 `#RRGGBB` 를 쓴다.
+                color: (name == "MARKPENBEGIN").then(|| {
+                    format!(
+                        "#{:02X}{:02X}{:02X}",
+                        color & 0xFF,
+                        (color >> 8) & 0xFF,
+                        (color >> 16) & 0xFF
+                    )
+                }),
+                utf16_pos: Some(paragraph.raw_pos),
+            }),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn start_note(&mut self, name: &str) -> Result<(), HmlError> {
+        self.reserve_control_slot()?;
+        self.notes.push(HmlNote {
+            kind: match name {
+                "FOOTNOTE" => HmlNoteKind::Footnote,
+                "ENDNOTE" => HmlNoteKind::Endnote,
+                _ => HmlNoteKind::HiddenComment,
+            },
+            paragraphs: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn finish_note(&mut self) -> Result<(), HmlError> {
+        let note = self
+            .notes
+            .pop()
+            .ok_or_else(|| HmlError::InvalidXml("unexpected note end".to_string()))?;
+        self.current_paragraph()?
+            .controls
+            .push(HmlControl::Note(note));
+        Ok(())
+    }
+
+    fn start_caption(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
+        let direction = self.named_attribute(element, "Side", |value| {
+            Some(match value {
+                "Left" => CaptionDirection::Left,
+                "Right" => CaptionDirection::Right,
+                "Top" => CaptionDirection::Top,
+                "Bottom" => CaptionDirection::Bottom,
+                _ => return None,
+            })
+        })?;
+        self.captions.push(HmlCaption {
+            caption: Caption {
+                direction: direction.unwrap_or(CaptionDirection::Left),
+                width: parse_attribute(element, b"Width")?.unwrap_or(0),
+                spacing: parse_attribute(element, b"Gap")?.unwrap_or(850),
+                max_width: parse_attribute(element, b"LastWidth")?.unwrap_or(0),
+                include_margin: parse_bool_attribute(element, b"FullSize")?,
+                ..Default::default()
+            },
+            paragraphs: Vec::new(),
+        });
+        Ok(())
+    }
+
+    /// 모델링하지 않는 개체의 캡션은 그 개체와 함께 버린다(개체의 경고가 이미 있다).
+    fn finish_caption(&mut self) {
+        let caption = self.captions.pop();
+        match self.nearest_object() {
+            Some(NearestObject::Table) => {
+                if let Some(table) = self.tables.last_mut() {
+                    table.caption = caption;
+                }
+            }
+            Some(NearestObject::Rectangle) => {
+                if let Some(rectangle) = self.rectangles.last_mut() {
+                    rectangle.caption = caption;
+                }
+            }
+            Some(NearestObject::Picture) => {
+                if let Some((_, slot)) = self.pictures.last_mut() {
+                    *slot = caption;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// `FOOTNOTESHAPE`·`ENDNOTESHAPE` 의 자식(명세 표 88~92). 필드 배치는 HWPX
+    /// `footNotePr`·`endNotePr` 파서와 같다.
+    fn capture_note_shape(&mut self, name: &str, element: &BytesStart<'_>) -> Result<(), HmlError> {
+        let endnote = self.parent_is("ENDNOTESHAPE");
+        let Some(section) = self.source.sections.last() else {
+            return Ok(());
+        };
+        let mut shape = if endnote {
+            section.endnote_shape.clone()
+        } else {
+            section.footnote_shape.clone()
+        };
+        match name {
+            "AUTONUMFORMAT" => {
+                let format = self.named_attribute(element, "Type", names::number_format_code)?;
+                shape.number_format =
+                    FootnoteShape::number_format_from_attr_code(format.unwrap_or(0).into());
+                let decoration = |key: &[u8]| -> Result<char, HmlError> {
+                    Ok(attribute(element, key)?
+                        .and_then(|value| value.chars().next())
+                        .unwrap_or('\0'))
+                };
+                shape.user_char = decoration(b"UserChar")?;
+                shape.prefix_char = decoration(b"PrefixChar")?;
+                shape.suffix_char = decoration(b"SuffixChar")?;
+                shape.number_code_superscript = parse_bool_attribute(element, b"Superscript")?;
+                shape.deco_chars_from_source = true;
+            }
+            "NOTELINE" => {
+                shape.separator_length = self
+                    .named_attribute(element, "Length", |value| match value {
+                        "5cm" => Some(-1),
+                        "2cm" => Some(-2),
+                        "Column/3" => Some(-3),
+                        "Column" => Some(-4),
+                        _ => value.parse().ok(),
+                    })?
+                    .unwrap_or(0);
+                shape.separator_line_type = self
+                    .named_attribute(element, "Type", names::line_type_code)?
+                    .unwrap_or(BorderLineType::Solid as u8);
+                shape.separator_line_width = parse_border_width(element)?;
+                shape.separator_color = parse_attribute(element, b"Color")?.unwrap_or(0);
+            }
+            "NOTESPACING" => {
+                shape.separator_margin_top = parse_attribute(element, b"AboveLine")?.unwrap_or(567);
+                shape.note_spacing = parse_attribute(element, b"BelowLine")?.unwrap_or(567);
+                shape.raw_unknown = parse_attribute(element, b"BetweenNotes")?.unwrap_or(850);
+            }
+            "NOTENUMBERING" => {
+                shape.numbering = self
+                    .named_attribute(element, "Type", |value| {
+                        Some(match value {
+                            "Continuous" => FootnoteNumbering::Continue,
+                            "OnSection" => FootnoteNumbering::RestartSection,
+                            "OnPage" => FootnoteNumbering::RestartPage,
+                            _ => return None,
+                        })
+                    })?
+                    .unwrap_or_default();
+                shape.start_number = parse_attribute(element, b"NewNumber")?.unwrap_or(1);
+            }
+            "NOTEPLACEMENT" => {
+                shape.placement = self
+                    .named_attribute(element, "Place", |value| {
+                        Some(match value {
+                            "EachColumn" | "EndOfDocument" => FootnotePlacement::EachColumn,
+                            "MergedColumn" | "EndOfSection" => FootnotePlacement::BelowText,
+                            "RightMostColumn" => FootnotePlacement::RightColumn,
+                            _ => return None,
+                        })
+                    })?
+                    .unwrap_or_default();
+                shape.print_inline_after_text = parse_bool_attribute(element, b"BeneathText")?;
+            }
+            _ => {}
+        }
+        shape.attr = shape.encode_attr();
+        if let Some(section) = self.source.sections.last_mut() {
+            if endnote {
+                section.endnote_shape = shape;
+            } else {
+                section.footnote_shape = shape;
+            }
+        }
+        Ok(())
+    }
+
+    /// 이름으로 적은 속성을 읽는다. 대응표에 없는 이름은 경고를 남기고 없는 속성으로 다룬다.
+    fn named_attribute<T>(
+        &mut self,
+        element: &BytesStart<'_>,
+        key: &str,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> Result<Option<T>, HmlError> {
+        let Some(value) = attribute(element, key.as_bytes())? else {
+            return Ok(None);
+        };
+        let parsed = parse(&value);
+        if parsed.is_none() {
+            self.source.warnings.push(HmlWarning::unsupported_attribute(
+                format!("/{}", self.stack.join("/")),
+                &format!("{key}={value}"),
+            ));
+        }
+        Ok(parsed)
+    }
+
     fn reserve_control_slot(&mut self) -> Result<(), HmlError> {
         self.current_paragraph()?.raw_pos += 8;
         Ok(())
@@ -1696,33 +2061,30 @@ impl<'a> ReadState<'a> {
             .paragraphs
             .pop()
             .ok_or_else(|| HmlError::InvalidXml("unexpected P end".to_string()))?;
-        // [#2723] 종전엔 종류 우선순위(셀 먼저)로 골라, CELL 안 사각형의 DRAWTEXT
-        // 문단이 셀로 흘러들어 글상자는 비고(adapter 가 None 으로 접음) 셀에는 이물
-        // 문단이 남았다. 글상자가 스택상 더 안쪽일 때만 글상자를 고르고, 나머지는
-        // 종전 순서(셀 → 구역)를 그대로 유지한다.
-        //
-        // [#9031] 머리말·꼬리말도 같은 규칙으로 소유자에 넣는다. 소유 요소가 열려 있는데
-        // 대응 스택이 비어 있는 일은 없지만, 있으면 종전 순서(글상자 → 셀 → 구역)로 접는다.
-        let owner = self.nearest_paragraph_owner();
-        if owner == ParagraphOwner::HeaderFooter {
-            if let Some(header_footer) = self.header_footers.last_mut() {
-                header_footer.paragraphs.push(paragraph);
-                return Ok(());
-            }
-        }
-        let owner_is_cell = owner == ParagraphOwner::Cell;
-        if let Some(rectangle) = self.rectangles.last_mut().filter(|_| !owner_is_cell) {
-            rectangle.text_box.push(paragraph);
-        } else if let Some(cell) = self.cells.last_mut() {
-            cell.paragraphs.push(paragraph);
-        } else {
-            self.source
+        // [#2723] 문단은 스택에서 가장 안쪽인 소유 요소로 들어간다. 종류 우선순위(셀 먼저)로
+        // 고르면 셀 안 글상자의 글이 셀로 새고, 모르는 문단 목록을 구역으로 접으면
+        // 각주·캡션·바탕쪽 글이 본문에 섞인다.
+        let list = match self.nearest_paragraph_owner() {
+            ParagraphOwner::Cell => self.cells.last_mut().map(|cell| &mut cell.paragraphs),
+            ParagraphOwner::TextBox => self.rectangles.last_mut().map(|rect| &mut rect.text_box),
+            ParagraphOwner::HeaderFooter => self
+                .header_footers
+                .last_mut()
+                .map(|header_footer| &mut header_footer.paragraphs),
+            ParagraphOwner::Note => self.notes.last_mut().map(|note| &mut note.paragraphs),
+            ParagraphOwner::Caption => self
+                .captions
+                .last_mut()
+                .map(|caption| &mut caption.paragraphs),
+            ParagraphOwner::Section => self
+                .source
                 .sections
                 .last_mut()
-                .ok_or_else(|| HmlError::InvalidXml("P outside SECTION".to_string()))?
-                .paragraphs
-                .push(paragraph);
-        }
+                .map(|section| &mut section.paragraphs),
+            ParagraphOwner::Unmodeled => return Ok(()),
+        };
+        list.ok_or_else(|| HmlError::InvalidXml("P outside SECTION".to_string()))?
+            .push(paragraph);
         Ok(())
     }
 
@@ -1807,9 +2169,12 @@ impl<'a> ReadState<'a> {
         }
         let paragraph = self.current_paragraph()?;
         for character in text.chars() {
-            paragraph.char_offsets.push(paragraph.raw_pos);
-            paragraph.text.push(character);
-            paragraph.raw_pos += character.len_utf16() as u32;
+            if character == '\u{2007}' {
+                paragraph
+                    .literal_figure_spaces
+                    .push(paragraph.char_offsets.len());
+            }
+            paragraph.push_character(character);
         }
         Ok(())
     }
@@ -1881,6 +2246,20 @@ impl<'a> ReadState<'a> {
                     | "SUPERSCRIPT"
                     | "SUBSCRIPT"
             );
+        // 글 안 표지·제어 글자와 바탕쪽도 모르는 것은 조용히 버리지 않는다.
+        let unsupported_char_child = parent == Some("CHAR")
+            && !matches!(
+                name,
+                "TAB"
+                    | "LINEBREAK"
+                    | "HYPEN"
+                    | "NBSPACE"
+                    | "FWSPACE"
+                    | "TITLEMARK"
+                    | "MARKPENBEGIN"
+                    | "MARKPENEND"
+            );
+        let unsupported_master_page = matches!(name, "MASTERPAGE" | "EXT_MASTERPAGE");
         let unsupported_control = self.is_unsupported_inline(name);
         let unsupported_equation_child = self.stack.iter().any(|item| item == "EQUATION")
             && !(parent == Some("EQUATION") && name == "SCRIPT");
@@ -1902,6 +2281,8 @@ impl<'a> ReadState<'a> {
             || unsupported_equation_child
             || explicitly_unsupported
             || unsupported_char_shape_child
+            || unsupported_char_child
+            || unsupported_master_page
         {
             let path = format!("/{}/{}", self.stack.join("/"), name);
             let preserved = unknown_document_child
@@ -1957,6 +2338,9 @@ impl<'a> ReadState<'a> {
                     | "FOOTER"
                     | "AUTONUM"
                     | "PICTURE"
+                    | "FOOTNOTE"
+                    | "ENDNOTE"
+                    | "HIDDENCOMMENT"
             )
     }
 
@@ -2015,13 +2399,24 @@ impl<'a> ReadState<'a> {
                 let path = format!("{parent}/P[{paragraph_index}]");
                 for (index, control) in paragraph.controls.iter().enumerate() {
                     match control {
-                        HmlControl::Rectangle(rect) => pending.push((
-                            format!(
-                                "{path}/TEXT/RECTANGLE[{index}]/DRAWINGOBJECT/DRAWTEXT/PARALIST"
-                            ),
-                            &rect.text_box,
+                        HmlControl::Rectangle(rect) => {
+                            pending.push((
+                                format!(
+                                    "{path}/TEXT/RECTANGLE[{index}]/DRAWINGOBJECT/DRAWTEXT/PARALIST"
+                                ),
+                                &rect.text_box,
+                            ));
+                            push_caption(&mut pending, &path, "RECTANGLE", index, &rect.caption);
+                        }
+                        HmlControl::Picture(_, caption) => {
+                            push_caption(&mut pending, &path, "PICTURE", index, caption);
+                        }
+                        HmlControl::Note(note) => pending.push((
+                            format!("{path}/TEXT/{}[{index}]/PARALIST", note.kind.element()),
+                            &note.paragraphs,
                         )),
                         HmlControl::Table(table) => {
+                            push_caption(&mut pending, &path, "TABLE", index, &table.caption);
                             for cell in &table.cells {
                                 pending.push((
                                     format!(
@@ -2068,6 +2463,21 @@ impl<'a> ReadState<'a> {
                 }
             }
         }
+    }
+}
+
+fn push_caption<'a>(
+    pending: &mut Vec<(String, &'a Vec<HmlParagraph>)>,
+    path: &str,
+    object: &str,
+    index: usize,
+    caption: &'a Option<HmlCaption>,
+) {
+    if let Some(caption) = caption {
+        pending.push((
+            format!("{path}/TEXT/{object}[{index}]/SHAPEOBJECT/CAPTION/PARALIST"),
+            &caption.paragraphs,
+        ));
     }
 }
 
@@ -2460,27 +2870,6 @@ fn parse_auto_number_type(value: Option<&str>) -> AutoNumberType {
         Some("Equation") => AutoNumberType::Equation,
         Some("TotalPage") => AutoNumberType::TotalPage,
         _ => AutoNumberType::Page,
-    }
-}
-
-/// [#9031] `AUTONUMFORMAT@Type` → HWP5 번호 모양(표 134) 값.
-fn parse_number_format(value: Option<&str>) -> u8 {
-    match value {
-        Some("CircledDigit") => 1,
-        Some("RomanCapital") => 2,
-        Some("RomanSmall") => 3,
-        Some("LatinCapital") => 4,
-        Some("LatinSmall") => 5,
-        Some("CircledLatinCapital") => 6,
-        Some("CircledLatinSmall") => 7,
-        Some("HangulSyllable") => 8,
-        Some("CircledHangulSyllable") => 9,
-        Some("HangulJamo") => 10,
-        Some("CircledHangulJamo") => 11,
-        Some("HangulPhonetic") => 12,
-        Some("Ideograph") => 13,
-        Some("CircledIdeograph") => 14,
-        _ => 0,
     }
 }
 

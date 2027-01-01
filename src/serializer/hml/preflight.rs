@@ -1,4 +1,4 @@
-use crate::model::control::Control;
+use crate::model::control::{AutoNumber, Control};
 use crate::model::document::Document;
 use crate::model::page::ColumnDef;
 use crate::model::paragraph::{ColumnBreakType, Paragraph};
@@ -9,9 +9,11 @@ use crate::model::style::{
     BorderFill, BorderLineType, CharShape, Fill, FillType, ParaShape, ShapeBorderLine, TabDef,
 };
 use crate::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
+use crate::parser::hml::names;
 use crate::parser::HmlImportMetadata;
 
 use super::error::{HmlExportError, HmlSaveBlocker};
+use super::inline::{self, InlineItem};
 
 pub(crate) fn validate_document(
     document: &Document,
@@ -185,6 +187,23 @@ fn validate_section(
         "page binding is not mapped by the HML reader",
         blockers,
     );
+    for (name, shape) in [
+        ("FOOTNOTESHAPE", &section.section_def.footnote_shape),
+        ("ENDNOTESHAPE", &section.section_def.endnote_shape),
+    ] {
+        let omitted = names::line_type_name(shape.separator_line_type).is_none()
+            || shape.separator_line_width > 15
+            || shape.separator_length < -4
+            || shape.separator_above_margin_hu()
+                != shape.separator_margin_top + shape.separator_margin_bottom
+            || shape.attr & !0x3fff != 0;
+        push_if(
+            omitted,
+            &format!("{path}/P[0]/TEXT/SECDEF/{name}"),
+            "note-shape fields cannot round-trip through HML",
+            blockers,
+        );
+    }
 }
 
 fn resource_path(list: &str, item: &str, index: usize) -> String {
@@ -326,6 +345,21 @@ fn validate_paragraph(
             | (ColumnBreakType::Page, 0x04)
             | (ColumnBreakType::Column, 0x08)
     );
+    let unmapped_tags = paragraph
+        .range_tags
+        .iter()
+        .any(|tag| tag.tag >> 24 != 2 || paragraph.markpen_marks.is_empty())
+        || paragraph
+            .markpen_marks
+            .iter()
+            .filter_map(|mark| mark.color.as_deref())
+            .any(|color| super::body::markpen_color(color).is_none());
+    push_if(
+        unmapped_tags,
+        path,
+        "text range tags cannot round-trip through HML",
+        blockers,
+    );
     push_if(
         !supported_break,
         path,
@@ -356,11 +390,96 @@ fn validate_paragraph(
             Control::ColumnDef(column_def) => {
                 validate_column_def(column_def, &format!("{control_path}/COLDEF"), blockers)
             }
+            Control::AutoNumber(number) => validate_auto_number(number, &control_path, blockers),
+            Control::Footnote(note) => {
+                validate_note(
+                    (
+                        note.number,
+                        note.before_decoration_letter,
+                        note.after_decoration_letter,
+                        note.number_shape,
+                    ),
+                    note.list_header_property != 0 || note.decoration_is_user_char,
+                    &note.paragraphs,
+                    &format!("{control_path}/FOOTNOTE"),
+                    blockers,
+                );
+            }
+            Control::Endnote(note) => {
+                validate_note(
+                    (
+                        note.number,
+                        note.before_decoration_letter,
+                        note.after_decoration_letter,
+                        note.number_shape,
+                    ),
+                    note.list_header_property != 0 || note.decoration_is_user_char,
+                    &note.paragraphs,
+                    &format!("{control_path}/ENDNOTE"),
+                    blockers,
+                );
+            }
+            Control::HiddenComment(comment) => validate_note_paragraphs(
+                &comment.paragraphs,
+                &format!("{control_path}/HIDDENCOMMENT"),
+                blockers,
+            ),
             _ => blockers.push(unsupported(
                 control_path,
                 "control kind is not mapped by the HML reader",
             )),
         }
+    }
+}
+
+fn validate_auto_number(number: &AutoNumber, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
+    push_if(
+        names::number_format_name(number.format).is_none()
+            || number.assigned_number != number.number,
+        &format!("{path}/AUTONUM"),
+        "automatic-number fields cannot round-trip through HML",
+        blockers,
+    );
+}
+
+/// HWPML 의 각주·미주는 번호와 장식을 본문의 `AUTONUM` 으로만 나른다. 컨트롤의 값이 그와
+/// 다르면 다시 열 때 달라지므로 막는다.
+fn validate_note(
+    (number, before, after, shape): (u16, u16, u16, u32),
+    omitted: bool,
+    paragraphs: &[Paragraph],
+    path: &str,
+    blockers: &mut Vec<HmlSaveBlocker>,
+) {
+    let carried = paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::AutoNumber(auto) => Some(
+                auto.number == number
+                    && auto.prefix_char as u32 == u32::from(before)
+                    && auto.suffix_char as u32 == u32::from(after)
+                    && u32::from(auto.format) == shape,
+            ),
+            _ => None,
+        })
+        .unwrap_or((number, before, after, shape) == (0, 0, 0, 0));
+    push_if(
+        omitted || !carried,
+        path,
+        "note number cannot round-trip through HML",
+        blockers,
+    );
+    validate_note_paragraphs(paragraphs, path, blockers);
+}
+
+fn validate_note_paragraphs(
+    paragraphs: &[Paragraph],
+    path: &str,
+    blockers: &mut Vec<HmlSaveBlocker>,
+) {
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        validate_paragraph(paragraph, &format!("{path}/P[{index}]"), false, blockers);
     }
 }
 
@@ -491,35 +610,18 @@ fn paragraph_char_shapes_are_reconstructable(paragraph: &Paragraph) -> bool {
             .all(|(actual, expected)| (actual.start_pos, actual.char_shape_id) == expected)
 }
 
+/// 글자 모양이 바뀔 수 있는 자리와 글자 축의 끝. 형광펜 표지는 축을 차지하지 않아 뺀다.
 fn paragraph_run_offsets(paragraph: &Paragraph) -> Option<(Vec<u32>, u32)> {
-    let characters = paragraph.text.chars().collect::<Vec<_>>();
-    if paragraph.char_offsets.len() != characters.len() {
-        return None;
+    let (items, end) = inline::items(paragraph)?;
+    let mut offsets = items
+        .iter()
+        .filter(|(_, item)| !matches!(item, InlineItem::MarkpenBegin(_) | InlineItem::MarkpenEnd))
+        .map(|(offset, _)| *offset)
+        .collect::<Vec<_>>();
+    if offsets.is_empty() {
+        offsets.push(0);
     }
-    let mut run_offsets = Vec::with_capacity(characters.len() + paragraph.controls.len());
-    let mut expected = 0u32;
-    let mut controls = 0usize;
-    for (character, actual) in characters.iter().zip(&paragraph.char_offsets) {
-        while controls < paragraph.controls.len() && expected + 8 <= *actual {
-            run_offsets.push(expected);
-            expected += 8;
-            controls += 1;
-        }
-        if *actual != expected {
-            return None;
-        }
-        run_offsets.push(*actual);
-        expected += character.len_utf16() as u32;
-    }
-    while controls < paragraph.controls.len() {
-        run_offsets.push(expected);
-        expected += 8;
-        controls += 1;
-    }
-    if run_offsets.is_empty() {
-        run_offsets.push(0);
-    }
-    Some((run_offsets, expected))
+    Some((offsets, end))
 }
 
 fn char_shape_at(paragraph: &Paragraph, offset: u32) -> u32 {

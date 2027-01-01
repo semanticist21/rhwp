@@ -1,0 +1,113 @@
+//! HWPML 이름과 HWP5 코드의 대응표. 읽기(`reader`)와 쓰기(`serializer::hml`)가 함께 쓴다.
+//!
+//! 근거는 HWPML 명세(2.2 기본 속성 값)와 한컴 2024(13.0)가 HWPX를 `HWPML2X`로 옮긴 결과다.
+//! OWPML과 달리 `Dash`가 파선(2), `Dot`가 점선(3)이라 HWP5 코드와 이름이 그대로 맞는다.
+
+/// 선 종류 코드(HWP5 표 27) 순서의 이름. 이중 물결(13)은 HWPML 이름이 없다 —
+/// 한컴도 이 선을 HML로 저장하면 잃는다.
+const LINE_TYPES: [&str; 18] = [
+    "None",
+    "Solid",
+    "Dash",
+    "Dot",
+    "DashDot",
+    "DashDotDot",
+    "LongDash",
+    "Circle",
+    "DoubleSlim",
+    "SlimThick",
+    "ThickSlim",
+    "SlimThickSlim",
+    "Wave",
+    "",
+    "Thick3D",
+    "ThickRev3D",
+    "3D",
+    "Rev3D",
+];
+
+/// 번호 모양 코드(HWP5 표 134) 순서의 이름. 0x80·0x81은 따로 둔다.
+const NUMBER_FORMATS: [&str; 17] = [
+    "Digit",
+    "CircledDigit",
+    "RomanCapital",
+    "RomanSmall",
+    "LatinCapital",
+    "LatinSmall",
+    "CircledLatinCapital",
+    "CircledLatinSmall",
+    "HangulSyllable",
+    "CircledHangulSyllable",
+    "HangulJamo",
+    "CircledHangulJamo",
+    "HangulPhonetic",
+    "Ideograph",
+    "CircledIdeograph",
+    "DecagonCircle",
+    "DecagonCircleHanja",
+];
+
+/// 무늬 코드(`HatchStyle`의 저장값) 순서의 이름.
+const HATCH_STYLES: [&str; 6] = [
+    "Horizontal",
+    "Vertical",
+    "Slash",
+    "BackSlash",
+    "Cross",
+    "CrossDiagonal",
+];
+
+fn code_of(names: &[&str], value: &str) -> Option<u8> {
+    names
+        .iter()
+        .position(|name| !name.is_empty() && *name == value)
+        .map(|index| index as u8)
+}
+
+fn name_of(names: &[&'static str], code: usize) -> Option<&'static str> {
+    names.get(code).copied().filter(|name| !name.is_empty())
+}
+
+pub(crate) fn line_type_code(value: &str) -> Option<u8> {
+    code_of(&LINE_TYPES, value)
+}
+
+pub(crate) fn line_type_name(code: u8) -> Option<&'static str> {
+    name_of(&LINE_TYPES, usize::from(code))
+}
+
+/// 외곽선은 선 종류 가운데 `DashDotDot`(5)까지만 이름이 있다.
+/// 한컴은 긴 파선·원형 점선 외곽선을 HML에 쓰지 않는다.
+pub(crate) fn outline_type_code(value: &str) -> Option<u8> {
+    line_type_code(value).filter(|code| *code <= 5)
+}
+
+pub(crate) fn outline_type_name(code: u8) -> Option<&'static str> {
+    line_type_name(code).filter(|_| code <= 5)
+}
+
+pub(crate) fn number_format_code(value: &str) -> Option<u8> {
+    match value {
+        "Symbol" => Some(0x80),
+        "UserChar" => Some(0x81),
+        _ => code_of(&NUMBER_FORMATS, value),
+    }
+}
+
+pub(crate) fn number_format_name(code: u8) -> Option<&'static str> {
+    match code {
+        0x80 => Some("Symbol"),
+        0x81 => Some("UserChar"),
+        _ => name_of(&NUMBER_FORMATS, usize::from(code)),
+    }
+}
+
+pub(crate) fn hatch_style_code(value: &str) -> Option<i32> {
+    code_of(&HATCH_STYLES, value).map(i32::from)
+}
+
+pub(crate) fn hatch_style_name(pattern_type: i32) -> Option<&'static str> {
+    usize::try_from(pattern_type)
+        .ok()
+        .and_then(|code| name_of(&HATCH_STYLES, code))
+}
