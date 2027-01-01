@@ -193,6 +193,11 @@ impl DocumentCore {
         if !self.body_table_is_split(section_idx, para_idx, control_idx, table) {
             return Ok(height);
         }
+        // 붙인 표의 칸에는 글이 든 높이가 적혀 있다(한컴은 위아래 여백만 적는다). 거기에 조각 높이를 함께 적으면 다시 열 때
+        // 한컴이 나눈 표로 읽혀 쪽 끝 여유까지 한 줄을 더 받는다. 고치지 않은 표처럼 전체 높이를 적는다.
+        if table.pasted_float {
+            return Ok(height);
+        }
         // 불러온 때부터 여러 쪽에 걸친 표에는 한컴이 적은 조각 높이가 있다. 한컴이 새로 나눈 표에 조각 높이를 적는
         // 것은 자리차지 표에서만 재었으므로 어울림 표 등은 적힌 높이를 그대로 둔다.
         // 간격이 있는 표는 이번에 정한 전체 높이도 조각 높이로 적는다.

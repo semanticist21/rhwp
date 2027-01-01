@@ -704,6 +704,53 @@ fn text_stays_below_a_table_that_almost_fills_its_last_page() {
     }
 }
 
+/// 문서 맨 앞에 붙인 표가 첫 쪽을 거의 채워도 표와 뒤 글을 다시 열 때와 같은 쪽에 둔다. 표 줄의 높이만큼만 내려간 뒤 글의
+/// 줄 자리를 한컴이 적은 것으로 읽으면 편집하는 동안만 행이나 글을 다음 쪽에 둔다.
+#[test]
+fn table_that_almost_fills_the_first_page_reopens_with_the_text_below_it() {
+    for rows in 46..=54 {
+        for lines in [&["갑", "을"][..], &["갑", "을", "병", "정", "무", "기"]] {
+            let mut core = with_lines(lines);
+            core.paste_html_native(0, 0, 0, &long(rows)).expect("paste");
+            assert_rows(&core, rows, 1, &format!("{rows}행 뒤 {}줄", lines.len()));
+        }
+    }
+}
+
+/// 여러 쪽에 걸친 표의 칸을 고치고 다시 열어도, 한 번 더 고치고 다시 열어도 쪽마다 놓이는 행이 같다.
+#[test]
+fn editing_a_cell_of_a_long_table_keeps_its_rows_on_their_pages() {
+    for rows in [60, 97, 110, 160] {
+        for at in [0, 1] {
+            for words in [1, 20, 60, 120] {
+                let mut core = with_lines(&["앞뒤", "중간", "끝"]);
+                core.paste_html_native(0, 0, at, &long(rows))
+                    .expect("paste");
+                let (host, control) = table_control(&core);
+                core.insert_text_in_cell_native(
+                    0,
+                    host,
+                    control,
+                    1,
+                    0,
+                    0,
+                    &"가나다라 ".repeat(words),
+                )
+                .expect("type");
+                let case = format!("{rows}행 {at}번째 자리 {words}낱말");
+                assert_rows(&core, rows, 1, &case);
+                for (format, mut saved) in reopened(&core) {
+                    let (host, control) = table_control(&saved);
+                    saved
+                        .insert_text_in_cell_native(0, host, control, 1, 0, 0, "가")
+                        .expect("type again");
+                    assert_rows(&saved, rows, 1, &format!("{case} {format} 다시 고침"));
+                }
+            }
+        }
+    }
+}
+
 /// 표 바로 뒤 글을 고쳐도 그 글의 저장 자리와 쪽이 표 아래에 남는다.
 #[test]
 fn typing_right_after_a_pasted_table_keeps_the_text_below_it() {

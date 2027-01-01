@@ -12968,7 +12968,9 @@ fn rowbreak_empty_host_line_advance_hu(
             .chars()
             .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace())
     };
+    // 이 세션에서 붙인 표 아래의 줄 자리는 한컴이 적은 사다리가 아니다. 표 높이가 들지 않아 host 줄만큼만 내려가 있다.
     if !native_hwp5_layout
+        || table.pasted_float
         || table.common.treat_as_char
         || !is_para_topbottom_float(&table.common)
         || has_non_whitespace_text(para)
