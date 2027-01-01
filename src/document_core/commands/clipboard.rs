@@ -714,10 +714,6 @@ fn clip_caret_range(
             let new_control_idx = index_map.get(range.control_idx).and_then(|idx| *idx)?;
             range.start_char_idx -= start;
             range.end_char_idx -= start;
-            range.inner_slot_count = (index_map.iter().skip(range.control_idx + 1))
-                .take(range.inner_slot_count)
-                .flatten()
-                .count();
             range.control_idx = new_control_idx;
             range_map[old_idx] = Some(kept_ranges);
             kept_ranges += 1;
@@ -4162,7 +4158,6 @@ mod clipboard_equation_tests {
         assert_eq!(clipped.text, "가나");
         assert!(matches!(clipped.controls.as_slice(), [Control::Field(_)]));
         assert_eq!(clipped.field_ranges.len(), 1);
-        assert_eq!(clipped.field_ranges[0].inner_slot_count, 0);
         assert!(clipped.orphan_field_ends.is_empty());
         assert_eq!(clipped.char_offsets, [8, 9]);
     }
