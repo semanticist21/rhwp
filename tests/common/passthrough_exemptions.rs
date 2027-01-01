@@ -11,12 +11,6 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "표지를 걷은 문단을 넣는 공통 마무리가 구역 원본을 비운다.",
     ),
     (
-        "commands/tracked_review/field_marks.rs",
-        "record_new_field_native",
-        Exempt::DelegatesTo("finish_recorded_text"),
-        "표지를 적은 문단을 넣는 공통 마무리가 구역 원본을 비운다. 적을 것이 없으면 문서가 바뀌지 않는다.",
-    ),
-    (
         "commands/object_ops/picture.rs",
         "clear_picture_effects_native",
         Exempt::DelegatesTo("after_picture_image_edit"),
