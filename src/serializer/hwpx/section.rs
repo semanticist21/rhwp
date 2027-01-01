@@ -2517,6 +2517,14 @@ where
                 &mut cursor,
                 storage,
             )?;
+            let is = |slot, wanted: fn(&Control) -> bool| matches!(slot, StreamSlot::Control(ci) if wanted(&para.controls[ci]));
+            // 템플릿이 낸 구역 머리는 이미 자기 run 을 닫았다. 이어지는 단 정의에서 또 끊으면 다시 열 때 같은 모양의
+            // 경계가 하나 는다.
+            let head_in_template = ctx.sub_list_depth == 0
+                && ctx.body_secpr_template_pending
+                && !ctx.body_definitions_inline;
+            in_section_head |=
+                !head_in_template && is(entry.slot, |c| matches!(c, Control::SectionDef(_)));
             match entry.slot {
                 StreamSlot::Control(ci) => render_control_slot_tracked_with_storage(
                     &mut splitter.content,
@@ -2536,8 +2544,6 @@ where
             }
             expected_utf16_pos = serialized.saturating_add(8);
             // 한컴은 구역 정의와 이웃한 단 정의를 한 run 에 담고, 모양이 같아도 뒤 내용은 새 run 에 쓴다.
-            let is = |slot, wanted: fn(&Control) -> bool| matches!(slot, StreamSlot::Control(ci) if wanted(&para.controls[ci]));
-            in_section_head |= is(entry.slot, |c| matches!(c, Control::SectionDef(_)));
             if in_section_head
                 && !(slots.peek())
                     .is_some_and(|e| is(e.slot, |c| matches!(c, Control::ColumnDef(_))))
