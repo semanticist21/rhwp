@@ -10301,7 +10301,103 @@ pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32>
         })
 }
 
+/// 붙여 띄운 표가 바깥 여백까지 차지하는 높이. 그런 표가 없으면 0이다.
+fn pasted_table_box(para: &Paragraph) -> i32 {
+    let tables = (para.controls.iter()).filter_map(|control| match control {
+        Control::Table(table) if crate::renderer::float_placement::is_pasted_float(control) => {
+            Some(
+                i32::try_from(table.common.height)
+                    .unwrap_or(i32::MAX)
+                    .saturating_add(i32::from(table.outer_margin_top))
+                    .saturating_add(i32::from(table.outer_margin_bottom)),
+            )
+        }
+        _ => None,
+    });
+    tables.fold(0, i32::saturating_add)
+}
+
+/// 붙여 띄운 표의 높이는 문단 줄에 없고 조판이 더한다. 그대로 이으면 표 아래 글이 표 위 자리를 얻어, 조판이 그 자리를
+/// 한컴이 적은 쪽 자리로 읽고 넘친 줄을 그 쪽에 둔다. 잇는 동안만 표 상자를 그 문단의 마지막 줄로 둔다.
 pub(crate) fn recalculate_section_vpos_with_start(
+    paragraphs: &mut [Paragraph],
+    start_para: usize,
+    ignore_reset_range: Option<std::ops::Range<usize>>,
+    start: SectionReflowStart,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) {
+    let tables: Vec<(usize, i32)> = (paragraphs.iter().enumerate())
+        .map(|(index, para)| (index, pasted_table_box(para)))
+        .filter(|&(_, height)| height > 0)
+        .collect();
+    let spacing = |para: &Paragraph, side: fn(&ResolvedParaStyle) -> f64| {
+        let style = styles.para_styles.get(usize::from(para.para_shape_id));
+        style.map_or(0, |style| px_to_hwpunit(side(style), dpi))
+    };
+    let gap = |above: &Paragraph, below: &Paragraph| {
+        spacing(above, |style| style.spacing_after) + spacing(below, |style| style.spacing_before)
+    };
+    let fresh =
+        |index: usize| (ignore_reset_range.as_ref()).is_some_and(|range| range.contains(&index));
+    for &(host, height) in &tables {
+        let top = if let Some(first) = paragraphs[host].line_segs.first() {
+            // 글이 없는 줄에는 표가 그 자리에 놓인다.
+            if paragraphs[host].text.is_empty() {
+                first.vertical_pos
+            } else {
+                paragraph_flow_end(&paragraphs[host]).unwrap_or(0)
+            }
+        } else {
+            // 줄이 없는 문단은 편집 전 자리를 앞 문단의 끝에서 잰다. 앞 문단이 이번에 바뀌었으면 아래 글에서 거꾸로 잰다.
+            let above = (0..host)
+                .rev()
+                .find(|&index| !paragraphs[index].line_segs.is_empty());
+            let changed = above.filter(|&above| above == start_para || fresh(above));
+            let from_below = changed.and_then(|_| {
+                let mut used = height;
+                for index in host + 1..paragraphs.len() {
+                    used += gap(&paragraphs[index - 1], &paragraphs[index]);
+                    match paragraphs[index].line_segs.first() {
+                        Some(line) => return Some(line.vertical_pos - used),
+                        None => used += pasted_table_box(&paragraphs[index]),
+                    }
+                }
+                None
+            });
+            let end = match changed {
+                Some(_) => start.previous.end.filter(|_| !fresh(start_para)),
+                None => above.and_then(|above| paragraph_flow_end(&paragraphs[above])),
+            };
+            from_below.filter(|&top| top >= 0).unwrap_or_else(|| {
+                let above = above.filter(|_| end.is_some());
+                above.map_or(0, |above| gap(&paragraphs[above], &paragraphs[host]))
+                    + end.unwrap_or(0)
+            })
+        };
+        paragraphs[host].line_segs.push(LineSeg {
+            vertical_pos: top,
+            line_height: height,
+            text_height: height,
+            ..Default::default()
+        });
+    }
+    recalculate_lined_section_vpos(
+        paragraphs,
+        start_para,
+        ignore_reset_range,
+        start,
+        styles,
+        dpi,
+        is_hwp3_variant,
+    );
+    for (host, _) in tables {
+        paragraphs[host].line_segs.pop();
+    }
+}
+
+fn recalculate_lined_section_vpos(
     paragraphs: &mut [Paragraph],
     start_para: usize,
     ignore_reset_range: Option<std::ops::Range<usize>>,

@@ -704,8 +704,7 @@ fn text_stays_below_a_table_that_almost_fills_its_last_page() {
     }
 }
 
-/// 문서 맨 앞에 붙인 표가 첫 쪽을 거의 채워도 표와 뒤 글을 다시 열 때와 같은 쪽에 둔다. 표 줄의 높이만큼만 내려간 뒤 글의
-/// 줄 자리를 한컴이 적은 것으로 읽으면 편집하는 동안만 행이나 글을 다음 쪽에 둔다.
+/// 문서 맨 앞에 붙인 표가 첫 쪽을 거의 채워도 표와 뒤 글을 다시 열 때와 같은 쪽에 둔다.
 #[test]
 fn table_that_almost_fills_the_first_page_reopens_with_the_text_below_it() {
     for rows in 46..=54 {
@@ -747,6 +746,58 @@ fn editing_a_cell_of_a_long_table_keeps_its_rows_on_their_pages() {
                     assert_rows(&saved, rows, 1, &format!("{case} {format} 다시 고침"));
                 }
             }
+        }
+    }
+}
+
+/// 한컴이 저장한 문서에 표를 붙여 뒤 내용이 밀리면 쪽을 넘긴 줄과 표를 다음 쪽에 둔다. 밀린 줄의 자리에 표 높이가 빠지면
+/// 옛 쪽에 들어가는 줄로 읽혀 본문 아래 여백에 그려진다.
+#[test]
+fn table_pasted_into_a_saved_document_pushes_what_no_longer_fits_to_the_next_page() {
+    for (name, para) in [
+        ("issue_1133.hwpx", 3),
+        ("issue_1133.hwpx", 10),
+        ("156631374_taxi_press.hwpx", 9),
+    ] {
+        let path = format!("samples/{name}");
+        let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        for rows in [1, 2, 9, 30] {
+            let mut core = DocumentCore::from_bytes(&bytes).expect("표본");
+            core.paste_html_native(0, para, 1, &long(rows))
+                .expect("paste");
+            assert_reopens_the_same(&core, &format!("{name} {para}문단 {rows}행"));
+        }
+    }
+}
+
+/// 붙인 표를 지우면 아래 글의 줄이 붙이기 전 자리로 돌아간다.
+#[test]
+fn deleting_a_pasted_table_puts_the_text_below_back() {
+    let places = |core: &DocumentCore| -> Vec<(String, i32)> {
+        let paragraphs = core.document().sections[0].paragraphs.iter();
+        let texts = paragraphs.filter(|para| !para.text.is_empty());
+        texts
+            .map(|para| (para.text.clone(), para.line_segs[0].vertical_pos))
+            .collect()
+    };
+    for rows in [3, 60] {
+        for at in [0, 2] {
+            let mut core = with_lines(&["가나", "다라", "마바", "사아"]);
+            let before = (places(&core), pages(&core));
+            core.paste_html_native(0, 1, at, &long(rows))
+                .expect("paste");
+            let (host, control) = table_control(&core);
+            core.delete_table_control_native(0, host, control)
+                .expect("delete");
+            let host_empty = core.document().sections[0].paragraphs[host].text.is_empty();
+            if host_empty {
+                core.merge_paragraph_native(0, host + 1).expect("merge");
+            }
+            assert_eq!(
+                (places(&core), pages(&core)),
+                before,
+                "{rows}행 {at}번째 자리"
+            );
         }
     }
 }

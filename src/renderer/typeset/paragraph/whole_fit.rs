@@ -261,14 +261,7 @@ pub(super) fn inspect(
     // [#3837] 저장 vpos 가 되돌아가면 한글은 거기서 쪽을 끊었다.
     let boundary_already_consumed =
         accepted_opening_owner.is_some() && accepted_opening_owner == para_idx.checked_sub(1);
-    // 붙인 표 바로 아래 글의 줄 자리에는 표 높이가 들지 않는다. 한컴이 적은 쪽 맨 앞이 아니다.
-    let below_pasted_float = (para_idx.checked_sub(1))
-        .and_then(|above| paragraphs.get(above))
-        .is_some_and(|above| {
-            (above.controls.iter()).any(crate::renderer::float_placement::is_pasted_float)
-        });
     let stored_rewind_owner = !boundary_already_consumed
-        && !below_pasted_float
         && !stored_frame_prefix_consumed
         && page.col_count == 1
         && !super::stored_lines::stored_page_boundary_invalidated_by_reflow(
