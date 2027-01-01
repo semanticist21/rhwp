@@ -125,9 +125,10 @@ fn the_caret_leaves_a_table_to_the_paragraphs_of_its_container() {
         let (last, outer) = host.split_last().unwrap();
         let mut next = outer.to_vec();
         next.push((last.0, last.1, last.2 + 1));
-        let has_next = doc
-            .get_cursor_rect_by_path(0, para as u32, &steps(&next).to_string(), 0)
-            .is_ok();
+        let count = doc
+            .get_cell_paragraph_count_by_path(0, para as u32, &steps(&host).to_string())
+            .unwrap();
+        let has_next = last.2 + 1 < count as usize;
         let want = if has_next {
             (steps(&next), 0)
         } else {
