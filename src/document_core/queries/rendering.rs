@@ -10224,6 +10224,7 @@ impl DocumentCore {
                 crate::renderer::user_colors::apply_user_colors(&mut tree, colors);
             }
         }
+        crate::renderer::layout::publish_unwrapped_tables(&mut tree);
         Ok(tree)
     }
 

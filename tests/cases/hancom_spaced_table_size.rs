@@ -337,3 +337,241 @@ fn row_without_stated_height_keeps_its_pages() {
         assert_eq!(reopened.page_count(), pages);
     }
 }
+
+/// 쪽마다 놓인 칸의 (쪽, 위, 아래).
+fn drawn_pieces(core: &DocumentCore, para: usize, control: usize) -> Vec<(u64, f64, f64)> {
+    let path = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+    let boxes: serde_json::Value = serde_json::from_str(
+        &core
+            .get_table_cell_bboxes_by_path_native(0, para, &path)
+            .unwrap(),
+    )
+    .unwrap();
+    let mut pieces: Vec<(u64, f64, f64)> = Vec::new();
+    for cell in boxes.as_array().unwrap() {
+        let page = cell["pageIndex"].as_u64().unwrap();
+        let top = cell["y"].as_f64().unwrap();
+        let bottom = top + cell["h"].as_f64().unwrap();
+        match pieces.iter_mut().find(|piece| piece.0 == page) {
+            Some(piece) => *piece = (page, piece.1.min(top), piece.2.max(bottom)),
+            None => pieces.push((page, top, bottom)),
+        }
+    }
+    pieces
+}
+
+#[test]
+#[ignore = "글을 고쳐도 표 높이를 다시 정하지 않는다. 편집마다 한컴 규칙으로 높이를 정하게 되면 켠다"]
+fn editing_a_split_table_updates_its_first_page_height() {
+    let edited = |edit: &str, ext: &str| {
+        let mut core = sample(&format!("6-long-tac0-s850.{ext}"));
+        let (para, control, _) = table(&core);
+        if edit == "줄 넣기" {
+            core.insert_table_row_native(0, para, control, 2, true)
+                .unwrap();
+            return core;
+        }
+        for _ in 0..12 {
+            let text = "가나다라마바사 ";
+            if edit == "미룬 입력" {
+                core.insert_text_in_cell_native_deferred_pagination(
+                    0, para, control, 0, 0, 0, text,
+                )
+                .unwrap();
+                core.flush_deferred_pagination();
+            } else {
+                core.insert_text_in_cell_native(0, para, control, 0, 0, 0, text)
+                    .unwrap();
+            }
+        }
+        core
+    };
+    for ext in ["hwp", "hwpx"] {
+        let before = size(&sample(&format!("6-long-tac0-s850.{ext}")));
+        for edit in ["입력", "미룬 입력", "줄 넣기"] {
+            let core = edited(edit, ext);
+            let (para, control, _) = table(&core);
+            let pieces = drawn_pieces(&core, para, control);
+            if edit != "줄 넣기" {
+                assert_ne!(size(&core), before, "{ext} {edit}");
+            }
+            // 첫 쪽에 놓인 줄에 위아래 바깥 간격을 더한 높이다.
+            let first = (pieces[0].2 - pieces[0].1) * 75.0 + 2.0 * 850.0;
+            assert!(
+                (f64::from(size(&core).1) - first).abs() < 20.0,
+                "{ext} {edit}: {:?} {first}",
+                size(&core)
+            );
+            for reopened in saved(&core) {
+                assert_eq!(size(&reopened), size(&core), "{ext} {edit}");
+                assert_eq!(
+                    drawn_pieces(&reopened, para, control),
+                    pieces,
+                    "{ext} {edit}"
+                );
+            }
+        }
+    }
+}
+
+/// 칸 글이 저장한 높이를 넘는 글자처럼 취급 표는 행을 표 높이에 맞춰 줄인다. 행 사이 간격은 줄지 않는다. 간격까지
+/// 줄인 셈으로 재면 쪽을 나눌 때마다 표가 자라고, 그때마다 쪽을 다시 나눠 WASM 스택이 넘쳤다.
+#[test]
+fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
+    const ROWS: usize = 4;
+    let made = |width: u32| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.create_table_ex_native(0, 0, 0, ROWS as u16, 1, true, Some(&[width]), None)
+            .unwrap();
+        let (para, control, _) = table(&core);
+        for cell in 0..ROWS {
+            let text = "가나다라마바사아 ".repeat(30);
+            core.insert_text_in_cell_native(0, para, control, cell, 0, 0, &text)
+                .unwrap();
+        }
+        core
+    };
+    let opened = made(40000).export_hwpx_native().unwrap();
+    let (para, control, _) = table(&made(40000));
+    let narrowed = |gap: i16| {
+        let mut core = DocumentCore::from_bytes(&opened).unwrap();
+        if gap > 0 {
+            spacing(&mut core, para, control, gap);
+        }
+        let cells: Vec<String> = (0..ROWS)
+            .map(|cell| format!(r#"{{"cellIdx":{cell},"widthDelta":-4000,"heightDelta":0}}"#))
+            .collect();
+        core.resize_table_cells_by_cell_path_native(
+            0,
+            para,
+            &[(control, 0, 0)],
+            &format!("[{}]", cells.join(",")),
+        )
+        .unwrap();
+        (size(&core).1, drawn_pieces(&core, para, control))
+    };
+    let (plain, _) = narrowed(0);
+    // 처음부터 그 너비로 만든 표처럼 늘어난 줄을 모두 담는다.
+    let whole = saved(&made(36000)).map(|core| size(&core).1);
+    assert!(
+        whole.iter().all(|height| height.abs_diff(plain) <= 4),
+        "{plain} {whole:?}"
+    );
+    for gap in [75, 150, 300, 850] {
+        let gaps = gap as u32 * (ROWS as u32 + 1);
+        let (height, drawn) = narrowed(gap);
+        assert!(
+            height.abs_diff(plain + gaps) <= 4,
+            "{gap}: {height} {plain}"
+        );
+        assert_eq!(drawn.len(), 1);
+        // 그린 표도 저장한 높이와 같다. 첫 줄 위와 끝 줄 아래 간격은 칸 밖이다.
+        let rows = (drawn[0].2 - drawn[0].1) * 75.0 + 2.0 * f64::from(gap);
+        assert!(
+            (rows - f64::from(height)).abs() <= 20.0,
+            "{gap}: {rows} {height}"
+        );
+    }
+}
+
+/// 여러 쪽에 걸친 간격 있는 표에 글자를 하나씩 친다. 첫 쪽에 놓이는 줄이 칠 때마다 오가지 않고, 되돌리면 처음
+/// 높이로 돌아온다.
+#[test]
+fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
+    let wrong = type_in_split_tables(false);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// 그렇게 친 문서를 저장해 다시 열어도 줄이 같은 쪽에 놓인다.
+#[test]
+fn split_table_reopens_with_its_lines_on_the_same_pages_after_typing() {
+    let wrong = type_in_split_tables(true);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// 글꼴에 따라 줄 수가 다르므로 크기를 바꿔 가며 나뉜 표만 본다. `reopen`이면 다시 연 문서만, 아니면 편집 중인 문서만 견준다.
+fn type_in_split_tables(reopen: bool) -> Vec<String> {
+    const KEYS: usize = 6;
+    let state = |core: &DocumentCore, para: usize, control: usize| {
+        (size(core).1, drawn_pieces(core, para, control))
+    };
+    let mut split = 0;
+    let mut wrong = Vec::new();
+    for (rows, chars, gap) in [2u16, 3, 5].into_iter().flat_map(|rows| {
+        [330, 390, 450, 510, 570, 640]
+            .into_iter()
+            .flat_map(move |chars| [75, 850].map(|gap| (rows, chars, gap)))
+    }) {
+        let mut made = DocumentCore::new_empty();
+        made.create_blank_document_native().unwrap();
+        made.create_table_ex_native(0, 0, 0, rows, 2, false, None, None)
+            .unwrap();
+        let (para, control, _) = table(&made);
+        let text: String = "가나다라마바사 ".chars().cycle().take(chars).collect();
+        for cell in 0..usize::from(rows) * 2 {
+            made.insert_text_in_cell_native(0, para, control, cell, 0, 0, &text)
+                .unwrap();
+        }
+        made.set_table_properties_native(
+            0,
+            para,
+            control,
+            &format!(r#"{{"cellSpacing":{gap},"pageBreak":2}}"#),
+        )
+        .unwrap();
+        let opened = made.export_hwpx_native().unwrap();
+        for deferred in [false, true] {
+            let name = format!("{rows}x2 {chars}자 간격 {gap} 미룸 {deferred}");
+            let mut core = DocumentCore::from_bytes(&opened).unwrap();
+            let mut states = vec![state(&core, para, control)];
+            if states[0].1.len() < 2 {
+                continue;
+            }
+            split += 1;
+            let before = core.save_snapshot_native();
+            for key in 0..KEYS {
+                if deferred {
+                    core.insert_text_in_cell_native_deferred_pagination(
+                        0, para, control, 1, 0, key, "가",
+                    )
+                    .unwrap();
+                    core.flush_deferred_pagination();
+                } else {
+                    core.insert_text_in_cell_native(0, para, control, 1, 0, key, "가")
+                        .unwrap();
+                }
+                states.push(state(&core, para, control));
+            }
+            if reopen {
+                for reopened in saved(&core) {
+                    let reopened = state(&reopened, para, control);
+                    if reopened != states[KEYS] {
+                        wrong.push(format!(
+                            "{name}: 다시 열면 {reopened:?}, 편집 {:?}",
+                            states[KEYS]
+                        ));
+                    }
+                }
+                continue;
+            }
+            if (states.windows(3)).any(|turn| turn[0] == turn[2] && turn[0] != turn[1]) {
+                wrong.push(format!("{name}: 오간다 {states:?}"));
+            }
+            // 글자를 하나씩 지우는 것은 되돌리기가 아니다. 다시 연 문서는 새 문서보다 쪽을 1.3px 낮게 쓰므로, 새 문서가
+            // 꽉 채워 저장한 줄은 칸을 다시 짜면 다음 쪽으로 간다.
+            if !core
+                .restore_cell_typing_snapshot_native(before, 0, para, control, 1, 0)
+                .unwrap()
+            {
+                core.flush_deferred_pagination();
+            }
+            let undone = state(&core, para, control);
+            if undone != states[0] {
+                wrong.push(format!("{name}: 되돌리면 {undone:?}, 처음 {:?}", states[0]));
+            }
+        }
+    }
+    assert!(split >= 40, "나뉜 표 {split}");
+    wrong
+}

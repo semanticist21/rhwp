@@ -5460,13 +5460,28 @@ impl DocumentCore {
         // 렌더 트리에서 TextRun의 cell_context.path가 일치하는 TableCell의 부모 Table 노드를 찾는다
         fn find_nested_table_cells(
             node: &RenderNode,
+            section: Option<usize>,
             parent_para: usize,
             path: &[(usize, usize, usize)],
             page_idx: usize,
             result: &mut Vec<String>,
         ) -> bool {
-            // Table 노드를 발견하면 자식 TableCell 중 TextRun의 cell_context가 경로와 일치하는지 확인
-            if let RenderNodeType::Table(_) = node.node_type {
+            // Table 노드를 발견하면 그 주소나 자식 TableCell 중 TextRun의 cell_context가 경로와 일치하는지 확인
+            if let RenderNodeType::Table(ref table) = node.node_type {
+                fn matches_path(
+                    ctx: &CellContext,
+                    parent_para: usize,
+                    path: &[(usize, usize, usize)],
+                ) -> bool {
+                    ctx.parent_para_index == parent_para
+                        && ctx.path.len() == path.len()
+                        && ctx.path.iter().zip(path).enumerate().all(|(i, (a, b))| {
+                            // 중간 경로는 어떤 칸·문단을 지나는지 모두 견주고, 마지막은 이 표의 모든 칸을 넣는다.
+                            a.control_index == b.0
+                                && (i == path.len() - 1
+                                    || (a.cell_index == b.1 && a.cell_para_index == b.2))
+                        })
+                }
                 // 이 테이블의 셀에서 TextRun을 찾아 경로 매칭 여부 확인
                 fn check_table_match(
                     node: &RenderNode,
@@ -5474,23 +5489,10 @@ impl DocumentCore {
                     path: &[(usize, usize, usize)],
                 ) -> bool {
                     if let RenderNodeType::TextRun(ref tr) = node.node_type {
-                        return tr.cell_context.as_ref().map_or(false, |ctx| {
-                            ctx.parent_para_index == parent_para
-                                && ctx.path.len() == path.len()
-                                && ctx.path.iter().zip(path.iter()).enumerate().all(
-                                    |(i, (a, b))| {
-                                        if i < path.len() - 1 {
-                                            // 중간 경로: 전체 매칭 (어떤 셀/문단을 경유하는지)
-                                            a.control_index == b.0
-                                                && a.cell_index == b.1
-                                                && a.cell_para_index == b.2
-                                        } else {
-                                            // 마지막 경로: control_index만 매칭 (이 표의 모든 셀 포함)
-                                            a.control_index == b.0
-                                        }
-                                    },
-                                )
-                        });
+                        return tr
+                            .cell_context
+                            .as_ref()
+                            .is_some_and(|ctx| matches_path(ctx, parent_para, path));
                     }
                     for child in &node.children {
                         // 중첩 표는 별도로 검사하고 머리말·꼬리말·바탕쪽의 칸은 제외한다.
@@ -5506,7 +5508,25 @@ impl DocumentCore {
                     false
                 }
 
-                if check_table_match(node, parent_para, path) {
+                // 표나 그림만 든 칸, 펼친 래퍼의 칸에는 글이 없으므로 표의 주소로도 견준다.
+                let addressed = match &table.cell_context {
+                    Some(ctx) => matches_path(ctx, parent_para, path),
+                    None => {
+                        table.para_index == Some(parent_para)
+                            && matches!(path, [(control, ..)] if table.control_index == Some(*control))
+                    }
+                };
+                // 구역마다 문단 번호를 다시 매기므로 다른 구역의 같은 번호 표를 거른다.
+                let own_section = section.is_none()
+                    || table.section_index.is_none()
+                    || table.section_index == section;
+                // 칸에 든 표의 캡션 글은 그 표의 경로를 달고 이 표의 칸에 바로 놓인다. 주소가 맞지 않으면
+                // 안쪽 표부터 찾고, 없을 때만 글로 견준다.
+                let exact = own_section && addressed;
+                if !exact && find_in_children(node, section, parent_para, path, page_idx, result) {
+                    return true;
+                }
+                if exact || (own_section && check_table_match(node, parent_para, path)) {
                     // 편집 영역을 제외한 원래 본문 셀 번호를 유지한다.
                     for (cell_idx, child) in node
                         .children
@@ -5528,17 +5548,24 @@ impl DocumentCore {
                     }
                     return true;
                 }
+                return false;
             }
+            find_in_children(node, section, parent_para, path, page_idx, result)
+        }
 
-            for child in &node.children {
-                // 직접 지정한 머리말·꼬리말·바탕쪽 안은 찾되, 다른 영역으로 넘어가지는 않는다.
-                if !child.node_type.is_page_area()
-                    && find_nested_table_cells(child, parent_para, path, page_idx, result)
-                {
-                    return true;
-                }
-            }
-            false
+        fn find_in_children(
+            node: &RenderNode,
+            section: Option<usize>,
+            parent_para: usize,
+            path: &[(usize, usize, usize)],
+            page_idx: usize,
+            result: &mut Vec<String>,
+        ) -> bool {
+            // 직접 지정한 머리말·꼬리말·바탕쪽 안은 찾되, 다른 영역으로 넘어가지는 않는다.
+            node.children.iter().any(|child| {
+                !child.node_type.is_page_area()
+                    && find_nested_table_cells(child, section, parent_para, path, page_idx, result)
+            })
         }
 
         let mut cells = Vec::new();
@@ -5573,7 +5600,14 @@ impl DocumentCore {
                 }
                 let tree = self.shared_page_tree_cached(page_num as u32)?;
                 if let Some(area) = header_footer_node(&tree.root, is_header) {
-                    find_nested_table_cells(area, path[0].2, &path[1..], page_num, &mut cells);
+                    find_nested_table_cells(
+                        area,
+                        None,
+                        path[0].2,
+                        &path[1..],
+                        page_num,
+                        &mut cells,
+                    );
                 }
             }
         }
@@ -5602,7 +5636,14 @@ impl DocumentCore {
                     .find(|child| matches!(child.node_type, RenderNodeType::MasterPage))
                 {
                     for &page in &pages {
-                        find_nested_table_cells(area, path[0].2, &path[1..], page, &mut cells);
+                        find_nested_table_cells(
+                            area,
+                            None,
+                            path[0].2,
+                            &path[1..],
+                            page,
+                            &mut cells,
+                        );
                     }
                 }
             }
@@ -5622,6 +5663,7 @@ impl DocumentCore {
             if self.with_page_tree_cached(page_num as u32, |tree| {
                 Ok(find_nested_table_cells(
                     &tree.root,
+                    Some(section_idx),
                     parent_para_idx,
                     &path,
                     page_num,

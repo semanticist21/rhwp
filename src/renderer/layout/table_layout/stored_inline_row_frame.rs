@@ -324,7 +324,8 @@ impl LayoutEngine {
         if (prefix - source_prefix).abs() > epsilon {
             return None;
         }
-        let height = crate::renderer::hwpunit_to_px(table.common.height as i32, self.dpi) - prefix;
+        let height =
+            crate::renderer::hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi) - prefix;
         let cells = Self::row_cut_cell_order(table, row);
         if cells.is_empty() || cells.len() != end.len() || height <= 0.0 {
             return None;
