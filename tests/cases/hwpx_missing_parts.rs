@@ -606,7 +606,7 @@ fn a_chart_is_missing_only_when_it_cannot_be_read() {
     let chart = |reference: &str| {
         let mut package = Package::new();
         let run = format!(
-            r#"<hp:run charPrIDRef="0"><hp:chart id="1" zOrder="0" textWrap="SQUARE" chartIDRef="{reference}"/><hp:t>첫 구역"#
+            r#"<hp:run charPrIDRef="0"><hp:chart id="1" zOrder="0" textWrap="SQUARE" chartIDRef="{reference}"><hp:sz width="32250" widthRelTo="ABSOLUTE" height="18750" heightRelTo="ABSOLUTE" protect="0"/></hp:chart><hp:t>첫 구역"#
         );
         package.edit(S0, |xml| {
             xml.replace(r#"<hp:run charPrIDRef="0"><hp:t>첫 구역"#, &run)
