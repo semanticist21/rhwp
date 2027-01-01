@@ -732,21 +732,20 @@ fn clip_caret_range(
     suffix.control_mask = recompute_clipboard_control_mask(&suffix);
     // 남긴 컨트롤과 필드 표지를 원래 글자 자리 앞 갭에 둔다 — 나눈 문단의 갭에는 버린 컨트롤과 앞 문단에 남은
     // 컨트롤의 슬롯이 섞여 있거나 빠져 있어, 그대로 두면 붙인 개체가 뒤 글을 넘어간다.
-    if !suffix.controls.is_empty() {
-        suffix.rebuild_char_offsets(&kept_positions);
-        // 다단락 필드의 끝과 제목 차례 표시는 뒤쪽 것이 조각에 남는다.
-        let kept = [suffix.orphan_field_ends.len(), suffix.title_marks.len()];
-        let mark = |kind: usize, index: usize| (index + kept[kind]).checked_sub(old_marks[kind]);
-        let order: Vec<StreamSlot> = (old_slots.iter())
-            .filter_map(|entry| match entry.slot {
-                StreamSlot::Control(i) => index_map[i].map(StreamSlot::Control),
-                StreamSlot::FieldEnd(i) => range_map[i].map(StreamSlot::FieldEnd),
-                StreamSlot::OrphanEnd(i) => mark(0, i).map(StreamSlot::OrphanEnd),
-                StreamSlot::TitleMark(i) => mark(1, i).map(StreamSlot::TitleMark),
-            })
-            .collect();
-        suffix.seat_marks_in(&order);
-    }
+    // 컨트롤을 모두 버려도 빈 갭이 남으면 HWP로 저장한 뒤 변경 기록의 자리가 어긋난다.
+    suffix.rebuild_char_offsets(&kept_positions);
+    // 다단락 필드의 끝과 제목 차례 표시는 뒤쪽 것이 조각에 남는다.
+    let kept = [suffix.orphan_field_ends.len(), suffix.title_marks.len()];
+    let mark = |kind: usize, index: usize| (index + kept[kind]).checked_sub(old_marks[kind]);
+    let order: Vec<StreamSlot> = (old_slots.iter())
+        .filter_map(|entry| match entry.slot {
+            StreamSlot::Control(i) => index_map[i].map(StreamSlot::Control),
+            StreamSlot::FieldEnd(i) => range_map[i].map(StreamSlot::FieldEnd),
+            StreamSlot::OrphanEnd(i) => mark(0, i).map(StreamSlot::OrphanEnd),
+            StreamSlot::TitleMark(i) => mark(1, i).map(StreamSlot::TitleMark),
+        })
+        .collect();
+    suffix.seat_marks_in(&order);
     suffix
 }
 
