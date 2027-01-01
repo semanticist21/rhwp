@@ -31,7 +31,8 @@ use crate::model::footnote::{Endnote, Footnote};
 use crate::model::header_footer::{Footer, Header, HeaderFooterApply};
 use crate::model::page::{ColumnDef, ColumnDirection, ColumnType};
 use crate::model::paragraph::{
-    ColumnBreakType, FieldRange, LineSeg, OrphanFieldEnd, Paragraph, StreamSlot, TitleMark,
+    ColumnBreakType, FieldRange, LineSeg, OrphanFieldEnd, Paragraph, StreamFault, StreamSlot,
+    TitleMark,
 };
 use crate::model::shape::{
     CommonObjAttr, HorzAlign, HorzRelTo, ShapeObject, SizeCriterion, TextWrap, VertAlign, VertRelTo,
@@ -2403,7 +2404,23 @@ where
         ..Default::default()
     };
 
-    let slots = para.stream_slots(&mut Vec::new());
+    let mut faults = Vec::new();
+    let mut slots = para.stream_slots(&mut faults);
+    if gap_owner_is_unknown(para, &faults) {
+        let (end, pos) = (para.text.chars().count(), para.stream_len());
+        for entry in &mut slots {
+            if let StreamSlot::Control(ci) = entry.slot {
+                let definition = matches!(
+                    para.controls[ci],
+                    Control::SectionDef(_) | Control::ColumnDef(_)
+                );
+                if !entry.owns_char && !definition {
+                    (entry.char_idx, entry.pos) = (end, pos);
+                }
+            }
+        }
+        slots.sort_by_key(|entry| entry.char_idx);
+    }
     storage
         .bytes(std::mem::size_of_val(slots.as_slice()))
         .map_err(xml_error)?;
@@ -2616,6 +2633,17 @@ where
         hwp5_only_slot_positions,
         collapsed_slot_positions,
     ))
+}
+
+/// 글자 사이에 주인 없는 자리가 있어 컨트롤이 어느 틈의 것인지 모르는가. 읽지 못한 컨트롤이 어느 쪽인지 가릴 수 없으므로
+/// 글을 끊지 않고 컨트롤을 글 뒤에 낸다. 필드가 있는 문단은 표지가 글을 감싸므로 놓인 자리를 그대로 쓴다.
+fn gap_owner_is_unknown(para: &Paragraph, faults: &[StreamFault]) -> bool {
+    let last = para.char_offsets.last().copied().unwrap_or(0);
+    para.field_ranges.is_empty()
+        && para.orphan_field_ends.is_empty()
+        && (faults.iter()).any(
+            |fault| matches!(*fault, StreamFault::Hole(pos, width) if pos < last && width >= 8),
+        )
 }
 
 /// 저장 lineseg 의 좌표를 그대로 내도 되는지 가리는 자리 수.
