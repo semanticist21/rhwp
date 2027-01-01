@@ -2,8 +2,7 @@
 
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
-use crate::renderer::composer::{reflow_line_segs_after_cell_split, ParagraphBox};
-use crate::renderer::hwpunit_to_px;
+use crate::renderer::composer::reflow_line_segs_after_cell_split;
 use crate::renderer::page_layout::PageLayoutInfo;
 
 impl DocumentCore {
@@ -81,10 +80,6 @@ impl DocumentCore {
             let Some(metrics) = metrics.get(cell) else {
                 continue;
             };
-            let inner = metrics.width.saturating_sub(metrics.horizontal_padding);
-            let content = ParagraphBox::content_width_px(hwpunit_to_px(inner, self.dpi), self.dpi)
-                .with_line_wrap_squeeze(metrics.squeeze)
-                .with_text_direction(metrics.text_direction);
             let mut repaired = false;
             if let Control::Table(table) =
                 &mut self.document.sections[section].paragraphs[paragraph].controls[control]
@@ -105,8 +100,7 @@ impl DocumentCore {
                     {
                         continue;
                     }
-                    let frame = ParagraphBox::content_for_style(
-                        content.width_px(self.dpi),
+                    let frame = metrics.paragraph_box(
                         styles.para_styles.get(source.para_shape_id as usize),
                         self.dpi,
                     );

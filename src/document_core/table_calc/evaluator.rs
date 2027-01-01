@@ -18,16 +18,33 @@ pub(crate) const DIVIDE_BY_ZERO: &str = "0으로 나눌 수 없음";
 /// 결과가 유한한 숫자가 아닌 계산식(SQRT(-1)·LN(0) 등)의 오류.
 pub(crate) const NOT_FINITE: &str = "계산 결과가 유한한 숫자가 아닙니다";
 
+/// 그 자리에서 시작하는 셀이 없는 주소를 하나로 가리킨 식의 오류. 한글 2024는 행을 지웠거나 합친 셀에 덮였거나 표 밖인
+/// 주소가 혼자(`=SUM(A4)`)든 인수 가운데(`=SUM(A2,B4)`)든 식 안(`=A2+A3`, `=ABS(A2)`)이든 "잘못된 계산식"을 쓴다.
+pub(crate) const MISSING_CELL: &str = "계산식이 가리키는 셀이 없습니다";
+
 /// 구문·참조는 맞지만 값을 낼 수 없는 계산식인가. 한/글 12.30은 1/0·MOD(5,0)·SQRT(-1)·LN(0)·
 /// ASIN(2)를 모두 셀에 "잘못된 계산식"으로 쓴다.
 pub(crate) fn is_invalid_result_error(error: &str) -> bool {
-    error == DIVIDE_BY_ZERO || error == NOT_FINITE
+    error == DIVIDE_BY_ZERO || error == NOT_FINITE || error == MISSING_CELL
 }
+
+/// 인수를 여럿 받는 함수인가.
+fn is_list_function(name: &str) -> bool {
+    matches!(
+        name,
+        "SUM" | "AVERAGE" | "AVG" | "PRODUCT" | "MIN" | "MAX" | "COUNT"
+    )
+}
+
+/// 표에 든 식을 읽을 때 (열, 행)에서 시작하는 셀이 있는가. 없으면(`None`) 새로 치는 식처럼 표 밖 셀
+/// 하나를 가리킨 주소를 거절한다.
+type CellExistsFn<'a> = &'a dyn Fn(usize, usize) -> bool;
 
 /// 평가 중 셀을 읽는 두 함수와 함수 결과 반올림 여부.
 struct Cells<'a> {
     value: CellValueFn<'a>,
     same_direction: SameDirectionFn<'a>,
+    exists: Option<CellExistsFn<'a>>,
     round: bool,
 }
 
@@ -53,21 +70,27 @@ pub fn evaluate_formula(
     ctx: &TableContext,
     get_cell: CellValueFn,
 ) -> Result<f64, String> {
-    evaluate_formula_with_cells(formula, ctx, get_cell).map(|(result, _)| result)
+    evaluate_formula_with_cells(formula, ctx, get_cell, None).map(|(result, _)| result)
 }
 
-/// 같은 AST에서 모든 분기의 참조를 확인하고 결과와 0-based (열, 행) 목록을 반환한다.
+/// 같은 AST에서 모든 분기의 참조를 확인하고 결과와 0-based (열, 행) 목록을 반환한다. `exists`를 주면 합쳐져 덮인 셀을
+/// 하나로 가리킨 식은 계산식 넣기처럼 `MISSING_CELL`이고, 표 밖 셀 하나를 가리킨 식은 거절한다.
 pub(crate) fn evaluate_formula_with_cells(
     formula: &str,
     ctx: &TableContext,
     get_cell: CellValueFn,
+    exists: Option<CellExistsFn>,
 ) -> Result<(f64, Vec<(usize, usize)>), String> {
+    if exists.is_some() {
+        formula_references(formula, ctx)?;
+    }
     evaluate(
         formula,
         ctx,
         &Cells {
             value: get_cell,
             same_direction: &|_, _, _| false,
+            exists,
             round: false,
         },
     )
@@ -83,6 +106,7 @@ pub(crate) fn evaluate_formula_in_table(
     ctx: &TableContext,
     get_cell: CellValueFn,
     same_direction: SameDirectionFn,
+    exists: CellExistsFn,
 ) -> Result<(f64, Vec<(usize, usize)>), String> {
     evaluate(
         formula,
@@ -90,34 +114,52 @@ pub(crate) fn evaluate_formula_in_table(
         &Cells {
             value: get_cell,
             same_direction,
+            exists: Some(exists),
             round: true,
         },
     )
 }
 
-/// 계산식이 참조하는 0-based (열, 행) 목록. 값은 계산하지 않는다.
+/// 식이 참조하는 0-based (열, 행).
+#[derive(Default)]
+pub(crate) struct References {
+    pub(crate) cells: Vec<(usize, usize)>,
+    /// 셀이 없는 주소를 하나로 가리켜 값을 낼 수 없는가(`MISSING_CELL`).
+    pub(crate) missing: bool,
+}
+
+/// 새로 치는 계산식이 참조하는 0-based (열, 행) 목록. 값은 계산하지 않고, 표 밖 셀 하나를 가리킨 주소는 거절한다.
 pub(crate) fn formula_references(
     formula: &str,
     ctx: &TableContext,
 ) -> Result<Vec<(usize, usize)>, String> {
-    parse_with_references(formula, ctx).map(|(_, cells)| cells)
+    parse_with_references(formula, ctx, None).map(|(_, references)| references.cells)
+}
+
+/// 표에 든 계산식의 참조. 범위는 표 안까지만 읽고, 셀이 없는 주소를 하나로 가리키면 `missing`이다.
+pub(crate) fn stored_formula_references(
+    formula: &str,
+    ctx: &TableContext,
+    exists: CellExistsFn,
+) -> Result<References, String> {
+    parse_with_references(formula, ctx, Some(exists)).map(|(_, references)| references)
 }
 
 fn parse_with_references(
     formula: &str,
     ctx: &TableContext,
-) -> Result<(FormulaNode, Vec<(usize, usize)>), String> {
+    exists: Option<CellExistsFn>,
+) -> Result<(FormulaNode, References), String> {
     if ctx.current_row >= ctx.row_count || ctx.current_col >= ctx.col_count {
         return Err("결과 셀이 표 범위 밖에 있습니다".into());
     }
     let ast = parse_formula(formula).ok_or_else(|| "수식 파싱 실패".to_string())?;
     let mut cells = BTreeSet::new();
     let mut count = 0;
-    collect_references(&ast, ctx, &mut cells, &mut count)?;
-    Ok((
-        ast,
-        cells.into_iter().map(|(row, col)| (col, row)).collect(),
-    ))
+    let mut missing = false;
+    collect_references(&ast, ctx, exists, &mut cells, &mut count, &mut missing)?;
+    let cells = cells.into_iter().map(|(row, col)| (col, row)).collect();
+    Ok((ast, References { cells, missing }))
 }
 
 fn evaluate(
@@ -125,21 +167,35 @@ fn evaluate(
     ctx: &TableContext,
     get_cell: &Cells,
 ) -> Result<(f64, Vec<(usize, usize)>), String> {
-    let (ast, cells) = parse_with_references(formula, ctx)?;
+    let (ast, references) = parse_with_references(formula, ctx, get_cell.exists)?;
+    if references.missing {
+        return Err(MISSING_CELL.into());
+    }
     let result = eval_node(&ast, ctx, get_cell)?;
     if !result.is_finite() {
         return Err(NOT_FINITE.into());
     }
-    Ok((result, cells))
+    Ok((result, references.cells))
 }
 
 fn collect_references(
     node: &FormulaNode,
     ctx: &TableContext,
+    exists: Option<CellExistsFn>,
     cells: &mut BTreeSet<(usize, usize)>,
     count: &mut usize,
+    missing: &mut bool,
 ) -> Result<(), String> {
     match node {
+        FormulaNode::CellRef { col, row } if exists.is_some() => {
+            let at = cell_address(col, *row, ctx)?;
+            if exists.is_some_and(|exists| exists(at.0, at.1)) {
+                *count += 1;
+                cells.insert((at.1, at.0));
+            } else {
+                *missing = true;
+            }
+        }
         FormulaNode::CellRef { .. } | FormulaNode::Range { .. } | FormulaNode::Direction(_) => {
             let refs = collect_cells(node, ctx)?;
             // 중복 범위를 반복한 식도 기존 그리드 상한보다 많은 좌표를 순회하지 않는다.
@@ -150,15 +206,17 @@ fn collect_references(
             cells.extend(refs.into_iter().map(|(col, row)| (row, col)));
         }
         FormulaNode::BinOp { left, right, .. } => {
-            collect_references(left, ctx, cells, count)?;
-            collect_references(right, ctx, cells, count)?;
+            collect_references(left, ctx, exists, cells, count, missing)?;
+            collect_references(right, ctx, exists, cells, count, missing)?;
         }
-        FormulaNode::Negate(inner) => collect_references(inner, ctx, cells, count)?,
+        FormulaNode::Negate(inner) => {
+            collect_references(inner, ctx, exists, cells, count, missing)?
+        }
         FormulaNode::FuncCall { name, args } => {
             validate_function_args(name, args.len())?;
             // IF에서 선택되지 않은 분기도 앱의 셀 보호 검증에 필요한 참조를 반환한다.
             for arg in args {
-                collect_references(arg, ctx, cells, count)?;
+                collect_references(arg, ctx, exists, cells, count, missing)?;
             }
         }
         FormulaNode::Number(_) => {}
@@ -209,8 +267,8 @@ fn eval_node(node: &FormulaNode, ctx: &TableContext, get_cell: &Cells) -> Result
     }
 }
 
-/// 셀 참조를 (col_index, row_index) 0-based로 변환
-fn resolve_cell_ref(col: &str, row: u32, ctx: &TableContext) -> Result<(usize, usize), String> {
+/// 셀 참조를 (col_index, row_index) 0-based로 변환. 표 밖이어도 된다.
+fn cell_address(col: &str, row: u32, ctx: &TableContext) -> Result<(usize, usize), String> {
     let c = if col == "?" {
         ctx.current_col
     } else {
@@ -232,13 +290,20 @@ fn resolve_cell_ref(col: &str, row: u32, ctx: &TableContext) -> Result<(usize, u
             .checked_sub(1)
             .ok_or_else(|| "행은 1부터 시작".to_string())?
     };
+    Ok((c, r))
+}
+
+/// 표 안의 셀 참조를 (col_index, row_index) 0-based로 변환
+fn resolve_cell_ref(col: &str, row: u32, ctx: &TableContext) -> Result<(usize, usize), String> {
+    let (c, r) = cell_address(col, row, ctx)?;
     if c >= ctx.col_count || r >= ctx.row_count {
         return Err(format!("표 범위 밖의 셀 참조: {col}{row}"));
     }
     Ok((c, r))
 }
 
-/// 범위/방향에서 셀 좌표 목록을 수집
+/// 범위/방향에서 셀 좌표 목록을 수집. 범위에서 표 밖의 자리는 뺀다(한글 2024: 한 줄짜리 표의 `=SUM(A1:A99)`는 A1만
+/// 더하고, 행을 지워 끝이 표 밖이 된 `=SUM(A2:C4)`는 남은 셀만 더한다).
 fn collect_cells(arg: &FormulaNode, ctx: &TableContext) -> Result<Vec<(usize, usize)>, String> {
     match arg {
         FormulaNode::Range { start, end } => {
@@ -247,11 +312,14 @@ fn collect_cells(arg: &FormulaNode, ctx: &TableContext) -> Result<Vec<(usize, us
                 FormulaNode::CellRef { col: c2, row: r2 },
             ) = (start.as_ref(), end.as_ref())
             {
-                let (sc, sr) = resolve_cell_ref(c1, *r1, ctx)?;
-                let (ec, er) = resolve_cell_ref(c2, *r2, ctx)?;
+                let (sc, sr) = cell_address(c1, *r1, ctx)?;
+                let (ec, er) = cell_address(c2, *r2, ctx)?;
                 let mut cells = Vec::new();
-                let (min_r, max_r) = (sr.min(er), sr.max(er));
-                let (min_c, max_c) = (sc.min(ec), sc.max(ec));
+                let (min_r, max_r) = (sr.min(er), sr.max(er).min(ctx.row_count - 1));
+                let (min_c, max_c) = (sc.min(ec), sc.max(ec).min(ctx.col_count - 1));
+                if min_r > max_r || min_c > max_c {
+                    return Ok(cells);
+                }
                 let count = (max_r - min_r + 1).checked_mul(max_c - min_c + 1);
                 if count.is_none_or(|n| n > MAX_TABLE_GRID_CELLS) {
                     return Err("계산식의 참조 셀이 너무 많습니다".into());
@@ -345,9 +413,9 @@ fn collect_values(
             }
             FormulaNode::CellRef { col, row } => {
                 let (c, r) = resolve_cell_ref(col, *row, ctx)?;
-                if let Some(v) = (get_cell.value)(c, r) {
-                    values.push(v);
-                }
+                // 비었거나 글만 든 셀도 셀 하나로 가리키면 0으로 센다(한글 2024: A2가 비고 C2가 5면 =COUNT(A2,C2)는 2,
+                // =AVG(A2,C2)는 2.5).
+                values.push((get_cell.value)(c, r).unwrap_or(0.0));
             }
             _ => {
                 values.push(eval_node(arg, ctx, get_cell)?);
@@ -365,6 +433,19 @@ fn eval_function(
     get_cell: &Cells,
 ) -> Result<f64, String> {
     validate_function_args(name, args.len())?;
+    // 범위만 받았는데 그 안에 숫자가 없으면(빈 셀·글 셀·없는 셀) AVERAGE만 오류고 나머지는 0이다(한글 2024).
+    if is_list_function(name)
+        && !args.is_empty()
+        && args
+            .iter()
+            .all(|arg| matches!(arg, FormulaNode::Range { .. }))
+        && collect_values(args, ctx, get_cell, false)?.is_empty()
+    {
+        return match name {
+            "AVERAGE" => Err(DIVIDE_BY_ZERO.into()),
+            _ => Ok(0.0),
+        };
+    }
     match name {
         "SUM" => {
             let vals = collect_values(args, ctx, get_cell, false)?;
@@ -458,7 +539,7 @@ fn eval_function(
 
 fn validate_function_args(name: &str, count: usize) -> Result<(), String> {
     let expected = match name {
-        "SUM" | "AVERAGE" | "AVG" | "PRODUCT" | "MIN" | "MAX" | "COUNT" => None,
+        name if is_list_function(name) => None,
         "ABS" | "SQRT" | "EXP" | "LN" | "LOG" | "LOG10" | "SIN" | "COS" | "TAN" | "ASIN"
         | "ACOS" | "ATAN" | "DEGTORAD" | "RADIAN" | "RADTODEG" | "SIGN" | "INT" | "CEILING"
         | "FLOOR" | "TRUNC" => Some(1),

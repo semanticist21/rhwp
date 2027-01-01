@@ -68,7 +68,7 @@ pub use commands::paragraph_block::{
 pub(crate) use commands::private_info::{
     document_has_private_info, private_info_command_from_parameters, private_info_hwpx_parameters,
 };
-pub(crate) use commands::table_formula::follow_removed_rows;
+pub(crate) use commands::table_formula::{follow_removed_rows, formulas_referring_back};
 pub use commands::{
     check_picture_props, check_shape_props, ComposeHost, ControlCode, PrivateInfoRange,
     TableColumnWidths, TableCreationOptions,

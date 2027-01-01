@@ -383,7 +383,7 @@ impl DocumentCore {
     ) -> Vec<usize> {
         if has_reflowed_inline_table(para) {
             if let Some(metrics) = self.resolve_innermost_cell_metrics(section, parent, path) {
-                let inner = metrics.width.saturating_sub(metrics.horizontal_padding);
+                let inner = metrics.line_width();
                 if metrics.text_direction == 0 && inner > 0 {
                     let composed = self.layout_engine.compose_cell_unit_paragraph(
                         para,
