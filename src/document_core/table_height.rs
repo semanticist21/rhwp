@@ -9,8 +9,8 @@
 //! 한컴 2024가 편집 뒤 저장한 표와 저장소 견본의 글자처럼 취급한 표가 이 값으로 닫힌다(2026-12-30 확인).
 
 use super::commands::text_editing::{
-    cell_block_objects_bottom, next_cell_paragraph_top, objects_above_pushed_lines,
-    wrap_cell_around_objects,
+    apply_cell_vpos_ladder, cell_block_objects_bottom, next_cell_paragraph_top,
+    objects_above_pushed_lines, wrap_cell_around_objects,
 };
 use super::tac_host_rows::{
     is_page_square, move_block_below, resize_host_line, shift_following, Flow,
@@ -153,11 +153,15 @@ pub(crate) fn cell_height(table: &Table, cell: &Cell) -> i64 {
         &table.padding
     };
     let width = i64::from(cell.width) - i64::from(padding.left) - i64::from(padding.right);
-    let cut = !table.common.treat_as_char && table.layout_page_break() != TablePageBreak::None;
-    let need = content_bottom(&cell.paragraphs, width, cut)
+    let need = content_bottom(&cell.paragraphs, width, cuts_cells(table))
         + i64::from(padding.top)
         + i64::from(padding.bottom);
     declared.max(need)
+}
+
+/// 칸을 쪽 사이에서 나눌 수 있는 표인가.
+fn cuts_cells(table: &Table) -> bool {
+    !table.common.treat_as_char && table.layout_page_break() != TablePageBreak::None
 }
 
 /// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자의 끝 가운데 가장 아래다. 행을 쪽에서
@@ -389,6 +393,9 @@ impl Settle<'_> {
                         }
                     }
                 }
+                if table.height_edited() && !cuts_cells(table) {
+                    self.place_lines(table);
+                }
                 changed
             }
             Control::Shape(shape) => self.shape(shape),
@@ -399,6 +406,21 @@ impl Settle<'_> {
             Control::Footnote(note) => self.list(&mut note.paragraphs),
             Control::Endnote(note) => self.list(&mut note.paragraphs),
             _ => false,
+        }
+    }
+
+    /// 문단마다 줄 자리를 0에서 다시 센 칸(PDF에서 가져온 표 등)의 줄을 이어 놓는다. 나누지 않는 칸에서는 0이 다음 쪽의
+    /// 시작이 아니라 정하지 않은 자리라, 그대로 두면 내용이 겹쳐 높이가 모자란다.
+    fn place_lines(&self, table: &mut Table) {
+        for cell in &mut table.cells {
+            let paragraphs = &mut cell.paragraphs;
+            let unplaced = (paragraphs.iter().skip(1))
+                .filter_map(|para| para.line_segs.first())
+                .any(|line| line.vertical_pos == 0);
+            if cell.text_direction == 0 && unplaced {
+                let end = paragraphs.len();
+                apply_cell_vpos_ladder(paragraphs, 1, end, self.styles, self.dpi, self.hwp3);
+            }
         }
     }
 

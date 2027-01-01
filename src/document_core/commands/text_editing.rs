@@ -1189,7 +1189,7 @@ pub(super) fn wrap_unstored_area_text(
 /// 호출자가 정지 지점(stop_para)을 결정한다 — 텍스트 편집 경로는 RowBreak 조각 경계를
 /// 존중해 그 앞에서 멈추고, 셀 폭 변경 후 전체 재래핑 경로는 저장 경계 자체가 옛 폭
 /// 기준이므로 끝까지 재배치한다.
-fn apply_cell_vpos_ladder(
+pub(crate) fn apply_cell_vpos_ladder(
     paragraphs: &mut [Paragraph],
     start_para: usize,
     stop_para: usize,
