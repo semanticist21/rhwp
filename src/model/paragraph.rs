@@ -1644,10 +1644,16 @@ impl Paragraph {
         true
     }
 
-    /// 새 제목 차례 표시의 위치. 이 틈에서 닫히는 필드와 먼저 놓인 표시 뒤, 컨트롤 앞이다.
+    /// 새 제목 차례 표시의 위치. 이 틈에서 닫히는 필드와 먼저 놓인 표시 뒤, 컨트롤 앞이다. 구역·단 정의는 한글처럼 표시보다
+    /// 앞에 둔다.
     fn title_mark_insert_pos(&self, char_idx: usize) -> u32 {
         (self.stream_gap(char_idx).iter())
-            .find(|entry| matches!(entry.slot, StreamSlot::Control(_)))
+            .find(|entry| {
+                matches!(entry.slot, StreamSlot::Control(ci) if !matches!(
+                    self.controls[ci],
+                    Control::SectionDef(_) | Control::ColumnDef(_)
+                ))
+            })
             .map_or_else(|| self.gap_end(char_idx), |entry| entry.pos)
     }
 

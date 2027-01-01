@@ -31,8 +31,8 @@ use crate::model::footnote::{Endnote, Footnote};
 use crate::model::header_footer::{Footer, Header, HeaderFooterApply};
 use crate::model::page::{ColumnDef, ColumnDirection, ColumnType};
 use crate::model::paragraph::{
-    ColumnBreakType, FieldRange, LineSeg, OrphanFieldEnd, Paragraph, StreamFault, StreamSlot,
-    TitleMark,
+    ColumnBreakType, FieldRange, LineSeg, OrphanFieldEnd, Paragraph, StreamEntry, StreamFault,
+    StreamSlot, TitleMark,
 };
 use crate::model::shape::{
     CommonObjAttr, HorzAlign, HorzRelTo, ShapeObject, SizeCriterion, TextWrap, VertAlign, VertRelTo,
@@ -1022,7 +1022,7 @@ fn first_run_char_shape_id(p: &Paragraph) -> u32 {
 
 /// 구역 첫 문단의 두 정의가 구역 머리와 달리 맨 앞의 구역 정의·단 정의 차례가 아닌가. 한쪽이 없으면 머리가 채운다.
 fn definitions_apart_from_head(p: &Paragraph) -> bool {
-    let slots = p.stream_slots(&mut Vec::new());
+    let slots = written_slots(p);
     let at = |wanted: fn(&Control) -> bool| {
         (slots.iter())
             .position(|e| matches!(e.slot, StreamSlot::Control(ci) if wanted(&p.controls[ci])))
@@ -2404,23 +2404,7 @@ where
         ..Default::default()
     };
 
-    let mut faults = Vec::new();
-    let mut slots = para.stream_slots(&mut faults);
-    if gap_owner_is_unknown(para, &faults) {
-        let (end, pos) = (para.text.chars().count(), para.stream_len());
-        for entry in &mut slots {
-            if let StreamSlot::Control(ci) = entry.slot {
-                let definition = matches!(
-                    para.controls[ci],
-                    Control::SectionDef(_) | Control::ColumnDef(_)
-                );
-                if !entry.owns_char && !definition {
-                    (entry.char_idx, entry.pos) = (end, pos);
-                }
-            }
-        }
-        slots.sort_by_key(|entry| entry.char_idx);
-    }
+    let slots = written_slots(para);
     storage
         .bytes(std::mem::size_of_val(slots.as_slice()))
         .map_err(xml_error)?;
@@ -2635,15 +2619,77 @@ where
     ))
 }
 
-/// 글자 사이에 주인 없는 자리가 있어 컨트롤이 어느 틈의 것인지 모르는가. 읽지 못한 컨트롤이 어느 쪽인지 가릴 수 없으므로
-/// 글을 끊지 않고 컨트롤을 글 뒤에 낸다. 필드가 있는 문단은 표지가 글을 감싸므로 놓인 자리를 그대로 쓴다.
-fn gap_owner_is_unknown(para: &Paragraph, faults: &[StreamFault]) -> bool {
+/// 문단의 자리를 HWPX 에 쓰는 차례로.
+fn written_slots(para: &Paragraph) -> Vec<StreamEntry> {
+    let mut faults = Vec::new();
+    let mut slots = para.stream_slots(&mut faults);
+    let definition = |entry: &StreamEntry| {
+        matches!(entry.slot, StreamSlot::Control(ci) if matches!(
+            para.controls[ci],
+            Control::SectionDef(_) | Control::ColumnDef(_)
+        ))
+    };
     let last = para.char_offsets.last().copied().unwrap_or(0);
-    para.field_ranges.is_empty()
-        && para.orphan_field_ends.is_empty()
-        && (faults.iter()).any(
-            |fault| matches!(*fault, StreamFault::Hole(pos, width) if pos < last && width >= 8),
-        )
+    let hole = (faults.iter())
+        .any(|fault| matches!(*fault, StreamFault::Hole(pos, width) if pos < last && width >= 8));
+    // 글자 사이에 주인 없는 자리가 있으면 컨트롤이 어느 틈의 것인지 모른다. 글을 끊지 않고 글 뒤에 낸다. 필드는 글을
+    // 감싸므로 읽을 때 안 시작 글자 앞에 두고, 그 문단의 다른 컨트롤은 놓인 자리를 그대로 쓴다.
+    if hole && para.field_ranges.is_empty() && para.orphan_field_ends.is_empty() {
+        let (end, pos) = (para.text.chars().count(), para.stream_len());
+        for entry in &mut slots {
+            if matches!(entry.slot, StreamSlot::Control(_))
+                && !entry.owns_char
+                && !definition(entry)
+            {
+                (entry.char_idx, entry.pos) = (end, pos);
+            }
+        }
+        slots.sort_by_key(|entry| entry.char_idx);
+    } else if hole {
+        seat_field_begins(para, &mut slots);
+    }
+    // 한글은 문단 첫머리의 제목 차례 표시를 구역·단 정의 뒤에 글과 함께 쓴다. 표시가 앞에 온 문서도 그렇게 다시 쓴다.
+    let head = (slots.iter())
+        .take_while(|e| {
+            e.char_idx == 0 && (definition(e) || matches!(e.slot, StreamSlot::TitleMark(_)))
+        })
+        .count();
+    let head = &mut slots[..head];
+    if head.iter().any(|e| {
+        matches!(e.slot, StreamSlot::Control(ci) if matches!(para.controls[ci], Control::SectionDef(_)))
+    }) {
+        let positions: Vec<u32> = head.iter().map(|entry| entry.pos).collect();
+        head.sort_by_key(|entry| !definition(entry));
+        for (entry, pos) in head.iter_mut().zip(positions) {
+            entry.pos = pos;
+        }
+    }
+    slots
+}
+
+/// 앞쪽의 주인 없는 자리를 차지한 필드 시작을 `start_char_idx` 글자 앞 틈으로 옮긴다.
+fn seat_field_begins(para: &Paragraph, slots: &mut Vec<StreamEntry>) {
+    for (index, range) in para.field_ranges.iter().enumerate() {
+        let (control, start) = (range.control_idx, range.start_char_idx);
+        let Some(from) = (slots.iter())
+            .position(|e| e.slot == StreamSlot::Control(control) && e.char_idx < start)
+        else {
+            continue;
+        };
+        let mut entry = slots.remove(from);
+        let to = (slots.iter())
+            .position(|e| {
+                e.char_idx > start
+                    || (e.char_idx == start
+                        && (e.slot == StreamSlot::FieldEnd(index)
+                            || matches!(e.slot, StreamSlot::Control(ci) if ci > control)))
+            })
+            .unwrap_or(slots.len());
+        let next = (slots.get(to).filter(|e| e.char_idx == start))
+            .map_or_else(|| para.gap_end(start), |e| e.pos);
+        (entry.char_idx, entry.pos) = (start, next.saturating_sub(8));
+        slots.insert(to, entry);
+    }
 }
 
 /// 저장 lineseg 의 좌표를 그대로 내도 되는지 가리는 자리 수.

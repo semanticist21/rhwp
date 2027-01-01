@@ -133,6 +133,25 @@ fn title_marks_roundtrip_without_moving_text_or_bookmark() {
     }
 }
 
+/// 구역 첫머리에 넣은 표시는 한컴 저장본처럼 구역·단 정의 뒤에 놓이고, 저장했다 열어도 그 자리다.
+#[test]
+fn a_title_mark_at_the_start_of_a_section_stays_behind_its_definitions() {
+    let mut doc = lines(&["제목"]);
+    assert!(doc.insert_title_mark_native(0, 0, 0, false).unwrap());
+    let place = |doc: &DocumentCore| {
+        let p = &doc.document().sections[0].paragraphs[0];
+        (p.char_offsets.clone(), p.title_marks[0].pos)
+    };
+    let want = (vec![24, 25], 16);
+    assert_eq!(place(&doc), want);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        assert_eq!(place(&DocumentCore::from_bytes(&bytes).unwrap()), want);
+    }
+}
+
 #[test]
 fn title_marks_keep_their_place_next_to_number_slots_and_field_ends() {
     use rhwp::model::control::AutoNumberType;

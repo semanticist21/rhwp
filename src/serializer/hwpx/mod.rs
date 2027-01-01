@@ -1810,6 +1810,91 @@ mod tests {
         );
     }
 
+    /// 문단 하나짜리 문서를 HWPX로 저장했다가 다시 연 그 문단과 구역 XML.
+    fn saved_paragraph(
+        para: crate::model::paragraph::Paragraph,
+    ) -> (crate::model::paragraph::Paragraph, String) {
+        let mut doc = Document::default();
+        doc.sections.push(crate::model::document::Section {
+            paragraphs: vec![para],
+            ..Default::default()
+        });
+        let bytes = serialize_hwpx(&doc).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        let mut part = archive.by_name("Contents/section0.xml").unwrap();
+        std::io::Read::read_to_string(&mut part, &mut xml).unwrap();
+        let mut reopened = crate::parser::hwpx::parse_hwpx(&bytes).unwrap();
+        (reopened.sections[0].paragraphs.remove(0), xml)
+    }
+
+    /// 링크 앞에 주인 없는 자리가 있어도 링크는 읽을 때 감싼 글만 감싼다. 시작을 첫 빈자리에 두면 한 글자 넓어진다.
+    #[test]
+    fn a_link_behind_an_unowned_gap_keeps_its_text() {
+        use crate::model::control::{Control, Field, FieldType};
+        use crate::model::paragraph::{FieldRange, Paragraph};
+        let (saved, xml) = saved_paragraph(Paragraph {
+            text: "가나다라".into(),
+            char_offsets: vec![0, 9, 18, 19],
+            char_count: 29,
+            controls: vec![Control::Field(Field {
+                field_type: FieldType::Hyperlink,
+                field_id: 7,
+                command: "https\\://example.com;1;0;0;".into(),
+                ..Default::default()
+            })],
+            field_ranges: vec![FieldRange {
+                start_char_idx: 2,
+                end_char_idx: 4,
+                control_idx: 0,
+                end_pos: 20,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(saved.text, "가나다라");
+        let range = &saved.field_ranges[0];
+        assert_eq!((range.start_char_idx, range.end_char_idx), (2, 4), "{xml}");
+    }
+
+    /// 한컴 2024는 표시가 구역 정의보다 앞에 온 문서도 열지만, 저장할 때는 표시를 두 정의 뒤에 글과 함께 쓴다.
+    #[test]
+    fn a_title_mark_before_the_section_head_is_written_behind_it() {
+        use crate::model::control::Control;
+        use crate::model::paragraph::{Paragraph, TitleMark};
+        let definitions = [
+            Control::SectionDef(Default::default()),
+            Control::ColumnDef(Default::default()),
+        ];
+        for column_first in [false, true] {
+            let mut controls = definitions.to_vec();
+            if column_first {
+                controls.reverse();
+            }
+            let (saved, xml) = saved_paragraph(Paragraph {
+                text: "제목".into(),
+                char_offsets: vec![24, 25],
+                char_count: 27,
+                controls,
+                title_marks: vec![TitleMark {
+                    char_idx: 0,
+                    ignore: true,
+                    pos: 0,
+                }],
+                ..Default::default()
+            });
+            let at = |tag: &str| xml.find(tag).unwrap_or_else(|| panic!("{tag}: {xml}"));
+            assert!(at("<hp:secPr ") < at("<hp:titleMark "), "{xml}");
+            assert!(at("<hp:colPr ") < at("<hp:titleMark "), "{xml}");
+            assert_eq!(at("<hp:colPr ") < at("<hp:secPr "), column_first, "{xml}");
+            assert_eq!((saved.text.as_str(), saved.title_marks.len()), ("제목", 1));
+            assert_eq!(
+                (saved.title_marks[0].char_idx, saved.title_marks[0].pos),
+                (0, 16)
+            );
+        }
+    }
+
     /// 한컴 편집기가 만든 hwp 샘플(`samples/equation-lim.hwp`)의 수식 IR이
     /// HWPX 직렬화 → 재파싱 사이클에서 의미를 잃지 않는지 검증한다.
     ///
