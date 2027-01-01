@@ -1116,7 +1116,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
     // text 문자열 내 문자 수 (바이트가 아닌 char 카운트)
     let mut char_count: usize = 0;
     // 현재 열린 필드 범위 스택 (중첩 필드 지원)
-    let mut field_stack: Vec<(usize, usize)> = Vec::new(); // (start_char_idx, control_idx)
+    let mut field_stack: Vec<(usize, usize, u32)> = Vec::new(); // (start_char_idx, control_idx, kind)
 
     while pos + 1 < data.len() {
         let code_unit_pos = (pos / 2) as u32; // UTF-16 코드 유닛 인덱스
@@ -1160,11 +1160,16 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
             // 확장/인라인 컨트롤 문자: 8 code unit = 16바이트
             if ch == 0x0003 {
                 // FIELD_BEGIN: 확장 컨트롤 → controls[]에 대응
-                field_stack.push((char_count, ctrl_idx));
+                field_stack.push((char_count, ctrl_idx, field_marker_kind(data, pos)));
                 ctrl_idx += 1;
             } else if ch == 0x0004 {
                 // FIELD_END: 인라인 컨트롤 → controls[]에 대응하지 않음
-                if let Some((start_idx, field_ctrl_idx)) = field_stack.pop() {
+                let kind = field_marker_kind(data, pos);
+                let open = match kind {
+                    0 => field_stack.len().checked_sub(1),
+                    _ => field_stack.iter().rposition(|&(_, _, begin)| begin == kind),
+                };
+                if let Some((start_idx, field_ctrl_idx, _)) = open.map(|i| field_stack.remove(i)) {
                     // HWP5 는 인라인 개체도 char_count 를 전진시키므로(8유닛 슬롯)
                     // 텍스트 축 0길이가 곧 "안쪽이 비었다"를 뜻한다 — 별도 보정 불필요.
                     field_ranges.push(FieldRange {
@@ -1184,17 +1189,17 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                     //
                     // HWPX 파서는 이미 같은 것을 `orphan_field_ends` 로 보존한다
                     // (Task #1556). HWP5 쪽만 비어 있었다.
-                    orphan_field_ends.push(OrphanFieldEnd {
-                        char_idx: char_count,
-                        // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않는다
-                        // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가
-                        // 섹션을 훑어 채운다.
-                        begin_id_ref: 0,
-                        field_id: 0,
-                        begin_ctrl_id: 0,
-                        memo_index: 0,
-                        pos: code_unit_pos,
-                    });
+                    // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않고 종류만 싣는다
+                    // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가
+                    // 섹션을 훑어 id 를 채운다.
+                    let kind = field_marker_kind(data, pos);
+                    let number = memo_end_number(data, pos, kind);
+                    orphan_field_ends.push(loose_field_end(
+                        char_count,
+                        code_unit_pos,
+                        kind,
+                        number,
+                    ));
                 }
             } else if is_extended_only_ctrl_char(ch) {
                 // extended 컨트롤 (CTRL_HEADER 있음) → ctrl_idx 증가
@@ -1314,6 +1319,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
         nb_space_control,
         nb_space_control_indices,
         proof_memo_controls: Vec::new(),
+        memo_marks: Vec::new(),
     }
 }
 

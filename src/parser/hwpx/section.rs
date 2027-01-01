@@ -1301,15 +1301,14 @@ fn parse_paragraph_body(
                     .copied()
                     .unwrap_or((0, 0));
                 field_end_idx += 1;
-                let open =
-                    crate::parser::body_text::open_field_for_end(&field_stack, |&(_, idx)| {
-                        match para.controls.get(idx) {
-                            Some(Control::Field(f)) => {
-                                begin_id_ref != 0 && f.field_id == begin_id_ref
-                            }
-                            _ => false,
-                        }
-                    });
+                let open = crate::parser::body_text::open_field_for_end(
+                    &field_stack,
+                    begin_id_ref != 0,
+                    |&(_, idx)| match para.controls.get(idx) {
+                        Some(Control::Field(f)) => f.field_id == begin_id_ref,
+                        _ => false,
+                    },
+                );
                 if let Some((start_char_idx, begin_control_idx)) =
                     open.map(|i| field_stack.remove(i))
                 {

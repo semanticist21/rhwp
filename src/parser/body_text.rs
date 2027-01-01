@@ -55,6 +55,20 @@ struct ParaTextParts {
     nb_space_control_indices: Vec<usize>,
     /// 본문 시작 표시가 `%%mr`인 필드의 컨트롤 순번. 한글은 메모 고침표의 CTRL_HEADER를 메모처럼 `%unk`로 적는다.
     proof_memo_controls: Vec<usize>,
+    /// 메모(`%%me`·`%%mr`)의 시작과 끝 표지, 저장된 차례대로.
+    memo_marks: Vec<MemoMark>,
+}
+
+/// 메모의 시작이나 끝 표지 하나.
+struct MemoMark {
+    /// 8유닛 자리가 시작하는 스트림 위치.
+    pos: u32,
+    char_idx: usize,
+    kind: u32,
+    /// 시작 표지면 컨트롤 순번, 끝 표지면 `None`.
+    control: Option<usize>,
+    /// 끝 표지에 적힌 메모 번호.
+    number: u32,
 }
 
 /// BodyText 파싱 에러
@@ -284,9 +298,7 @@ fn assign_memo_paragraphs(
 /// 다른 문단에서 닫히는 필드의 종료 마커가 가질 종류와 번호. 메모는 메모 번호, 교정 부호는 순번이다.
 pub(crate) fn field_end_identity(field: &crate::model::control::Field) -> (u32, u32) {
     match field {
-        _ if field.is_memo() && memo_field_number(field) != 0 => {
-            (memo_marker_id(field), memo_field_number(field))
-        }
+        _ if field.is_memo() => (memo_marker_id(field), memo_field_number(field)),
         _ if field.is_numbered_proof_mark() => (field.ctrl_id, field.memo_index),
         _ => (field.ctrl_id, 0),
     }
@@ -350,7 +362,8 @@ fn assign_memo_in_shape(
 ///
 /// PARA_TEXT 의 종료 마커에는 짝 id 가 없어서(`04 00 6b 6c 63 09 01 00 …` — ctrl_id
 /// 자리에 필드 종류만) 문단 단위 파싱만으로는 알 수 없다. 섹션을 순서대로 훑으며
-/// 아직 닫히지 않은 필드를 쌓아 두고 연결한다.
+/// 아직 닫히지 않은 필드를 쌓아 두고, 종류(메모는 번호까지)가 같은 가장 안쪽 필드와 연결한다.
+/// 범위가 엇갈린 메모와 누름틀은 안쪽부터 닫히지 않는다.
 ///
 /// 매달린 참조(`beginIDRef="0"`)를 그대로 내보내면 **한글이 파일을 열지 못한다**
 /// (01752 실측). 짝을 못 찾은 종료 마커는 8유닛 슬롯만 지키고 id 는 0 으로 남긴다.
@@ -362,26 +375,32 @@ fn link_orphan_field_ends(paragraphs: &mut [Paragraph]) {
 
 /// [`link_orphan_field_ends`] 의 본체 — 열린 필드 스택을 밖에서 넘겨 이어 쓴다.
 ///
-/// **짝을 이미 채운 종료 마커에서도 스택을 pop 한다.** HWP5 종료 마커에는 짝 id 가 없어
-/// 순서만이 짝이므로, 이미 이은 마커를 건너뛰면 그 짝이 스택에 남아 뒤에 오는 마커가
-/// **엉뚱한 필드를 닫는다**. 채우기만 조건부로 한다.
+/// **짝을 이미 채운 종료 마커에서도 그 필드를 스택에서 뺀다.** 이미 이은 마커를 건너뛰면
+/// 그 짝이 스택에 남아 뒤에 오는 마커가 **엉뚱한 필드를 닫는다**. 채우기만 조건부로 한다.
 fn link_orphan_field_ends_with(
     paragraphs: &mut [Paragraph],
     open_fields: &mut Vec<(u32, u32, u32)>,
 ) {
     let close = |end: &mut OrphanFieldEnd, open_fields: &mut Vec<(u32, u32, u32)>| {
-        let Some((id, ctrl_id, memo_index)) = open_fields.pop() else {
+        let at = open_field_for_end(
+            open_fields,
+            end.begin_id_ref != 0 || end.begin_ctrl_id != 0,
+            |&(id, ctrl_id, memo_index)| {
+                if end.begin_id_ref != 0 {
+                    return id == end.begin_id_ref;
+                }
+                (ctrl_id ^ end.begin_ctrl_id) & 0x00ff_ffff == 0
+                    && same_memo(memo_index, end.memo_index)
+            },
+        );
+        let Some((id, ctrl_id, memo_index)) = at.map(|at| open_fields.remove(at)) else {
             return;
         };
         if end.begin_id_ref == 0 {
             end.begin_id_ref = id;
         }
-        // Non-memo multi-paragraph fields need this to write their closing
-        // marker at all; HWPX already carries beginIDRef, so it must be set
-        // even when the id was present.
-        if end.begin_ctrl_id == 0 {
-            end.begin_ctrl_id = ctrl_id;
-        }
+        // 마커에 적힌 종류는 낮은 3바이트뿐이라 짝 필드의 것을 쓴다.
+        end.begin_ctrl_id = ctrl_id;
         if memo_index != 0 && end.memo_index == 0 {
             end.memo_index = memo_index;
         }
@@ -566,6 +585,7 @@ fn parse_paragraph_with_lines(
     let mut para = parse_para_header(&records[0].data);
     let base_level = records[0].level;
     let mut proof_memo_controls = Vec::new();
+    let mut memo_marks = Vec::new();
 
     let mut i = 1;
     while i < records.len() {
@@ -595,6 +615,7 @@ fn parse_paragraph_with_lines(
                 para.title_marks = parts.title_marks;
                 para.orphan_field_ends = parts.orphan_field_ends;
                 proof_memo_controls = parts.proof_memo_controls;
+                memo_marks = parts.memo_marks;
                 para.has_para_text = true;
                 // [#5174] 묶음 빈칸 표기 출처는 **텍스트 축이 권위**다. PARA_HEADER 가 비트
                 // 30 을 빠뜨린 문단이 한컴 원본에도 있어(오라클 실측 9경로), 헤더만 믿으면
@@ -721,8 +742,84 @@ fn parse_paragraph_with_lines(
         i += 1;
     }
 
+    pair_memo_ends(&mut para, &memo_marks);
     para.import_markpen_range_tags();
     Ok(para)
+}
+
+/// 메모의 끝을 번호가 같은 메모와 잇는다. 메모의 번호는 CTRL_HEADER에 있어 PARA_TEXT만 읽을 때는 종류까지만 견준다.
+/// 한컴은 답글이 달린 메모를 안쪽부터 닫지 않는다(`tests/fixtures/memo_hancom/reply.hwp`).
+fn pair_memo_ends(para: &mut Paragraph, marks: &[MemoMark]) {
+    if marks.iter().all(|mark| mark.control.is_some()) {
+        return;
+    }
+    let number = |control: usize| match para.controls.get(control) {
+        Some(Control::Field(field)) => memo_field_number(field),
+        _ => 0,
+    };
+    let mut open: Vec<(&MemoMark, usize)> = Vec::new();
+    let (mut ranges, mut loose) = (Vec::new(), Vec::new());
+    for mark in marks {
+        if let Some(control) = mark.control {
+            open.push((mark, control));
+            continue;
+        }
+        let begin = open_field_for_end(&open, true, |&(begin, control)| {
+            begin.kind == mark.kind && same_memo(number(control), mark.number)
+        });
+        if let Some((begin, control_idx)) = begin.map(|at| open.remove(at)) {
+            ranges.push(FieldRange {
+                start_char_idx: begin.char_idx,
+                end_char_idx: mark.char_idx,
+                control_idx,
+                end_field_id: 0,
+                end_pos: mark.pos,
+            });
+        } else {
+            loose.push(loose_field_end(
+                mark.char_idx,
+                mark.pos,
+                mark.kind,
+                mark.number,
+            ));
+        }
+    }
+    let is_memo = |control: usize| marks.iter().any(|mark| mark.control == Some(control));
+    para.field_ranges
+        .retain(|range| !is_memo(range.control_idx));
+    para.field_ranges.extend(ranges);
+    para.field_ranges.sort_by_key(|range| range.end_pos);
+    let is_memo = |pos: u32| marks.iter().any(|m| m.control.is_none() && m.pos == pos);
+    para.orphan_field_ends.retain(|end| !is_memo(end.pos));
+    para.orphan_field_ends.extend(loose);
+    para.orphan_field_ends.sort_by_key(|end| end.pos);
+}
+
+/// 메모 번호가 같은가. 0은 번호가 없다는 뜻이라 가리지 않는다.
+fn same_memo(begin: u32, end: u32) -> bool {
+    begin == end || begin == 0 || end == 0
+}
+
+/// 짝 시작 표지가 이 문단에 없는 끝 표지. 짝의 id는 적혀 있지 않아 `link_orphan_field_ends`가 구역을 훑어 채운다.
+/// 종류는 적혀 있으므로 짝을 찾지 못해도 HWP5로 저장할 때 그대로 다시 쓴다.
+fn loose_field_end(char_idx: usize, pos: u32, kind: u32, memo_index: u32) -> OrphanFieldEnd {
+    OrphanFieldEnd {
+        char_idx,
+        begin_id_ref: 0,
+        field_id: 0,
+        begin_ctrl_id: if kind == 0 {
+            0
+        } else {
+            u32::from(b'%') << 24 | kind
+        },
+        memo_index,
+        pos,
+    }
+}
+
+/// 메모 본문 표지의 종류인가(`field_marker_kind`).
+fn is_memo_kind(kind: u32) -> bool {
+    [tags::FIELD_MEMO, tags::FIELD_PROOFREADING_CHANGE].contains(&(u32::from(b'%') << 24 | kind))
 }
 
 /// 그림 헤더와 구성 요소에 같은 ParameterSet이 있어도 각 소유자의 레코드를 보존한다.
@@ -861,6 +958,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
     let mut nb_space_control = false;
     let mut nb_space_control_indices = Vec::new();
     let mut proof_memo_controls = Vec::new();
+    let mut memo_marks = Vec::new();
     let mut pos = 0;
     // 확장 컨트롤(extended) 카운터 → controls[] 인덱스와 1:1 대응
     let mut ctrl_idx: usize = 0;
@@ -951,12 +1049,32 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                 if kind == tags::FIELD_PROOFREADING_CHANGE & 0x00ff_ffff {
                     proof_memo_controls.push(ctrl_idx);
                 }
+                if is_memo_kind(kind) {
+                    memo_marks.push(MemoMark {
+                        pos: code_unit_pos,
+                        char_idx: char_count,
+                        kind,
+                        control: Some(ctrl_idx),
+                        number: 0,
+                    });
+                }
                 field_stack.push((char_count, ctrl_idx, kind));
                 ctrl_idx += 1;
             } else if ch == 0x0004 {
                 // FIELD_END: 인라인 컨트롤 → controls[]에 대응하지 않음
                 let kind = field_marker_kind(data, pos);
-                let open = open_field_for_end(&field_stack, |&(_, _, begin)| begin == kind);
+                let number = memo_end_number(data, pos, kind);
+                if is_memo_kind(kind) {
+                    memo_marks.push(MemoMark {
+                        pos: code_unit_pos,
+                        char_idx: char_count,
+                        kind,
+                        control: None,
+                        number,
+                    });
+                }
+                let open =
+                    open_field_for_end(&field_stack, kind != 0, |&(_, _, begin)| begin == kind);
                 if let Some((start_idx, field_ctrl_idx, _)) = open.map(|i| field_stack.remove(i)) {
                     // HWP5 는 인라인 개체도 char_count 를 전진시키므로(8유닛 슬롯)
                     // 텍스트 축 0길이가 곧 "안쪽이 비었다"를 뜻한다 — 별도 보정 불필요.
@@ -977,17 +1095,12 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                     //
                     // HWPX 파서는 이미 같은 것을 `orphan_field_ends` 로 보존한다
                     // (Task #1556). HWP5 쪽만 비어 있었다.
-                    orphan_field_ends.push(OrphanFieldEnd {
-                        char_idx: char_count,
-                        // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않는다
-                        // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가
-                        // 섹션을 훑어 채운다.
-                        begin_id_ref: 0,
-                        field_id: 0,
-                        begin_ctrl_id: 0,
-                        memo_index: 0,
-                        pos: code_unit_pos,
-                    });
+                    orphan_field_ends.push(loose_field_end(
+                        char_count,
+                        code_unit_pos,
+                        kind,
+                        number,
+                    ));
                 }
             } else if is_extended_only_ctrl_char(ch) {
                 // extended 컨트롤 (CTRL_HEADER 있음) → ctrl_idx 증가
@@ -1131,6 +1244,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
         nb_space_control,
         nb_space_control_indices,
         proof_memo_controls,
+        memo_marks,
     }
 }
 
@@ -1154,17 +1268,29 @@ fn field_marker_kind(data: &[u8], pos: usize) -> u32 {
     }
 }
 
+/// 메모의 끝 표지에 적힌 메모 번호(여섯째·일곱째 유닛). 다른 필드의 끝이면 0이다.
+fn memo_end_number(data: &[u8], pos: usize, kind: u32) -> u32 {
+    match data.get(pos + 10..pos + 14) {
+        Some(&[a, b, c, d]) if is_memo_kind(kind) => u32::from_le_bytes([a, b, c, d]),
+        _ => 0,
+    }
+}
+
 /// 필드 끝이 닫는 열린 필드의 스택 자리.
 ///
-/// 맨 위 필드가 끝과 맞지 않고 그 아래에 맞는 필드가 있을 때만 그 필드를 닫는다.
-/// 엇갈린 두 필드(하이퍼링크 1..3, 메모 2..4)의 끝을 서로 바꿔 갖지 않게 한다.
-/// 맞는 필드가 없으면 지금처럼 맨 위 필드를 닫는다.
-pub(crate) fn open_field_for_end<T>(stack: &[T], closes: impl Fn(&T) -> bool) -> Option<usize> {
-    let top = stack.len().checked_sub(1)?;
-    if closes(&stack[top]) {
-        return Some(top);
+/// 끝이 짝을 가리키면(`named`) 맞는 필드 가운데 가장 안쪽 것만 닫는다. 맞는 필드가 없으면 짝이 앞 문단에 있는 끝이라
+/// 아무것도 닫지 않는다. 안쪽 필드를 닫으면 엇갈린 두 필드가 끝을 서로 바꿔 갖는다. 끝이 짝을 가리키지 않으면 가장 안쪽
+/// 필드를 닫는다.
+pub(crate) fn open_field_for_end<T>(
+    stack: &[T],
+    named: bool,
+    closes: impl Fn(&T) -> bool,
+) -> Option<usize> {
+    if named {
+        stack.iter().rposition(closes)
+    } else {
+        stack.len().checked_sub(1)
     }
-    Some(stack.iter().rposition(closes).unwrap_or(top))
 }
 
 /// 16바이트 컨트롤 문자 여부 (8 code unit 차지)
