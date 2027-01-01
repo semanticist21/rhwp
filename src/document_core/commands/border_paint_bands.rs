@@ -318,11 +318,7 @@ fn error() -> HwpError {
     HwpError::RenderError("연속 실선 경계 띠의 구조 편집 범위를 표현할 수 없습니다".into())
 }
 pub(super) fn append(p: &mut Paragraph, c: Control) {
-    let mut positions = p.logical_control_positions();
-    positions.push(p.text.chars().count());
-    p.controls.push(c);
-    p.control_mask |= 0x800;
-    p.rebuild_char_offsets(&positions);
+    p.insert_control(p.controls.len(), p.text.chars().count(), c);
 }
 fn rectangle(
     id: u32,

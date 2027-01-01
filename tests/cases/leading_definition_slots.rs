@@ -186,11 +186,13 @@ fn definition_insertion_preserves_empty_field_and_title_slots() {
         ],
         field_ranges: vec![FieldRange {
             control_idx: 0,
+            end_pos: 8,
             ..Default::default()
         }],
         title_marks: vec![TitleMark {
             char_idx: 0,
             ignore: false,
+            pos: 16,
         }],
         ..Paragraph::new_empty()
     });

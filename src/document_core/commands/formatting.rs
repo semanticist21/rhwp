@@ -3157,13 +3157,7 @@ impl DocumentCore {
                 // 글자 위치 0의 자동 번호 앞에 둔다 — 뒤에 두면 번호와 자리표가 갈라진다(#9982).
                 let insert_idx =
                     crate::document_core::helpers::inline_control_insert_index(para, 0);
-                para.align_ctrl_data_records();
-                para.controls.insert(insert_idx, Control::PageHide(ph));
-                para.ctrl_data_records.insert(insert_idx, None);
-                para.shift_for_inline_control_insert(insert_idx, 0);
-                para.char_count += 8;
-                para.control_mask |= 1u32 << 0x0015;
-                para.has_para_text = true;
+                para.insert_control(insert_idx, 0, Control::PageHide(ph));
                 self.shift_active_field_for_control_insert(section_idx, para_idx, insert_idx);
             }
         }
@@ -3322,13 +3316,7 @@ impl DocumentCore {
             };
             let insert_idx =
                 crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
-            paragraph.align_ctrl_data_records();
-            paragraph.controls.insert(insert_idx, Control::PageHide(ph));
-            paragraph.ctrl_data_records.insert(insert_idx, None);
-            paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-            paragraph.char_count += 8;
-            paragraph.control_mask |= 1u32 << 0x0015;
-            paragraph.has_para_text = true;
+            paragraph.insert_control(insert_idx, char_offset, Control::PageHide(ph));
             if cell_path.is_empty() {
                 self.shift_active_field_for_control_insert(section_idx, para_idx, insert_idx);
             }

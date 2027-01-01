@@ -71,6 +71,7 @@ fn field(p: &mut Paragraph, id: u32) {
         start_char_idx: 0,
         end_char_idx: p.text.chars().count(),
         control_idx: 0,
+        end_pos: 8 + p.text.encode_utf16().count() as u32,
         ..Default::default()
     });
     let mut offset = 8;

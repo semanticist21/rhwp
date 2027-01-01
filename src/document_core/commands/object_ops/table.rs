@@ -1416,39 +1416,13 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
         let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
 
-        // controls에 표 추가
-        let ctrl_idx = para.controls.len();
-        para.controls.push(Control::Table(Box::new(table)));
-        para.ctrl_data_records.push(None);
-
-        // char_offsets에 8 UTF-16 코드유닛 갭 삽입
-        // 확장 제어문자는 8 코드유닛을 차지
-        let insert_utf16_pos = if char_offset < para.char_offsets.len() {
-            para.char_offsets[char_offset]
-        } else if !para.char_offsets.is_empty() {
-            let last_idx = para.char_offsets.len() - 1;
-            let last_char_len = para
-                .text
-                .chars()
-                .nth(last_idx)
-                .map(|c| c.len_utf16() as u32)
-                .unwrap_or(1);
-            para.char_offsets[last_idx] + last_char_len
+        // 글자 없는 문단에서는 `char_offset`이 개체 사이를 가리지 못하므로 있던 개체 뒤에 놓는다.
+        let ctrl_idx = if para.text.is_empty() {
+            para.controls.len()
         } else {
-            0
+            crate::document_core::helpers::inline_control_insert_index(para, char_offset)
         };
-
-        // 이후 char_offsets를 8만큼 shift
-        for offset in para.char_offsets.iter_mut() {
-            if *offset >= insert_utf16_pos {
-                *offset += 8;
-            }
-        }
-
-        para.shift_position_metadata_for_stream_insertion(insert_utf16_pos, 8);
-
-        // char_count 갱신 (확장 제어문자 8 + 기존)
-        para.char_count += 8;
+        para.insert_control(ctrl_idx, char_offset, Control::Table(Box::new(table)));
 
         // 실제 줄 나눔은 글자/표 순서와 가용 폭을 함께 소비한다. 최초 줄의 높이만
         // 바꾸면 앞 글자도 표 줄에 귀속되고 뒤 문단의 오래된 vpos가 리셋처럼 남는다.

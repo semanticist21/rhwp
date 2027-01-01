@@ -346,3 +346,39 @@ fn drifting_stored_column_edges_still_equalize_on_the_drawn_grid() {
         check(&DocumentCore::from_bytes(&bytes).unwrap(), format);
     }
 }
+
+/// 쪽에서 나뉜 셀은 화면 조각 높이의 합으로 잰다. 한컴 12.30은 본문 38줄 아래 2×2 표의 여덟 줄 셀이 두 쪽으로 나뉜
+/// 채로 셀 높이를 같게 하면 모든 셀에 12164를 적는다. 나누지 않은 내용 높이는 12482다.
+#[test]
+fn a_cell_split_over_pages_counts_its_drawn_pieces() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    for para in 0..37 {
+        core.insert_text_native(0, para, 0, "본문").unwrap();
+        core.split_paragraph_native(0, para, 2, None).unwrap();
+    }
+    core.insert_text_native(0, 37, 0, "본문").unwrap();
+    let created: serde_json::Value =
+        serde_json::from_str(&core.create_table_native(0, 37, 2, 2, 2).unwrap()).unwrap();
+    let para = created["paraIdx"].as_u64().unwrap() as usize;
+    let control = created["controlIdx"].as_u64().unwrap() as usize;
+    for line in 0..8 {
+        core.insert_text_in_cell_native(0, para, control, 0, line, 0, "칸 글")
+            .unwrap();
+        if line < 7 {
+            core.split_paragraph_in_cell_native(0, para, control, 0, line, 3, None)
+                .unwrap();
+        }
+    }
+    core.equalize_table_cell_sizes_native(0, para, control, (0, 0, 1, 1), CellSizeAxis::Height)
+        .unwrap();
+    for cell in &table_at(&core, para).cells {
+        assert!(
+            (i64::from(cell.height) - 12164).abs() <= 8,
+            "({}, {}) {}",
+            cell.row,
+            cell.col,
+            cell.height
+        );
+    }
+}

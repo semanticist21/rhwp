@@ -175,12 +175,7 @@ impl DocumentCore {
         // 그림은 확장 제어문자 8칸을 차지한다. 그 자리를 char_offsets 의 갭으로 남겨야
         // control_text_positions 가 그림을 글 사이에 되짚는다.
         for (char_idx, control) in objects {
-            para.shift_for_inline_control_insert(para.controls.len(), char_idx);
-            para.char_count += 8;
-            para.controls.push(control);
-            para.ctrl_data_records.push(None);
-            para.control_mask |= 0x0000_0800;
-            para.has_para_text = true;
+            para.insert_control(para.controls.len(), char_idx, control);
         }
     }
 

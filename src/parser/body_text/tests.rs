@@ -929,6 +929,7 @@ fn title_mark_is_preserved_as_eight_unit_slot() {
         vec![TitleMark {
             char_idx: 0,
             ignore: true,
+            ..Default::default()
         }]
     );
 }
@@ -955,6 +956,7 @@ fn title_mark_ignore_off_variant_is_distinguished() {
         vec![TitleMark {
             char_idx: 1,
             ignore: false,
+            pos: 1,
         }],
         "글자 뒤에 붙은 표시도 위치가 남아야 한다"
     );
@@ -1027,11 +1029,11 @@ fn orphan_field_end_links_to_the_open_field_id() {
         text: "나".to_string(),
         orphan_field_ends: vec![OrphanFieldEnd {
             char_idx: 1,
-            control_count: 0,
             begin_id_ref: 0,
             field_id: 0,
             begin_ctrl_id: 0,
             memo_index: 0,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -1062,17 +1064,17 @@ fn field_closed_in_its_own_paragraph_is_not_left_open() {
         end_char_idx: 1,
         control_idx: 0,
         end_field_id: 0,
-        inner_slot_count: 0,
+        ..Default::default()
     });
 
     let stray = Paragraph {
         orphan_field_ends: vec![OrphanFieldEnd {
             char_idx: 0,
-            control_count: 0,
             begin_id_ref: 0,
             field_id: 0,
             begin_ctrl_id: 0,
             memo_index: 0,
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -1170,7 +1172,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                         end_char_idx: char_count,
                         control_idx: field_ctrl_idx,
                         end_field_id: 0,
-                        inner_slot_count: ctrl_idx.saturating_sub(field_ctrl_idx + 1),
+                        end_pos: code_unit_pos,
                     });
                 } else {
                     // 짝 FIELD_BEGIN 이 **앞 문단**에 있는 다단락 필드의 종료 마커.
@@ -1184,7 +1186,6 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                     // (Task #1556). HWP5 쪽만 비어 있었다.
                     orphan_field_ends.push(OrphanFieldEnd {
                         char_idx: char_count,
-                        control_count: ctrl_idx,
                         // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않는다
                         // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가
                         // 섹션을 훑어 채운다.
@@ -1192,6 +1193,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                         field_id: 0,
                         begin_ctrl_id: 0,
                         memo_index: 0,
+                        pos: code_unit_pos,
                     });
                 }
             } else if is_extended_only_ctrl_char(ch) {
@@ -1215,10 +1217,12 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                     tags::CTRL_TITLE_MARK_IGNORE_ON => title_marks.push(TitleMark {
                         char_idx: char_count,
                         ignore: true,
+                        pos: code_unit_pos,
                     }),
                     tags::CTRL_TITLE_MARK_IGNORE_OFF => title_marks.push(TitleMark {
                         char_idx: char_count,
                         ignore: false,
+                        pos: code_unit_pos,
                     }),
                     _ => {}
                 }
@@ -1318,22 +1322,22 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
 /// HWP 5.0 제어 문자 분류 (표 6):
 ///   extended: 1-3, 11-12, 14-18, 21-23
 ///   inline: 4-9, 19-20
-fn title_mark_key(m: &TitleMark) -> (usize, bool) {
-    (m.char_idx, m.ignore)
+fn title_mark_key(m: &TitleMark) -> (usize, bool, u32) {
+    (m.char_idx, m.ignore, m.pos)
 }
 
 fn orphan_end_key(o: &OrphanFieldEnd) -> (usize, u32, u32, u32) {
-    (o.char_idx, o.begin_id_ref, o.field_id, o.begin_ctrl_id)
+    (o.char_idx, o.begin_id_ref, o.pos, o.begin_ctrl_id)
 }
 
 /// FieldRange 는 PartialEq 를 파생하지 않으므로 비교용 튜플로 사영한다.
-fn field_range_key(f: &FieldRange) -> (usize, usize, usize, u32, usize) {
+fn field_range_key(f: &FieldRange) -> (usize, usize, usize, u32, u32) {
     (
         f.start_char_idx,
         f.end_char_idx,
         f.control_idx,
         f.end_field_id,
-        f.inner_slot_count,
+        f.end_pos,
     )
 }
 

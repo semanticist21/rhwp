@@ -189,11 +189,11 @@ fn issue6868_hwp5_orphan_field_end_links_across_section_boundary() {
         let mut para = Paragraph::default();
         para.orphan_field_ends.push(OrphanFieldEnd {
             char_idx: 0,
-            control_count: 0,
             begin_id_ref: 0,
             field_id: 0,
             begin_ctrl_id: 0,
             memo_index: 0,
+            ..Default::default()
         });
         para
     }

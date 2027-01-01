@@ -108,10 +108,8 @@ fn check_reopened_link_operation(operation: LinkOperation<'_>) {
                         .collect();
                     assert_eq!(picture_positions(&saved, &target), expected_anchors);
                     let para = target_paragraph(&saved, &target);
-                    assert!(para
-                        .field_ranges
-                        .iter()
-                        .all(|range| range.inner_slot_count == 0));
+                    assert!((0..para.field_ranges.len())
+                        .all(|range| para.controls_within(range).is_empty()));
                     let links = saved.hyperlinks_native(&target).unwrap();
                     assert_eq!(links[0], original_link);
                     assert_eq!(para.text, TEXT.replace("Newer", label));
@@ -243,11 +241,10 @@ fn check_cross_format_roundtrips(anchor_cases: &[&[usize]]) {
                 let verify = |doc: &DocumentCore| {
                     assert_eq!(picture_positions(doc, &target), anchors);
                     assert_eq!(target_paragraph(doc, &target).text, TEXT);
+                    let para = target_paragraph(doc, &target);
                     assert!(
-                        target_paragraph(doc, &target)
-                            .field_ranges
-                            .iter()
-                            .all(|field| field.inner_slot_count == 0),
+                        (0..para.field_ranges.len())
+                            .all(|range| para.controls_within(range).is_empty()),
                         "a boundary picture must remain outside the text hyperlink"
                     );
                     let after = doc.hyperlinks_native(&target).unwrap();

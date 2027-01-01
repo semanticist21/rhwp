@@ -555,7 +555,13 @@ fn controls_inserted_right_before_protected_text_stay_outside() {
                 let range = range_of(core, FieldType::PrivateInfoSecurity);
                 let added = body(core).controls.iter().position(is_added).unwrap();
                 assert!(added < range.control_idx, "{case} {format}");
-                assert_eq!(range.inner_slot_count, 0, "{case} {format}");
+                let index = (body(core).field_ranges.iter())
+                    .position(|r| r.control_idx == range.control_idx)
+                    .unwrap();
+                assert!(
+                    body(core).controls_within(index).is_empty(),
+                    "{case} {format}"
+                );
             };
             check(&core, "편집");
             for (format, bytes) in [

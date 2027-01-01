@@ -12,7 +12,7 @@ use crate::model::hyperlink::{
     LinkDestinationKind, LINK_TARGET_EQUATION, LINK_TARGET_FIGURE, LINK_TARGET_OUTLINE,
     LINK_TARGET_TABLE,
 };
-use crate::model::paragraph::{FieldRange, Paragraph};
+use crate::model::paragraph::{CharShapeRun, FieldRange, Paragraph};
 use crate::model::style::CharShapeMods;
 use crate::parser::tags;
 
@@ -170,7 +170,7 @@ struct LinkEditTarget {
     range_index: usize,
     control_index: usize,
     // The UTF-16 boundaries immediately after FIELD_BEGIN and FIELD_END.
-    picture_marker_ends: Option<(u32, u32)>,
+    beside_picture: bool,
 }
 
 impl DocumentCore {
@@ -681,26 +681,8 @@ impl DocumentCore {
             start,
             end,
         );
-        let end_raw = raw_boundary(&candidate, end);
-        let start_raw = raw_boundary(&candidate, start);
-        if let Some(tracking) = &mut candidate.tracking {
-            tracking.wrap(start_raw, end_raw, 8);
-        }
-        shift_axis(&mut candidate, end_raw, 8)?;
-        shift_axis(&mut candidate, start_raw, 8)?;
-        // 첫 글자의 모양은 링크의 시작 표지부터 적용한다. 구역·단 정의 뒤에서 시작하는 문단에서도 링크 앞에 친 글이
-        // 그 모양을 잇는다.
-        if start == 0 {
-            let mut shapes = candidate.char_shapes.iter_mut();
-            if let Some(shape) = shapes.find(|s| s.start_pos == start_raw + 8) {
-                shape.start_pos = start_raw;
-            }
-        }
-        for r in &mut candidate.field_ranges {
-            if r.control_idx >= insert_idx {
-                r.control_idx += 1;
-            }
-        }
+        let start_raw = candidate.control_insert_pos(insert_idx, start);
+        let end_raw = candidate.closing_pos(insert_idx, candidate.gap_start(end));
         let mut field = Field {
             field_type: FieldType::Hyperlink,
             command,
@@ -711,20 +693,22 @@ impl DocumentCore {
         };
         let tooltip = crate::model::hyperlink::tooltip(&field.command);
         sync_tooltip(&mut field, tooltip.as_deref());
-        candidate.controls.insert(insert_idx, Control::Field(field));
-        candidate
-            .ctrl_data_records
-            .resize(candidate.controls.len() - 1, None);
-        candidate.ctrl_data_records.insert(insert_idx, None);
-        candidate.field_ranges.push(FieldRange {
-            start_char_idx: start,
-            end_char_idx: end,
-            control_idx: insert_idx,
-            ..Default::default()
-        });
-        candidate
-            .field_ranges
-            .sort_by_key(|r| (r.start_char_idx, r.control_idx));
+        // 링크는 덮은 글의 기록을 나누지 않고 감싼다.
+        let mut tracking = candidate.tracking.take();
+        if let Some(tracking) = &mut tracking {
+            tracking.wrap(start_raw, end_raw, 8);
+        }
+        candidate.insert_field(insert_idx, start_raw, end_raw, field);
+        candidate.tracking = tracking;
+        candidate.invalidate_stored_text_partition();
+        // 첫 글자의 모양은 링크의 시작 표지부터 적용한다. 구역·단 정의 뒤에서 시작하는 문단에서도 링크 앞에 친 글이
+        // 그 모양을 잇는다.
+        if start == 0 {
+            let mut shapes = candidate.char_shapes.iter_mut();
+            if let Some(shape) = shapes.find(|s| s.start_pos == start_raw + 8) {
+                shape.start_pos = start_raw;
+            }
+        }
         if let Some(expected) = expected_positions {
             self.check_link_positions(
                 "insert",
@@ -989,13 +973,7 @@ impl DocumentCore {
                 "표시할 글자 안에 있는 다른 필드를 보존하면서 글을 바꿀 수 없습니다",
             ));
         }
-        let raw_start = raw_boundary(&candidate, start);
-        let shape = candidate
-            .char_shapes
-            .iter()
-            .rev()
-            .find(|s| s.start_pos <= raw_start)
-            .cloned();
+        let shape = candidate.char_shape_id_at(start);
         let new_len = text.chars().count();
         // 표시 글자 사이의 수식·그림은 같은 글자 뒤에 둔다. 글이 짧아지면 끝에서 멈춘다.
         let positions: Vec<usize> = candidate
@@ -1007,32 +985,39 @@ impl DocumentCore {
                 _ => at - (end - start) + new_len,
             })
             .collect();
-        // 먼저 삽입하여 빈 필드로 축소되는 중간 상태를 피한다.
+        let mut cuts: Vec<usize> = (candidate.slot_positions().into_iter())
+            .filter(|&at| start < at && at < end)
+            .chain([start])
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let chars: Vec<char> = text.chars().collect();
+        let empty_at = range.end_pos;
         let replaced = candidate.replaced_text(start, end - start);
-        candidate.insert_text_at(start, text);
-        candidate.delete_text_at(start + new_len, end - start);
-        candidate.keep_shared_marks(replaced, text);
-        // 경계 삽입의 일반 규칙이 이전 링크 끝까지 늘리지 않도록 정본에서 복원한다.
-        for (idx, original) in ranges.into_iter().enumerate() {
-            let mut adjusted = original;
-            if idx == range_idx
-                || (adjusted.start_char_idx <= start && adjusted.end_char_idx >= end)
-            {
-                adjusted.end_char_idx = adjusted.end_char_idx - (end - start) + new_len;
-            } else if adjusted.start_char_idx >= end {
-                adjusted.start_char_idx = adjusted.start_char_idx - (end - start) + new_len;
-                adjusted.end_char_idx = adjusted.end_char_idx - (end - start) + new_len;
+        // 개체로 나뉜 조각마다 뒤에서부터 새 글을 먼저 넣고 옛 글을 지운다. 먼저 지우면 링크가 비는 때가 생긴다.
+        let mut until = (end, new_len);
+        for at in cuts.into_iter().rev() {
+            let from = (at - start).min(new_len);
+            let piece: String = chars[from..until.1].iter().collect();
+            if !piece.is_empty() {
+                let pos = if start == end {
+                    empty_at
+                } else {
+                    candidate.char_offsets[at]
+                };
+                candidate.insert_text_at_stream(at, pos, &piece);
             }
-            candidate.field_ranges[idx] = adjusted;
+            candidate.delete_text_at(at + piece.chars().count(), until.0 - at);
+            until = (at, from);
         }
+        candidate.keep_shared_marks(replaced, text);
         if let Some(format) = &mut original_format {
             format.repeat_first(new_len);
         }
         if let Control::Field(f) = &mut candidate.controls[ctrl_idx] {
             f.hyperlink_format = original_format;
         }
-        candidate.rebuild_char_offsets(&positions);
-        if edit.picture_marker_ends.is_some() {
+        if edit.beside_picture {
             self.check_link_positions(
                 "edit",
                 target,
@@ -1042,12 +1027,17 @@ impl DocumentCore {
             );
         }
         // 새 글자는 기존 링크 첫 글자의 서식을 이어받는다.
-        if let Some(mut shape) = shape {
-            let new_start = raw_boundary(&candidate, start);
-            shape.start_pos = new_start;
-            candidate.char_shapes.retain(|s| s.start_pos != new_start);
-            candidate.char_shapes.push(shape);
-            candidate.char_shapes.sort_by_key(|s| s.start_pos);
+        if let Some(char_shape_id) = shape {
+            let (start_offset, end_offset) = (start, start + new_len);
+            candidate.restore_char_shape_runs(
+                start_offset,
+                end_offset,
+                &[CharShapeRun {
+                    start_offset,
+                    end_offset,
+                    char_shape_id,
+                }],
+            );
         }
         candidate.invalidate_stored_text_partition();
         self.commit_hyperlink_paragraph(target, candidate, field_id)?;
@@ -1072,9 +1062,9 @@ impl DocumentCore {
     ) -> Result<(), HwpError> {
         let edit = self.validate_existing_link(target, field_id)?;
         let mut candidate = self.hyperlink_paragraph(target)?.clone();
-        let (range_idx, ctrl_idx) = (edit.range_index, edit.control_index);
-        let range = candidate.field_ranges[range_idx].clone();
-        let neighbor_positions = edit.picture_marker_ends.map(|_| {
+        let ctrl_idx = edit.control_index;
+        let range = candidate.field_ranges[edit.range_index].clone();
+        let neighbor_positions = edit.beside_picture.then(|| {
             let mut positions = candidate.control_text_positions();
             positions.remove(ctrl_idx);
             positions
@@ -1084,38 +1074,10 @@ impl DocumentCore {
         } else {
             Vec::new()
         };
-        let (start_raw, end_raw) = match edit.picture_marker_ends {
-            Some(ends) => ends,
-            None => {
-                let end = raw_boundary(&candidate, range.end_char_idx);
-                let start = if range.start_char_idx == range.end_char_idx {
-                    end.checked_sub(8)
-                        .ok_or_else(|| invalid("빈 필드 마커 좌표 오류"))?
-                } else {
-                    raw_boundary(&candidate, range.start_char_idx)
-                };
-                (start, end)
-            }
-        };
-        if start_raw < 8 || end_raw.saturating_sub(start_raw) < 8 {
-            return Err(invalid("필드 마커 좌표가 올바르지 않습니다"));
+        if !candidate.unwrap_field_control(ctrl_idx) {
+            return Err(invalid("링크의 시작과 끝을 찾을 수 없습니다"));
         }
-        if let Some(tracking) = &mut candidate.tracking {
-            tracking.delete(end_raw - 8, end_raw);
-            tracking.delete(start_raw - 8, start_raw);
-        }
-        shift_axis(&mut candidate, end_raw, -8)?;
-        shift_axis(&mut candidate, start_raw, -8)?;
-        candidate.field_ranges.remove(range_idx);
-        candidate.controls.remove(ctrl_idx);
-        if ctrl_idx < candidate.ctrl_data_records.len() {
-            candidate.ctrl_data_records.remove(ctrl_idx);
-        }
-        for range in &mut candidate.field_ranges {
-            if range.control_idx > ctrl_idx {
-                range.control_idx -= 1;
-            }
-        }
+        candidate.invalidate_stored_text_partition();
         if let Some(expected) = neighbor_positions {
             self.check_link_positions("remove", target, &candidate, &expected, None);
         }
@@ -1243,7 +1205,7 @@ impl DocumentCore {
         let range = &p.field_ranges[range_index];
         let (start, end) = (range.start_char_idx, range.end_char_idx);
         self.validate_hyperlink_paragraph(target, start, end)?;
-        let picture_marker_ends = if p.controls.iter().any(|c| matches!(c, Control::Picture(_))) {
+        let beside_picture = if p.controls.iter().any(|c| matches!(c, Control::Picture(_))) {
             let bad_markers = || invalid("그림 옆 링크의 시작·끝 마커를 확인할 수 없습니다");
             if start == end || !p.markpen_marks.is_empty() {
                 return Err(bad_markers());
@@ -1253,30 +1215,17 @@ impl DocumentCore {
             }).count() != 1 {
                 return Err(invalid("같은 ID의 필드를 구분할 수 없습니다"));
             }
-            let gaps = super::queries::field_query::raw_slot_gaps(p)?;
+            super::queries::field_query::raw_slot_gaps(p)?;
             let positions = p.control_text_positions();
             validate_link_picture_boundary(p, &positions, control_index, start, end)?;
-            let begin = crate::serializer::body_text::control_stream_slots(p)[control_index]
-                .map(|(slot, _)| slot)
-                .ok_or_else(bad_markers)?;
-            let close = crate::serializer::body_text::field_stream_ends(p)[range_index]
-                .ok_or_else(bad_markers)?;
-            let check_slot = |slot: u32, gap: usize| {
-                let (lower, upper) = gaps[gap];
-                slot.checked_add(8)
-                    .filter(|after| {
-                        slot >= lower && *after <= upper && (slot - lower).is_multiple_of(8)
-                    })
-                    .ok_or_else(bad_markers)
-            };
-            Some((check_slot(begin, start)?, check_slot(close, end)?))
+            true
         } else {
-            None
+            false
         };
         Ok(LinkEditTarget {
             range_index,
             control_index,
-            picture_marker_ends,
+            beside_picture,
         })
     }
 
@@ -1688,13 +1637,10 @@ fn validate_link_picture_boundary(
     let bad_order = || invalid("링크 경계의 그림이 링크 밖에 남는지 확인할 수 없습니다");
     let slots = crate::serializer::body_text::control_stream_slots(paragraph);
     let (begin, _) = slots[link_control].ok_or_else(bad_order)?;
-    let range_index = paragraph
-        .field_ranges
-        .iter()
-        .position(|range| range.control_idx == link_control)
-        .ok_or_else(bad_order)?;
-    let close = crate::serializer::body_text::field_stream_ends(paragraph)[range_index]
-        .ok_or_else(bad_order)?;
+    let close = (paragraph.field_ranges.iter())
+        .find(|range| range.control_idx == link_control)
+        .ok_or_else(bad_order)?
+        .end_pos;
     for (index, _) in boundary_pictures {
         let (picture, _) = slots[index].ok_or_else(bad_order)?;
         if (positions[index] == start && picture >= begin)
@@ -1703,50 +1649,5 @@ fn validate_link_picture_boundary(
             return Err(bad_order());
         }
     }
-    Ok(())
-}
-
-fn raw_boundary(p: &Paragraph, offset: usize) -> u32 {
-    p.char_offsets
-        .get(offset)
-        .copied()
-        .unwrap_or(p.char_count.saturating_sub(1))
-}
-
-/// 8-unit 마커를 넣거나 빼며 모든 raw UTF-16 참조 축을 함께 옮긴다.
-/// 첫 글자 서식의 0 anchor는 그대로 둔다. 표시 문자 인덱스는 변하지 않는다.
-fn shift_axis(p: &mut Paragraph, boundary: u32, delta: i32) -> Result<(), HwpError> {
-    let shift = |v: &mut u32| -> Result<(), HwpError> {
-        if *v >= boundary {
-            *v = v
-                .checked_add_signed(delta)
-                .ok_or_else(|| invalid("필드 좌표 범위 초과"))?;
-        }
-        Ok(())
-    };
-    for v in &mut p.char_offsets {
-        shift(v)?;
-    }
-    for shape in &mut p.char_shapes {
-        if shape.start_pos != 0 {
-            shift(&mut shape.start_pos)?;
-        }
-    }
-    for range in &mut p.range_tags {
-        shift(&mut range.start)?;
-        shift(&mut range.end)?;
-    }
-    // 형광펜 표지는 저장의 정본이라 그려지는 RangeTag 와 함께 옮긴다.
-    for mark in &mut p.markpen_marks {
-        if let Some(pos) = &mut mark.utf16_pos {
-            shift(pos)?;
-        }
-    }
-    // 기존 저장 줄 경계는 HWPX 별도 축일 수 있으므로 재조판한다.
-    p.invalidate_stored_text_partition();
-    p.char_count = p
-        .char_count
-        .checked_add_signed(delta)
-        .ok_or_else(|| invalid("문단 길이 범위 초과"))?;
     Ok(())
 }

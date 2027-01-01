@@ -185,6 +185,7 @@ fn field_core() -> DocumentCore {
         start_char_idx: 0,
         end_char_idx: 3,
         control_idx: 0,
+        end_pos: 12,
         ..Default::default()
     });
     p.char_offsets = vec![8, 9, 11];

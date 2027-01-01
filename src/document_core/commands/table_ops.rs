@@ -4268,7 +4268,16 @@ impl DocumentCore {
                 let table = self
                     .get_table_mut(section_idx, parent_para_idx, control_idx)?
                     .clone();
-                self.block_content_floors(&table, block)
+                let mut needs = self.block_content_floors(&table, block);
+                self.count_split_cells_by_pieces(
+                    section_idx,
+                    parent_para_idx,
+                    &[(control_idx, 0, 0)],
+                    &table,
+                    bounds.as_deref().unwrap_or_default(),
+                    &mut needs,
+                )?;
+                needs
             }
         };
         let Some(answer) = self.equalize_cell_block_edit(
@@ -4454,6 +4463,57 @@ impl DocumentCore {
         self.cell_content_floors(table, |_, cell| {
             (start_row..=end_row).contains(&cell.row) && (start_col..=end_col).contains(&cell.col)
         })
+    }
+
+    /// 쪽에서 나뉜 셀이 요구하는 높이를 화면 조각 높이의 합으로 바꾼다. 자른 곳에서 줄 간격이 빠지고 조각마다
+    /// 위아래 여백이 들어가기 때문이다. 한컴 12.30은 여덟 줄이 두 쪽으로 나뉜 셀(나누지 않은 높이 12482)의 표에서
+    /// 셀 높이를 같게 하면 모든 셀에 12164를 적는다. 내용보다 높은 행의 셀은 내용 높이를 그대로 둔다.
+    pub(super) fn count_split_cells_by_pieces(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        table: &crate::model::table::Table,
+        bounds: &[i64],
+        needs: &mut [i64],
+    ) -> Result<(), HwpError> {
+        // 화면 상자는 0.1px로 반올림한다.
+        const ROUNDING_HU: i64 = 8;
+        let steps: Vec<_> = path
+            .iter()
+            .map(|&(control, cell, para)| {
+                serde_json::json!({"controlIndex": control, "cellIndex": cell, "cellParaIndex": para})
+            })
+            .collect();
+        let boxes: Vec<serde_json::Value> =
+            serde_json::from_str(&self.get_table_cell_bboxes_by_path_native(
+                section_idx,
+                parent_para_idx,
+                &serde_json::Value::from(steps).to_string(),
+            )?)
+            .map_err(|error| HwpError::RenderError(error.to_string()))?;
+        let mut pieces = vec![(0usize, 0.0f64); needs.len()];
+        for piece in &boxes {
+            let (Some(cell), Some(height)) = (piece["cellIdx"].as_u64(), piece["h"].as_f64())
+            else {
+                continue;
+            };
+            if let Some((count, sum)) = pieces.get_mut(cell as usize) {
+                *count += 1;
+                *sum += height;
+            }
+        }
+        for ((cell, need), (count, sum)) in table.cells.iter().zip(needs).zip(pieces) {
+            let top = bounds.get(usize::from(cell.row));
+            let bottom = bounds.get(usize::from(cell.row) + usize::from(cell.row_span));
+            let fills_row = top
+                .zip(bottom)
+                .is_some_and(|(top, bottom)| *need + ROUNDING_HU >= bottom - top);
+            if count > 1 && *need > 0 && fills_row {
+                *need = (sum * 7200.0 / self.dpi).floor() as i64;
+            }
+        }
+        Ok(())
     }
 
     fn cell_content_floors(
