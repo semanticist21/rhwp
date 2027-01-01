@@ -84,18 +84,13 @@ impl DocumentCore {
         let inner = self.hidden_comment_paragraph();
         let host = self.code_paragraph_mut(section, para, path)?;
         let index = crate::document_core::helpers::inline_control_insert_index(host, char_offset);
-        host.align_ctrl_data_records();
-        host.controls.insert(
+        host.insert_control(
             index,
+            char_offset,
             Control::HiddenComment(Box::new(HiddenComment {
                 paragraphs: vec![inner],
             })),
         );
-        host.ctrl_data_records.insert(index, None);
-        host.shift_for_inline_control_insert(index, char_offset);
-        host.char_count += 8;
-        host.control_mask |= 1u32 << 0x000F;
-        host.has_para_text = true;
         host.invalidate_layout_inputs();
         if path.is_empty() {
             self.shift_active_field_for_control_insert(section, para, index);

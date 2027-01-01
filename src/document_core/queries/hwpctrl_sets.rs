@@ -2820,19 +2820,6 @@ pub(crate) fn insert_auto_number_in_para(
 ) -> usize {
     let text_len = para.text.chars().count();
     let char_idx = text_len.min(char_idx);
-    // 컨트롤은 문단 안에서 **글자 차례대로** 놓인다 — 앞선 컨트롤 수가 끼울 자리다. 문단 끝 자동
-    // 번호는 제 자리표(마지막 글자) 뒤 자리로 읽히므로, 문단 끝에 넣는 번호는 그 번호 뒤에 둔다.
-    let mut control_index = para
-        .control_edit_positions()
-        .iter()
-        .enumerate()
-        .filter(|&(ci, &p)| {
-            p < char_idx
-                || (p == text_len
-                    && char_idx == text_len
-                    && matches!(para.controls.get(ci), Some(Control::AutoNumber(_))))
-        })
-        .count();
     // 파서처럼 자리표 글자 한 칸이 컨트롤 자리(8칸)의 첫 칸을 쓴다. 자리표 글자는 문단이
     // 스스로 넣게 두어 `char_offsets`·`char_shapes`·`line_segs` 를 함께 갱신하고, 남은
     // 일곱 칸만큼 뒤 글자를 민다. 밀지 않으면 갭이 없어 저장할 때 번호가 문단 끝으로 간다.
@@ -2844,22 +2831,12 @@ pub(crate) fn insert_auto_number_in_para(
     }
     // 같은 글자 자리에서도 구역·단 정의와 떠 있는 도형은 새 글자 앞에 남는다.
     // 번호도 그 자리표 바로 앞까지의 실제 슬롯을 세어 넣어야 뒷개체가 밀리지 않는다.
-    if let Ok(gaps) = crate::document_core::queries::field_query::raw_slot_gaps(para) {
-        control_index = crate::document_core::queries::field_query::control_index_at_gap_end(
-            para, &gaps, char_idx,
-        );
-    }
-    if let Some(&next) = para.char_offsets.get(char_idx + 1) {
-        for offset in &mut para.char_offsets[char_idx + 1..] {
-            *offset += (EXTENDED_CTRL_UNITS - 1) as u32;
-        }
-        para.shift_position_metadata_for_stream_insertion(next, (EXTENDED_CTRL_UNITS - 1) as u32);
-    }
-    for range in &mut para.field_ranges {
-        if range.control_idx >= control_index {
-            range.control_idx += 1;
-        }
-    }
+    let control_index = para.controls_through(char_idx);
+    para.open_stream(
+        para.char_offsets[char_idx] + 1,
+        (EXTENDED_CTRL_UNITS - 1) as u32,
+    );
+    para.shift_field_controls_for_insert(control_index);
     para.align_ctrl_data_records();
     para.controls.insert(
         control_index,

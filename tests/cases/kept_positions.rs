@@ -1514,6 +1514,27 @@ fn editing_or_converting_an_inline_control_keeps_the_control() {
     }
 }
 
+/// 복사하는 편집 뒤의 검사는 겹친 표지의 종류를 한 줄로 남기고, 겹치지 않은 문서에는 아무것도 남기지 않는다.
+#[test]
+fn repeated_marks_are_reported_right_after_the_copy() {
+    let area = body();
+    let mut core = blank();
+    write(&mut core, &area, &["가나다".into(), "라마바".into()]);
+    assert!(!core.check_repeated_marks_native());
+    let id = capture(&mut core, &area, &[(0, 1)]);
+    core.discard_positions_native(id);
+    assert!(!core.check_repeated_marks_native());
+    assert_eq!(core.take_diagnostics(), Vec::<String>::new());
+    // 표지를 지우지 않은 사본.
+    let copy = core.document().sections[0].paragraphs[1].clone();
+    core.document_mut().sections[0].paragraphs.push(copy);
+    assert!(core.check_repeated_marks_native());
+    assert_eq!(
+        core.take_diagnostics(),
+        ["position-marks-repeated chars=1 ends=1 objects=0"]
+    );
+}
+
 #[test]
 fn copies_never_share_marks_and_a_deleted_original_is_not_followed_to_its_copy() {
     let area = body();

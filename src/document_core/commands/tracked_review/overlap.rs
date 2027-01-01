@@ -55,7 +55,6 @@ fn length(p: &Paragraph) -> u32 {
 }
 
 /// 저장 축의 정확한 자리에서 나눈다. 영역 태그나 하이퍼링크를 가르거나 자리가 어긋나면 거절한다.
-/// 책갈피·메모·누름틀 안에서 나눈 두 쪽은 다시 이으면 필드가 되살아난다. 한쪽을 떼어 내는 쪽은 [`cut_span`]이 가린다.
 fn split_exact(p: &mut Paragraph, pos: u32) -> Result<Paragraph, HwpError> {
     let total = length(p);
     if pos > total
@@ -113,7 +112,10 @@ fn unfold(
         });
     }
     if width > 0 {
-        let right = split_exact(p, pos)?;
+        if (p.range_tags.iter()).any(|r| r.start < pos && pos < r.end) {
+            return Err(unsupported());
+        }
+        let right = split_to_rejoin(p, pos)?;
         p.merge_from(&fragment);
         p.merge_from(&right);
         if length(p) != pos + width + length(&right) {
@@ -503,61 +505,6 @@ fn separate_insertions(
     *items = out;
 }
 
-/// 결정한 변경의 범위들(표지 번호, 시작, 끝). 숨은 조각 안의 표지는 조각이 놓인 자리로 본다.
-fn spans(items: &[TrackedAt], decision: &Decision) -> Vec<(u32, u32, u32)> {
-    let mut open: Vec<(u32, u32)> = Vec::new();
-    let mut spans = Vec::new();
-    for entry in items {
-        let inner = match &entry.item {
-            TrackedItem::Hidden(f) => f.tracking.as_deref().map_or(&[][..], |t| &t.items),
-            _ => std::slice::from_ref(entry),
-        };
-        for item in inner.iter().map(|at| &at.item) {
-            let Some((begin, _, _, mark)) =
-                key(item).filter(|&(begin, ..)| decision.is_mark(item, begin))
-            else {
-                continue;
-            };
-            if begin {
-                open.push((mark, entry.pos));
-            } else if let Some(at) = open.iter().rposition(|(m, _)| *m == mark) {
-                spans.push((mark, open.remove(at).1, entry.pos));
-            }
-        }
-    }
-    spans
-}
-
-/// `at`이 든 범위.
-fn holding(spans: &[(u32, u32, u32)], at: u32) -> Option<&(u32, u32, u32)> {
-    spans
-        .iter()
-        .find(|(_, from, to)| (*from..*to).contains(&at))
-}
-
-/// 거절한 삽입이 넣은 필드 안에 다른 사람의 글이 남으면 필드를 걷고 그 글을 본문에 둔다. `whole`은 안쪽 삽입을 떼어 내기
-/// 전의 범위다. 시작 표지가 이 삽입 밖의 원문이면 필드는 원래 있던 것이므로 건드리지 않는다.
-fn lift_shared_fields(p: &mut Paragraph, decision: &Decision, whole: &[(u32, u32, u32)]) {
-    let pieces = (p.tracking.as_ref()).map_or_else(Vec::new, |t| spans(&t.items, decision));
-    let slots = crate::serializer::body_text::control_stream_slots(p);
-    let ends = crate::serializer::body_text::field_stream_ends(p);
-    let mut shared: Vec<usize> = (p.field_ranges.iter().zip(ends))
-        .filter_map(|(range, end)| {
-            let (begin, _) = (*slots.get(range.control_idx)?)?;
-            let end = end?;
-            let (first, last) = (holding(&pieces, begin), holding(&pieces, end));
-            let inserted = first.is_some()
-                || (last.is_some()
-                    && holding(whole, begin).is_some_and(|w| holding(whole, end) == Some(w)));
-            (inserted && first != last).then_some(range.control_idx)
-        })
-        .collect();
-    shared.sort_unstable();
-    for index in shared.into_iter().rev() {
-        p.unwrap_field_control(index);
-    }
-}
-
 /// 목록의 문단에서 결정한 변경의 범위를 모두 처리하고 그 수를 돌려준다.
 pub(super) fn resolve(
     paragraphs: &mut Vec<Paragraph>,
@@ -577,13 +524,9 @@ pub(super) fn resolve(
     if decision.kind == tc::INSERT {
         for p in paragraphs.iter_mut().filter(|p| has_target(p, decision.id)) {
             let items = &mut p.tracking.as_mut().ok_or_else(unsupported)?.items;
-            let whole = spans(items, decision);
             separate_insertions(items, &mut Vec::new(), decision);
             // 안쪽 삽입이 모두 덮은 삽입은 제 글이 없어 표지까지 사라졌다. 처리할 글이 없는 결정으로 센다.
             count += usize::from(!has_target(p, decision.id));
-            if erase {
-                lift_shared_fields(p, decision, &whole);
-            }
         }
     }
     let loose_ends = if erase {
@@ -594,9 +537,6 @@ pub(super) fn resolve(
     for index in (0..paragraphs.len()).rev() {
         let ends = Ends::of(&paragraphs[index], decision, erase);
         let p = &mut paragraphs[index];
-        if erase && decision.kind == tc::DELETE {
-            spare_field_ends(p, decision);
-        }
         if erase || decision.hides(decision.kind, decision.id) {
             while resolve_last(p, decision, erase, &loose_ends)? {
                 count += 1;
@@ -780,124 +720,71 @@ fn loose_field_ends(paragraphs: &[Paragraph]) -> Vec<u32> {
     ids
 }
 
-/// 필드의 시작과 끝 표지를 서로 다른 범위로 지우면 한글은 필드를 걷고 사이의 글을 남긴다. 끝 표지는 시작 표지를 지우는
-/// 범위가 함께 걷으므로, 끝 표지가 든 범위는 그 표지 앞뒤로 나눈다.
-fn spare_field_ends(p: &mut Paragraph, decision: &Decision) {
-    let slots = crate::serializer::body_text::control_stream_slots(p);
-    let ends = crate::serializer::body_text::field_stream_ends(p);
-    let Some(items) = p.tracking.as_ref().map(|t| &t.items) else {
-        return;
-    };
-    let spans = spans(items, decision);
-    let mut cuts: Vec<(u32, u32)> = (p.field_ranges.iter().zip(&ends))
-        .filter(|(range, _)| p.spanning_field_id(range.control_idx).is_some())
-        .filter_map(|(range, end)| {
-            let (begin, _) = (*slots.get(range.control_idx)?)?;
-            let end = (*end)?;
-            let (first, last) = (holding(&spans, begin)?, holding(&spans, end)?);
-            (first != last).then_some((end, last.0))
-        })
-        .collect();
-    cuts.sort_unstable();
-    let Some(tracking) = p.tracking.as_mut() else {
-        return;
-    };
-    let items = &mut tracking.items;
-    for (end, mark) in cuts {
-        let entry = |pos, item| TrackedAt { pos, item };
-        let (kind, change) = (tc::DELETE, decision.id);
-        let at = items.partition_point(|e| e.pos <= end);
-        let after = end + crate::model::control::CTRL_CHAR_CODE_UNITS;
-        let closed = TrackedItem::End {
-            kind,
-            change,
-            mark,
-            paraend: false,
-        };
-        items.insert(at, entry(end, closed));
-        items.insert(
-            at + 1,
-            entry(after, TrackedItem::Begin { kind, change, mark }),
-        );
-    }
-}
-
-/// `pos` 앞에서 걷은 끝 표지의 폭.
+/// `pos` 앞에서 걷은 필드 표지의 폭.
 fn lifted_before(lifted: &[u32], pos: u32) -> u32 {
     lifted.iter().filter(|&&end| end < pos).count() as u32
         * crate::model::control::CTRL_CHAR_CODE_UNITS
 }
 
-/// 지운 것으로 정한 `[from, to)`를 떼어 낸다. 한글처럼 시작 표지만 범위에 든 누름틀·책갈피·메모는 필드를 걷고 남은 글을
-/// 본문에 두며, 필드 안의 글만 지우면 필드를 남긴다. 범위 뒤에서 함께 걷은 끝 표지의 자리(원래 축)를 돌려준다.
-fn erase_deleted(
+/// `[from, to)`의 글과 개체를 지운다. 한글처럼 시작이나 끝 표지가 범위에 든 필드는 걷고 범위 밖의 글을 본문에 두며, 표지가
+/// 모두 범위 밖이면 글을 다 잃어도 필드를 남긴다. 범위 밖에서 함께 걷은 표지의 자리(원래 축)를 돌려준다.
+fn erase_span(
     p: &mut Paragraph,
     from: u32,
-    mut to: u32,
+    to: u32,
     loose_ends: &[u32],
 ) -> Result<Vec<u32>, HwpError> {
-    let slots = crate::serializer::body_text::control_stream_slots(p);
-    // 필드를 걷을 때마다 `field_ranges`가 줄므로 원래 축의 끝 자리를 시작 컨트롤로 찾는다.
-    let ends: Vec<(usize, Option<u32>)> = (p.field_ranges.iter().map(|r| r.control_idx))
-        .zip(crate::serializer::body_text::field_stream_ends(p))
-        .collect();
-    let until = to;
-    let mut lifted = Vec::new();
-    for index in (0..p.controls.len()).rev() {
-        let starts_inside =
-            matches!(slots.get(index), Some(Some((at, _))) if (from..to).contains(at));
-        let Some((id, _)) = p.spanning_field_id(index).filter(|_| starts_inside) else {
-            continue;
-        };
-        let removed = match ends.iter().find(|(control, _)| *control == index) {
-            Some((_, end)) => {
-                let end = end.ok_or_else(unsupported)?;
-                if end < until {
-                    continue;
+    let within = |pos: u32| from <= pos && pos < to;
+    // 앞 문단에서 시작한 필드의 끝은 짝을 함께 걷을 수 없다.
+    if p.orphan_field_ends.iter().any(|end| within(end.pos)) {
+        return Err(unsupported());
+    }
+    let [start, stop] = [from, to].map(|pos| p.char_offsets.partition_point(|&at| at < pos));
+    let slots = p.stream_slots(&mut Vec::new());
+    let (mut fields, mut lifted) = (Vec::new(), Vec::new());
+    for range in &p.field_ranges {
+        let begin = (slots.iter())
+            .find(|entry| entry.slot == StreamSlot::Control(range.control_idx))
+            .ok_or_else(unsupported)?
+            .pos;
+        let marks = [begin, range.end_pos];
+        if marks.into_iter().any(within) {
+            fields.push(range.control_idx);
+            lifted.extend(marks.into_iter().filter(|&pos| !within(pos)));
+        }
+    }
+    for entry in (slots.iter().rev()).filter(|entry| within(entry.pos) && !entry.owns_char) {
+        match entry.slot {
+            StreamSlot::Control(index) if !fields.contains(&index) => {
+                match &p.controls[index] {
+                    Control::SectionDef(_) | Control::ColumnDef(_) => return Err(unsupported()),
+                    // 다른 문단이나 숨은 원문에서 닫히는 필드
+                    Control::Field(_) => {
+                        let (id, _) = p.spanning_field_id(index).ok_or_else(unsupported)?;
+                        if loose_ends.contains(&id) || !p.remove_unclosed_field_begin(index) {
+                            return Err(unsupported());
+                        }
+                    }
+                    _ => drop(p.take_control(index)),
                 }
-                lifted.push(end);
-                p.unwrap_field_control(index)
+                for field in fields.iter_mut().filter(|field| **field > index) {
+                    *field -= 1;
+                }
             }
-            // 다른 문단이나 숨은 원문에서 닫히는 필드는 짝을 함께 걷을 수 없다.
-            None => !loose_ends.contains(&id) && p.remove_unclosed_field_begin(index),
-        };
-        if !removed {
-            return Err(unsupported());
+            StreamSlot::TitleMark(index) => p.remove_title_mark(index),
+            _ => {}
         }
-        to -= crate::model::control::CTRL_CHAR_CODE_UNITS;
     }
-    if from < to {
-        erase_span(p, from, to)?;
-    }
-    Ok(lifted)
-}
-
-/// `[from, to)`의 글을 지운다. 링크처럼 나누면 되살아나지 않는 필드는 안쪽 글만 지운다.
-fn erase_span(p: &mut Paragraph, from: u32, to: u32) -> Result<(), HwpError> {
-    let start = p.char_offsets.partition_point(|&at| at < from);
-    let stop = p.char_offsets.partition_point(|&at| at < to);
-    let text: u32 = (p.text.chars().skip(start).take(stop - start))
-        .map(Paragraph::char_stream_len)
-        .sum();
-    if inside_closed_field(p, from) || inside_closed_field(p, to) {
-        // 링크 글이 하나도 남지 않는 범위는 받지 않는다.
-        let within = p.field_ranges.iter().any(|r| {
-            r.start_char_idx <= start
-                && stop <= r.end_char_idx
-                && stop - start < r.end_char_idx - r.start_char_idx
-        });
-        if !within || text != to - from || p.char_offsets.get(start) != Some(&from) {
-            return Err(unsupported());
-        }
-        p.delete_text_at(start, stop - start);
-        return Ok(());
-    }
-    if (cut_span(p, from, to)?.controls.iter())
-        .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+    fields.sort_unstable();
+    if !fields
+        .into_iter()
+        .rev()
+        .all(|index| p.unwrap_field_control(index))
     {
         return Err(unsupported());
     }
-    Ok(())
+    p.delete_text_at_removing_owned_controls(start, stop - start);
+    Ok(lifted)
 }
 
 fn resolve_last(
@@ -976,10 +863,8 @@ fn resolve_last(
     // 지우는 삽입이 문단 끝은 두고 글만 덮으면, 그 끝을 숨기는 다른 삭제는 남아야 한다.
     let spares_end = decision.kind == tc::INSERT && !ending && meets_break && to == flat_end;
     if erase {
-        if from < to && decision.kind == tc::DELETE {
-            lifted = erase_deleted(p, from, to, loose_ends)?;
-        } else if from < to {
-            erase_span(p, from, to)?;
+        if from < to {
+            lifted = erase_span(p, from, to, loose_ends)?;
         }
         if from < to || ending {
             // 지운 글에만 걸린 다른 변경은 함께 사라진다. 남는 문단 끝까지 덮거나 그 끝을 숨기는 것은 남긴다.
@@ -1015,11 +900,11 @@ fn resolve_last(
             marks.retain(|_| !gone.next().unwrap());
         }
         for mark in &mut marks {
-            mark.pos = if mark.pos >= to {
-                mark.pos - (to - from) - lifted_before(&lifted, mark.pos)
-            } else {
-                mark.pos.min(from)
-            };
+            let erased = mark.pos.clamp(from, to) - from;
+            mark.pos -= erased + lifted_before(&lifted, mark.pos);
+        }
+        for entry in &mut items {
+            entry.pos -= lifted_before(&lifted, entry.pos);
         }
     }
     items.extend(fold(p, marks, decision)?);
@@ -1415,7 +1300,7 @@ mod tests {
         for (reach, want) in [(0, "일 앞글자 뒷글자"), (2, "일 앞글자글자")] {
             let mut core = open(RECORDED);
             let p = &mut core.document.sections[0].paragraphs[1];
-            let end = crate::serializer::body_text::field_stream_ends(p)[0].unwrap();
+            let end = p.field_ranges[0].end_pos;
             let items = &mut p.tracking.as_mut().unwrap().items;
             items.retain(|e| !matches!(e.item, TrackedItem::End { .. }) || e.pos < end);
             items.extend(markers(tc::DELETE, 1, end, end + 8 + reach));
@@ -1457,6 +1342,7 @@ mod tests {
         let mut core = open(RECORDED);
         let paragraphs = &mut core.document.sections[0].paragraphs;
         let id = paragraphs[3].spanning_field_id(0).unwrap().0;
+        paragraphs[13].open_stream(0, 8);
         paragraphs[13]
             .orphan_field_ends
             .push(crate::model::paragraph::OrphanFieldEnd {
@@ -1672,12 +1558,21 @@ mod tests {
         }
         let mut core = DocumentCore::new_empty();
         core.set_document(source);
-        // 둘째 칸의 링크를 반만 지우는 범위로 바꾼다.
+        // 둘째 칸의 지운 범위에 앞 문단 필드를 닫는 끝 표지를 둔다.
         let p = &mut cells(&mut core.document)[1].paragraphs[1];
         let begin = crate::serializer::body_text::control_stream_slots(p)[0]
             .unwrap()
             .0;
-        p.tracking = history(markers(tc::DELETE, 1, begin - 1, begin + 10).to_vec());
+        p.open_stream(begin, 8);
+        p.char_count += 8;
+        p.orphan_field_ends
+            .push(crate::model::paragraph::OrphanFieldEnd {
+                char_idx: p.char_offsets.partition_point(|&at| at < begin),
+                pos: begin,
+                begin_id_ref: 900,
+                ..Default::default()
+            });
+        p.tracking = history(markers(tc::DELETE, 1, begin - 1, begin + 8).to_vec());
         let before = crate::serializer::serialize_document(&core.document).unwrap();
         assert!(core.decide_text_change(1, true).is_err());
         let after = crate::serializer::serialize_document(&core.document).unwrap();

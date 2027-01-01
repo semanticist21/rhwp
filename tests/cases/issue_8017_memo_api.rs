@@ -849,8 +849,8 @@ fn typing_before_or_after_the_only_anchored_object_keeps_the_memo_and_reply() {
             let p = first_para(core);
             assert_eq!(p.text, "가새나");
             let positions = p.control_text_positions();
-            for range in &p.field_ranges {
-                let last = range.control_idx + range.inner_slot_count;
+            for range in 0..p.field_ranges.len() {
+                let last = p.controls_within(range).end - 1;
                 assert!(matches!(p.controls[last], Control::Equation(_)));
                 assert_eq!(positions[last], at);
             }

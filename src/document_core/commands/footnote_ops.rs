@@ -1020,7 +1020,7 @@ mod delete_footnote_char_shape_tests {
 
     /// [reference-integrity 회귀] 각주 삭제 후 char_offsets 만 -8 시프트하고
     /// char_shapes.start_pos 는 그대로 두면, 삭제 지점 이후 글자모양 run 경계가
-    /// 텍스트와 어긋난다(삽입측 shift_for_inline_control_insert 와 비대칭).
+    /// 텍스트와 어긋난다(삽입측 insert_control 와 비대칭).
     #[test]
     fn delete_footnote_shifts_char_shapes_back_with_char_offsets() {
         let mut core = DocumentCore::new_empty();

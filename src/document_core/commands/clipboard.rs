@@ -10,7 +10,7 @@ use crate::document_core::{ClipboardData, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::{AutoNumberType, Control, FieldType};
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::{tab_ext_is_placeholder, FieldRange, LineSeg, Paragraph};
+use crate::model::paragraph::{tab_ext_is_placeholder, FieldRange, LineSeg, Paragraph, StreamSlot};
 
 #[derive(Default)]
 pub(super) struct PastedNumbers {
@@ -292,39 +292,15 @@ pub(super) fn strip_structural_controls_for_text_clipboard(para: &mut Paragraph)
     // 스플라이스되어 렌더 입력이 될 수 있다 — 컨트롤 제거로 compose 입력이
     // 바뀌므로 단일줄 과밀 memo 를 무효화한다.
     para.invalidate_layout_inputs();
-    let leading_defs = para
-        .controls
-        .iter()
-        .take_while(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
-        .count();
-    let old_controls = std::mem::take(&mut para.controls);
-    let old_records = std::mem::take(&mut para.ctrl_data_records);
-    let mut index_map = vec![None; old_controls.len()];
-    let mut new_controls = Vec::new();
-    let mut new_records = Vec::new();
-
-    for (old_idx, ctrl) in old_controls.into_iter().enumerate() {
-        if matches!(ctrl, Control::SectionDef(_) | Control::ColumnDef(_)) {
-            continue;
+    // 정의마다 제 자리를 거둔다. 글 앞뿐 아니라 글 가운데의 단 정의도 자리를 남기지 않는다.
+    for index in (0..para.controls.len()).rev() {
+        if matches!(
+            para.controls[index],
+            Control::SectionDef(_) | Control::ColumnDef(_)
+        ) {
+            para.take_control(index);
         }
-        index_map[old_idx] = Some(new_controls.len());
-        new_records.push(old_records.get(old_idx).cloned().flatten());
-        new_controls.push(ctrl);
     }
-
-    para.field_ranges = para
-        .field_ranges
-        .drain(..)
-        .filter_map(|mut fr| {
-            let new_idx = index_map.get(fr.control_idx).and_then(|idx| *idx)?;
-            fr.control_idx = new_idx;
-            Some(fr)
-        })
-        .collect();
-    para.controls = new_controls;
-    para.ctrl_data_records = new_records;
-    // 구역 첫 문단을 0 부터 복사하면 secd/cold 의 선행 자리(16)가 char_offsets 에 남는다.
-    para.release_leading_extended_control_slots(leading_defs);
     para.control_mask = recompute_clipboard_control_mask(para);
 }
 
@@ -670,6 +646,8 @@ fn clip_caret_range(
     let old_controls = clipped.controls.clone();
     let old_records = clipped.ctrl_data_records.clone();
     let old_ranges = clipped.field_ranges.clone();
+    let old_slots = clipped.stream_slots(&mut Vec::new());
+    let old_marks = [clipped.orphan_field_ends.len(), clipped.title_marks.len()];
 
     let start_logical = text_to_split_logical_slot(&clipped, start, start_passed);
     let mut suffix = clipped.split_fragment(start_logical);
@@ -724,9 +702,12 @@ fn clip_caret_range(
         kept_positions.push(pos.saturating_sub(start));
     }
 
+    let mut range_map = vec![None; old_ranges.len()];
+    let mut kept_ranges = 0;
     let new_field_ranges: Vec<FieldRange> = old_ranges
         .into_iter()
-        .filter_map(|mut range| {
+        .enumerate()
+        .filter_map(|(old_idx, mut range)| {
             if range.start_char_idx < start || range.end_char_idx > end {
                 return None;
             }
@@ -734,6 +715,8 @@ fn clip_caret_range(
             range.start_char_idx -= start;
             range.end_char_idx -= start;
             range.control_idx = new_control_idx;
+            range_map[old_idx] = Some(kept_ranges);
+            kept_ranges += 1;
             Some(range)
         })
         .collect();
@@ -746,6 +729,18 @@ fn clip_caret_range(
     // 컨트롤의 슬롯이 섞여 있거나 빠져 있어, 그대로 두면 붙인 개체가 뒤 글을 넘어간다.
     if !suffix.controls.is_empty() {
         suffix.rebuild_char_offsets(&kept_positions);
+        // 다단락 필드의 끝과 제목 차례 표시는 뒤쪽 것이 조각에 남는다.
+        let kept = [suffix.orphan_field_ends.len(), suffix.title_marks.len()];
+        let mark = |kind: usize, index: usize| (index + kept[kind]).checked_sub(old_marks[kind]);
+        let order: Vec<StreamSlot> = (old_slots.iter())
+            .filter_map(|entry| match entry.slot {
+                StreamSlot::Control(i) => index_map[i].map(StreamSlot::Control),
+                StreamSlot::FieldEnd(i) => range_map[i].map(StreamSlot::FieldEnd),
+                StreamSlot::OrphanEnd(i) => mark(0, i).map(StreamSlot::OrphanEnd),
+                StreamSlot::TitleMark(i) => mark(1, i).map(StreamSlot::TitleMark),
+            })
+            .collect();
+        suffix.seat_marks_in(&order);
     }
     suffix
 }
@@ -1860,11 +1855,18 @@ impl DocumentCore {
         // 나누는 자리를 품은 필드. 한 문단 조각은 다시 합친 뒤 붙인 내용까지 품게 한다.
         let host = &self.document.sections[section_idx].paragraphs[para_idx];
         let split_text = logical_to_text_offset(host, char_offset).0;
-        let spanning: Vec<(usize, usize)> = host
+        let spanning: Vec<(usize, usize, usize)> = host
             .field_ranges
             .iter()
             .filter(|fr| fr.start_char_idx < split_text && split_text < fr.end_char_idx)
-            .map(|fr| (fr.control_idx, fr.end_char_idx - split_text))
+            .map(|fr| {
+                let before = (fr.end_pos - host.gap_start(fr.end_char_idx)) / 8;
+                (
+                    fr.control_idx,
+                    fr.end_char_idx - split_text,
+                    before as usize,
+                )
+            })
             .collect();
         // 문단 나눔까지 가져오면 처음에 붙인 기존 본문은 끝 문단으로, 중간에 붙인 본문은 첫 문단으로 이어진다.
         let move_tail = clip_count > 1 && char_offset == 0;
@@ -1927,13 +1929,9 @@ impl DocumentCore {
         if clip_count == 1 && !spanning.is_empty() {
             // 나누기가 앞 문단 끝에서 닫은 필드를 원래 끝(오른쪽 조각 안)까지 다시 늘린다.
             let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
-            let positions = para.control_edit_positions();
-            for fr in &mut para.field_ranges {
-                if let Some(&(_, tail)) = spanning.iter().find(|(ci, _)| *ci == fr.control_idx) {
-                    fr.end_char_idx = merge_point + tail;
-                }
+            for (control, tail, before) in spanning {
+                para.move_field_end(control, merge_point + tail, before);
             }
-            para.rebuild_char_offsets(&positions);
         }
 
         // 5. 영향받는 모든 문단 리플로우
@@ -4600,5 +4598,51 @@ mod cell_control_export_tests {
             html.contains("깊이 상한"),
             "깊이 상한에 걸리면 생략 사실을 주석으로 남겨야 함. 실제 HTML: {html}"
         );
+    }
+}
+
+#[cfg(test)]
+mod copied_mark_order {
+    use super::*;
+
+    fn orders(rest: &mut Vec<char>, from: usize, out: &mut Vec<String>) {
+        if from == rest.len() {
+            out.push(rest.iter().collect());
+        }
+        for i in from..rest.len() {
+            rest.swap(from, i);
+            orders(rest, from + 1, out);
+            rest.swap(from, i);
+        }
+    }
+
+    /// 한 틈에 놓인 표지와 개체를 모든 차례로 놓고 복사한다. 복사본은 담지 않은 자리만 빼고 그 차례 그대로다.
+    #[test]
+    fn a_copied_piece_keeps_every_order_of_one_gap() {
+        let mut gaps = Vec::new();
+        orders(&mut "NQS)T[]".chars().collect(), 0, &mut gaps);
+        gaps.retain(|gap| gap.find('[') < gap.find(']'));
+        assert_eq!(gaps.len(), 2520);
+        let copy = |source: &Paragraph, start: usize| {
+            let edges = (true, true);
+            clip_paragraph_caret_range_for_clipboard(source, (start, 0), (5, 0), edges).spell()
+        };
+        for gap in gaps {
+            let source = Paragraph::spelled(&format!("가(나다{gap}라마바"));
+            // 글자 자리 1은 링크의 시작 앞이고 2는 링크 안이라 링크를 담지 않는다.
+            assert_eq!(copy(&source, 1), format!("(나다{gap}라마"));
+            let cut = gap.replace(')', "");
+            assert_eq!(copy(&source, 2), format!("다{cut}라마"));
+        }
+    }
+
+    /// 구역·단 정의를 빼면 글 가운데와 글 없는 문단에서도 그 자리가 함께 사라진다.
+    #[test]
+    fn stripping_definitions_leaves_no_slot_behind() {
+        for spec in ["DD()", "DD()S", "가나D(다D)라마", "D가(DQ)D나", "가()D"] {
+            let mut p = Paragraph::spelled(spec);
+            strip_structural_controls_for_text_clipboard(&mut p);
+            assert_eq!(p.spell(), spec.replace('D', ""), "{spec}");
+        }
     }
 }

@@ -1014,13 +1014,14 @@ fn test_merge_from_field_ranges_ctrl_offset() {
 
     let para2 = Paragraph {
         text: "CD".to_string(),
-        char_count: 11,
-        char_offsets: vec![0, 9],
+        char_count: 19,
+        char_offsets: vec![8, 17],
         controls: vec![make_picture_control()],
         field_ranges: vec![FieldRange {
             start_char_idx: 0,
             end_char_idx: 1,
             control_idx: 0,
+            end_pos: 9,
             ..Default::default()
         }],
         has_para_text: true,
@@ -1078,7 +1079,7 @@ fn test_undo_split_moves_merged_clickhere_field_to_restored_paragraph() {
     };
     let field_paragraph = Paragraph {
         text: "CD".to_string(),
-        char_count: 11,
+        char_count: 19,
         // Field 하나가 첫 텍스트 앞의 8 code unit을 점유한다.
         char_offsets: vec![8, 9],
         controls: vec![Control::Field(crate::model::control::Field {
@@ -1090,6 +1091,7 @@ fn test_undo_split_moves_merged_clickhere_field_to_restored_paragraph() {
             start_char_idx: 0,
             end_char_idx: 2,
             control_idx: 0,
+            end_pos: 10,
             ..Default::default()
         }],
         has_para_text: true,
@@ -1122,8 +1124,8 @@ fn test_undo_split_moves_merged_clickhere_field_to_restored_paragraph() {
 fn test_split_moves_field_with_range_without_consuming_visible_offset() {
     let mut para = Paragraph {
         text: "AABB".to_string(),
-        char_count: 13,
-        char_offsets: vec![0, 1, 2, 3],
+        char_count: 21,
+        char_offsets: vec![0, 1, 10, 11],
         controls: vec![Control::Field(crate::model::control::Field {
             field_type: crate::model::control::FieldType::ClickHere,
             ..Default::default()
@@ -1132,6 +1134,7 @@ fn test_split_moves_field_with_range_without_consuming_visible_offset() {
             start_char_idx: 2,
             end_char_idx: 4,
             control_idx: 0,
+            end_pos: 12,
             ..Default::default()
         }],
         has_para_text: true,
@@ -1622,7 +1625,7 @@ fn test_utf16_pos_to_char_idx_surrogate_pair_midpoint() {
 }
 
 #[test]
-fn shift_for_inline_control_insert_moves_line_starts_too() {
+fn insert_control_moves_line_starts_too() {
     // [#4347] 줄 시작(`text_start`)도 char_offsets 와 같은 UTF-16 좌표계다. 함께 밀지 않으면
     // 저장된 줄 나눔만 8 만큼 어긋난 채 남고, 그 문단을 다시 조판하는 순간 값이 튄다 —
     // 원인이 삽입이 아닌 곳(그림 배치 토글)에서 찾아진다.
@@ -1643,7 +1646,7 @@ fn shift_for_inline_control_insert_moves_line_starts_too() {
         ..Default::default()
     };
 
-    para.shift_for_inline_control_insert(0, 0);
+    para.insert_control(0, 0, make_picture_control());
 
     // 첫 줄은 문단 시작에 고정한다 — 넣은 컨트롤이 그 줄에 든다.
     assert_eq!(para.line_segs[0].text_start, 0);
@@ -1653,7 +1656,7 @@ fn shift_for_inline_control_insert_moves_line_starts_too() {
 }
 
 #[test]
-fn shift_for_inline_control_insert_leaves_earlier_lines_alone() {
+fn insert_control_leaves_earlier_lines_alone() {
     // 삽입 지점 **앞** 줄은 그대로다. 뒤 줄만 밀린다.
     let mut para = Paragraph {
         text: "0123456789".to_string(),
@@ -1676,7 +1679,7 @@ fn shift_for_inline_control_insert_leaves_earlier_lines_alone() {
         ..Default::default()
     };
 
-    para.shift_for_inline_control_insert(0, 6);
+    para.insert_control(0, 6, make_picture_control());
 
     assert_eq!(para.line_segs[0].text_start, 0);
     assert_eq!(para.line_segs[1].text_start, 4);

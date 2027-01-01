@@ -5561,18 +5561,22 @@ mod validate_linesegs_tests {
         // 같은 텍스트 범위 [0,6) 를 가리키는 field_range 2개(중첩) → 다중 removal.
         let para = Paragraph {
             text: "여기에 입력".to_string(),
+            char_offsets: (8..14).collect(),
+            char_count: 31,
             controls: vec![Control::Field(field)],
             field_ranges: vec![
                 FieldRange {
                     start_char_idx: 0,
                     end_char_idx: 6,
                     control_idx: 0,
+                    end_pos: 14,
                     ..Default::default()
                 },
                 FieldRange {
                     start_char_idx: 0,
                     end_char_idx: 6,
                     control_idx: 0,
+                    end_pos: 22,
                     ..Default::default()
                 },
             ],

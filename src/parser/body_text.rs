@@ -426,25 +426,10 @@ pub(crate) fn walk_loose_fields(
         open_fields.extend(opened.into_iter().map(|(_, field)| field));
         return;
     };
-    // 저장기는 종류를 모르는 끝 표지를 건너뛰므로, 자리를 재는 동안만 종류를 채운다.
-    let unknown: Vec<bool> = (para.orphan_field_ends.iter_mut())
-        .map(|end| {
-            let unknown = end.begin_ctrl_id == 0;
-            end.begin_ctrl_id = end.begin_ctrl_id.max(1);
-            unknown
-        })
-        .collect();
     let slots = crate::serializer::body_text::control_stream_slots(para);
-    let places =
-        crate::serializer::body_text::field_stream_ends(para).split_off(para.field_ranges.len());
-    for (end, unknown) in para.orphan_field_ends.iter_mut().zip(unknown) {
-        if unknown {
-            end.begin_ctrl_id = 0;
-        }
-    }
     let begins = |index: usize| slots.get(index).copied().flatten().map_or(0, |(at, _)| at);
     let mut opened = opened.into_iter().peekable();
-    let mut ends = (para.orphan_field_ends.iter_mut().zip(places)).peekable();
+    let mut ends = para.orphan_field_ends.iter_mut().peekable();
     let limits = (tracking.items.iter_mut())
         .filter_map(|at| match &mut at.item {
             TrackedItem::Hidden(fragment) => Some((at.pos, Some(fragment))),
@@ -452,7 +437,7 @@ pub(crate) fn walk_loose_fields(
         })
         .chain([(u32::MAX, None)]);
     for (limit, fragment) in limits {
-        while let Some((end, _)) = ends.next_if(|(_, at)| at.unwrap_or(0) < limit) {
+        while let Some(end) = ends.next_if(|end| end.pos < limit) {
             close(end, open_fields);
         }
         while let Some((_, field)) = opened.next_if(|&(index, _)| begins(index) < limit) {
@@ -980,7 +965,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                         end_char_idx: char_count,
                         control_idx: field_ctrl_idx,
                         end_field_id: 0,
-                        inner_slot_count: ctrl_idx.saturating_sub(field_ctrl_idx + 1),
+                        end_pos: code_unit_pos,
                     });
                 } else {
                     // 짝 FIELD_BEGIN 이 **앞 문단**에 있는 다단락 필드의 종료 마커.
@@ -994,7 +979,6 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                     // (Task #1556). HWP5 쪽만 비어 있었다.
                     orphan_field_ends.push(OrphanFieldEnd {
                         char_idx: char_count,
-                        control_count: ctrl_idx,
                         // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않는다
                         // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가
                         // 섹션을 훑어 채운다.
@@ -1002,6 +986,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                         field_id: 0,
                         begin_ctrl_id: 0,
                         memo_index: 0,
+                        pos: code_unit_pos,
                     });
                 }
             } else if is_extended_only_ctrl_char(ch) {
@@ -1025,10 +1010,12 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                     tags::CTRL_TITLE_MARK_IGNORE_ON => title_marks.push(TitleMark {
                         char_idx: char_count,
                         ignore: true,
+                        pos: code_unit_pos,
                     }),
                     tags::CTRL_TITLE_MARK_IGNORE_OFF => title_marks.push(TitleMark {
                         char_idx: char_count,
                         ignore: false,
+                        pos: code_unit_pos,
                     }),
                     _ => {}
                 }

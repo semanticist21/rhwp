@@ -260,7 +260,7 @@ fn bounds_and_resource_limits_fail_before_reading_cells_or_changing_the_model() 
         "=A0",
         "=A4294967295",
         "=A4294967296",
-        "=SUM(A1:ZZZ99999)",
+        "=SUM(A1:C3,E1)",
         "=IF(1,A1,E1)",
         "=IF(0,E1,A1)",
     ] {
@@ -273,6 +273,9 @@ fn bounds_and_resource_limits_fail_before_reading_cells_or_changing_the_model() 
             assert_eq!(state(&doc), before);
         }
     }
+    // 한글 2024는 범위에서 표 밖의 자리를 빼고 계산한다.
+    assert_eq!(evaluate(&mut doc, "=SUM(A2:A99)", false)["result"], 1.0);
+    assert_eq!(state(&doc), before);
     for (row, col) in [(3, 0), (0, 4), (usize::MAX, usize::MAX)] {
         for write in [false, true] {
             assert!(doc

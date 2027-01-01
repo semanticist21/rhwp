@@ -709,6 +709,43 @@ impl DocumentCore {
 mod tests {
     use super::*;
 
+    /// 저장된 자리가 어긋난 문단 하나 때문에 모두 보호가 멈추지 않는다. 배포본에는 쪽을 나눌 때의 확인이 없어
+    /// 이 문단이 그대로 들어온다.
+    #[test]
+    fn a_paragraph_with_misplaced_slots_does_not_stop_the_batch() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let text = "연락 01012345678 또는 01087654321 끝";
+        core.insert_text_native(0, 0, 0, text).unwrap();
+        core.insert_memo_at(0, 0, 3, 14, "쓴이", "메모").unwrap();
+        let p = &mut core.document.sections[0].paragraphs[0];
+        for offset in &mut p.char_offsets[14..] {
+            *offset -= 8;
+        }
+        assert!(raw_slot_gaps(p).is_err());
+        let ranges = [3, 18].map(|offset| PrivateInfoRange {
+            section: 0,
+            para: 0,
+            path: vec![],
+            offset,
+            length: 11,
+            display: None,
+        });
+        assert_eq!(
+            core.protect_private_info_native(&ranges, "secret1", '*')
+                .unwrap(),
+            2
+        );
+        let p = &core.document.sections[0].paragraphs[0];
+        assert_eq!(p.stream_disagreement(), None);
+        let memo = (p.field_ranges.iter())
+            .find(|r| matches!(&p.controls[r.control_idx], Control::Field(f) if f.is_memo()))
+            .unwrap();
+        assert_eq!((memo.start_char_idx, memo.end_char_idx), (3, 14));
+        core.unprotect_private_info_native("secret1").unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[0].text, text);
+    }
+
     #[test]
     fn command_round_trips_with_password() {
         let original: Vec<u16> = "010-1234-5678".encode_utf16().collect();

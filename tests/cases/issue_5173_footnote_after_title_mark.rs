@@ -43,6 +43,7 @@ fn footnote_is_emitted_after_title_mark_and_text() {
         title_marks: vec![TitleMark {
             char_idx: 0,
             ignore: true,
+            ..Default::default()
         }],
         controls: vec![Control::Footnote(Box::new(Footnote {
             number: 1,

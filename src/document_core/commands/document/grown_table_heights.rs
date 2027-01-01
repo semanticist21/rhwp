@@ -9,7 +9,7 @@ use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::Paragraph;
-use crate::model::table::{Table, TablePageBreak};
+use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::float_placement::{is_new_table_laid_out_by_rows, is_para_topbottom_float};
 use crate::renderer::height_measurer::{HeightMeasurer, MeasuredTable};
 use crate::renderer::pagination::PageItem;
@@ -176,14 +176,25 @@ impl DocumentCore {
                 Ok::<u32, S::Error>(content_height(closed.as_ref().unwrap_or(measured), self.dpi))
             })
             .transpose()?;
-        let height = content.and_then(|value| saved_height(table, value));
+        let split_when_loaded =
+            (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
+        let height = content.and_then(|value| {
+            saved_height(table, value).or_else(|| {
+                // 한 쪽에 놓인 표는 행 합보다 작은 높이를 적었어도 첫 쪽 조각이 아니다. 한컴 2024는 고친 칸이
+                // 자라면 그만큼 키운 높이를 적는다.
+                let height = value.saturating_add_signed(table.outer_cell_spacing_hu());
+                (!split_when_loaded
+                    && table.common.height > 0
+                    && height > table.common.height.saturating_add(ROUNDING_HU)
+                    && table.cells.iter().any(Cell::height_edited))
+                .then_some(height)
+            })
+        });
         if !self.body_table_is_split(section_idx, para_idx, control_idx, table) {
             return Ok(height);
         }
         // 불러온 때부터 여러 쪽에 걸친 표에는 한컴이 적은 조각 높이가 있다. 한컴이 새로 나눈 표에 조각 높이를 적는
         // 것은 자리차지 표에서만 재었으므로 어울림 표 등은 적힌 높이를 그대로 둔다.
-        let split_when_loaded =
-            (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
         // 간격이 있는 표는 이번에 정한 전체 높이도 조각 높이로 적는다.
         let keeps =
             height.is_none() && (table.cell_spacing <= 0 || table.holds_first_page_height());

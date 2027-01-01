@@ -277,7 +277,10 @@ fn assert_leaf(
         (start, end),
         "필드 scalar 범위"
     );
-    assert_eq!(range.inner_slot_count, 0, "개체는 누름틀 바깥에 있다");
+    assert!(
+        paragraph.controls_within(0).is_empty(),
+        "개체는 누름틀 바깥에 있다"
+    );
     let Control::Field(field) = &paragraph.controls[range.control_idx] else {
         panic!("필드 범위가 원래 Field를 가리켜야 한다");
     };
@@ -363,7 +366,7 @@ fn field_metadata(paragraph: &Paragraph) -> Value {
         "field": field,
         "control_index": range.control_idx,
         "end_field_id": range.end_field_id,
-        "inner_slot_count": range.inner_slot_count,
+        "controls_within": paragraph.controls_within(0).len(),
     })
 }
 

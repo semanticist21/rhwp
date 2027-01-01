@@ -454,7 +454,7 @@ impl DocumentCore {
         }
         // [#4149] 컨트롤 삭제는 char_offsets −8 시프트로 compose 입력을 바꾼다 —
         // 빈 문단 분기도 포함해 단일줄 과밀 memo 를 무효화한다. 삽입 쌍둥이
-        // `shift_for_inline_control_insert` 와 대칭 (셀 그림/도형/수식/각주 삭제
+        // `insert_control` 와 대칭 (셀 그림/도형/수식/각주 삭제
         // 가족이 전부 이 함수로 수렴).
         para.invalidate_layout_inputs();
         // 글자처럼 취급한 개체는 줄 나눔이 그 높이를 잰다. 어울림·자리 차지 개체는 줄 높이가 아니라
@@ -1145,17 +1145,7 @@ impl crate::document_core::DocumentCore {
             idx
         };
 
-        // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.
-        paragraph.align_ctrl_data_records();
-        paragraph
-            .controls
-            .insert(insert_idx, Control::NewNumber(new_number));
-        paragraph.ctrl_data_records.insert(insert_idx, None);
-
-        paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-        paragraph.char_count += 8;
-        paragraph.control_mask |= 1u32 << 0x0012;
-        paragraph.has_para_text = true;
+        paragraph.insert_control(insert_idx, char_offset, Control::NewNumber(new_number));
         self.shift_active_field_for_control_insert(section_idx, para_idx, insert_idx);
 
         self.reflow_paragraph(section_idx, para_idx);
@@ -1214,20 +1204,14 @@ impl crate::document_core::DocumentCore {
         };
 
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.
-        para.align_ctrl_data_records();
-        para.controls.insert(
+        para.insert_control(
             insert_idx,
+            text_offset,
             Control::NewNumber(NewNumber {
                 number_type: AutoNumberType::Page,
                 number: start_num,
             }),
         );
-        para.ctrl_data_records.insert(insert_idx, None);
-        para.shift_for_inline_control_insert(insert_idx, text_offset);
-        para.char_count += 8;
-        para.control_mask |= 1u32 << 0x0012;
-        para.has_para_text = true;
         // 이 문단이나 그 안쪽의 활성 누름틀은 컨트롤 번호가 밀렸을 수 있다.
         if self.active_field.as_ref().is_some_and(|active| {
             active.section_idx == section_idx

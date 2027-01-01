@@ -13,7 +13,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{Paragraph, StreamSlot};
 use crate::model::shape::{
     turned_text_box, Caption, CaptionDirection, CaptionVertAlign, ShapeObject,
 };
@@ -1401,24 +1401,7 @@ impl DocumentCore {
                 crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
 
             // 컨트롤 추가
-            // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.
-            paragraph.align_ctrl_data_records();
-            paragraph
-                .controls
-                .insert(insert_idx, Control::Shape(Box::new(shape_obj)));
-            paragraph.ctrl_data_records.insert(insert_idx, None);
-
-            // 컨트롤은 char_offsets 에 원소로 들어가지 않고 8 code unit 갭으로 표현된다.
-            // 각주·수식·그림 경로와 같은 공용 시프트로 갭을 내고 뒤 누름틀 번호도 민다.
-            paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-
-            // char_count 갱신 (확장 컨트롤 = 8 code units)
-            paragraph.char_count += 8;
-
-            // control_mask에 GSO 비트 설정
-            paragraph.control_mask |= 0x00000800;
-            // has_para_text 보장
-            paragraph.has_para_text = true;
+            paragraph.insert_control(insert_idx, char_offset, Control::Shape(Box::new(shape_obj)));
             insert_ctrl_idx = insert_idx;
         }
         self.shift_active_field_for_control_insert(section_idx, para_idx, insert_ctrl_idx);
@@ -3180,14 +3163,16 @@ impl DocumentCore {
                 ))
             }
         };
-        // GroupShape를 꺼냄
-        let group_ctrl = para.controls.remove(control_idx);
-        if control_idx < para.ctrl_data_records.len() {
-            para.ctrl_data_records.remove(control_idx);
-        }
-        if para.char_count >= 8 {
-            para.char_count -= 8;
-        }
+        // GroupShape를 꺼낸다. 그 번호와 8유닛은 첫 자식이 물려받는다.
+        let group_slot = para
+            .stream_slots(&mut Vec::new())
+            .into_iter()
+            .find(|entry| entry.slot == StreamSlot::Control(control_idx))
+            .map(|entry| entry.pos);
+        let group_ctrl = std::mem::replace(
+            &mut para.controls[control_idx],
+            Control::PageHide(Default::default()),
+        );
 
         let group_shape = match group_ctrl {
             Control::Shape(s) => match *s {
@@ -3204,7 +3189,7 @@ impl DocumentCore {
         let (group_w, group_h) = (gc.width as f64, gc.height as f64);
 
         // 자식들을 개별 컨트롤로 복원
-        let mut insert_idx = control_idx;
+        let mut children = Vec::with_capacity(group_shape.children.len());
         for mut child in group_shape.children {
             // 자식이 그려진 자리의 권위는 렌더링 행렬(최상위 묶음 좌표계)이다. offset_x/y 와
             // 크기 필드는 저장 경로에 따라 행렬과 어긋날 수 있어(회전 행렬 보정 등) 쓰지 않는다.
@@ -3297,37 +3282,32 @@ impl DocumentCore {
                 group_geometry::refresh_top_level_frame(&mut child);
             }
 
-            // 문단에 삽입
-            // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.
-            para.align_ctrl_data_records();
             // 그림 자식은 한컴처럼 그림 컨트롤로 되살린다. 도형 컨트롤에 담으면 그림 속성·쪽 개체
             // 목록이 그 그림을 찾지 못한다.
-            let control = match child {
+            children.push(match child {
                 ShapeObject::Picture(picture) => Control::Picture(picture),
                 child => Control::Shape(Box::new(child)),
-            };
-            para.controls.insert(insert_idx, control);
-            para.ctrl_data_records.insert(insert_idx, None);
-            para.char_count += 8;
-            para.control_mask |= 0x00000800;
-            para.has_para_text = true;
-            insert_idx += 1;
+            });
         }
 
-        // 그룹 1개 → 자식 N개: 첫 자식이 묶음의 8유닛을 물려받고, 나머지 N-1 개는 도형·각주
-        // 넣기와 같은 공용 시프트로 묶음 뒤에 갭을 낸다. char_offsets 만 밀면 글자 모양 경계·
-        // 범위 태그·줄 시작이 옛 좌표에 남아 뒤 글의 서식이 앞으로 당겨진다.
-        let children_count = insert_idx - control_idx;
-        if children_count > 1 {
-            let text_positions = para.control_edit_positions();
-            let char_offset = text_positions
-                .get(control_idx)
-                .copied()
-                .unwrap_or_else(|| para.text.chars().count());
+        // 그룹 1개 → 자식 N개: 첫 자식이 묶음의 8유닛을 물려받고, 나머지 N-1 개는 그 바로 뒤에 자리를 연다.
+        let children_count = children.len();
+        para.align_ctrl_data_records();
+        let added = (children_count as u32).saturating_sub(1) * 8;
+        if added > 0 {
+            if let Some(pos) = group_slot {
+                para.open_stream(pos + 8, added);
+            }
             for _ in 1..children_count {
-                para.shift_for_control_slot_insert(char_offset);
+                para.shift_field_controls_for_insert(control_idx + 1);
             }
         }
+        para.ctrl_data_records
+            .splice(control_idx..=control_idx, children.iter().map(|_| None));
+        para.controls.splice(control_idx..=control_idx, children);
+        para.char_count += added;
+        para.control_mask |= 0x00000800;
+        para.has_para_text = true;
 
         // 묶음 하나가 자식 N개가 되면 뒤 컨트롤 번호가 N-1 만큼 밀린다. 누름틀 범위가 옛
         // 번호에 남으면 자식 도형을 가리켜, 누름틀이 조회와 저장에서 사라진다.
@@ -3338,9 +3318,6 @@ impl DocumentCore {
                 idx
             }
         };
-        for range in &mut para.field_ranges {
-            range.control_idx = remap(range.control_idx);
-        }
         Self::remap_active_field_root_control(
             &mut self.active_field,
             section_idx,

@@ -278,9 +278,6 @@ fn validate_paragraph(
         if p.controls.get(r.control_idx).and_then(field).is_none()
             || r.start_char_idx > r.end_char_idx
             || r.end_char_idx > chars
-            || r.control_idx
-                .checked_add(r.inner_slot_count)
-                .is_none_or(|end| end >= p.controls.len())
         {
             return Err(reject(
                 &located.path,
