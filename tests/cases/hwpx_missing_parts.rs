@@ -630,6 +630,16 @@ fn chart_refs(package: &Package) -> Vec<String> {
         .collect()
 }
 
+/// 저장본은 제 안에 없는 차트를 가리키지 않는다. 파트가 없던 차트는 대체 OLE에서 꺼낸 파트를 가리킨다.
+fn assert_charts_in_package(package: &Package, name: &str) {
+    for part in chart_refs(package) {
+        assert!(
+            package.0.iter().any(|(file, _)| *file == part),
+            "{name}: {part}"
+        );
+    }
+}
+
 /// 차트 목록의 자료와 쪽마다 그린 SVG.
 fn chart_view(bytes: &[u8]) -> (Vec<serde_json::Value>, Vec<String>) {
     let core = DocumentCore::from_bytes(bytes).unwrap();
@@ -670,7 +680,8 @@ fn saved_copy_of_a_document_without_its_chart_part_opens_whole() {
         let first = package.clone().without(&[refs[0].as_str()]);
         let core = DocumentCore::from_bytes(&first.bytes()).unwrap();
         let saved = Package::read(core.export_hwpx_native().unwrap());
-        assert_eq!(chart_refs(&saved), refs[1..], "{name}");
+        assert!(chart_refs(&saved).ends_with(&refs[1..]), "{name}");
+        assert_charts_in_package(&saved, &name);
 
         let all: Vec<&str> = refs.iter().map(String::as_str).collect();
         let lost = package.without(&all);
@@ -678,7 +689,7 @@ fn saved_copy_of_a_document_without_its_chart_part_opens_whole() {
         assert_saves(&lost, &name);
         let core = DocumentCore::from_bytes(&lost.bytes()).unwrap();
         let saved = core.export_hwpx_native().unwrap();
-        assert_eq!(chart_refs(&Package::read(saved.clone())), [""; 0], "{name}");
+        assert_charts_in_package(&Package::read(saved.clone()), &name);
         // 대체 OLE의 자료로 읽고 그린다. 저장한 뒤 다시 열어도 같다.
         let (data, drawn) = chart_view(&lost.bytes());
         assert_eq!(data.len(), refs.len(), "{name}");

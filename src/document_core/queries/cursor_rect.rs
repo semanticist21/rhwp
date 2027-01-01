@@ -5206,8 +5206,12 @@ impl DocumentCore {
                     end_fallback.get_or_insert(hit);
                 }
             }
-            // 같은 줄에서는 다음 런의 시작을 우선하되 줄을 넘는 경계는 앞 줄 끝이다.
-            if matches!(node.node_type, RenderNodeType::TextLine(_)) {
+            // 같은 줄에서는 다음 런의 시작을 우선하되 줄을 넘는 경계는 앞 줄 끝이다. 세로쓰기는 글자마다 줄 노드가
+            // 하나라 줄 끝이 아니다.
+            let upright = (node.children.iter()).any(
+                |child| matches!(&child.node_type, RenderNodeType::TextRun(run) if run.is_vertical),
+            );
+            if matches!(node.node_type, RenderNodeType::TextLine(_)) && !upright {
                 if let Some((hit, _)) = &mut end_fallback {
                     hit.at_run_end = false;
                 }
