@@ -762,7 +762,7 @@ fn public_preflight_matches_every_export_error_variant_and_blocker() {
 
     let fixture = std::str::from_utf8(include_bytes!("../samples/hml/formatting_table.hml"))
         .expect("fixture is UTF-8");
-    let lossy_bytes = fixture.replacen("Type=\"None\"", "Type=\"Dash\"", 1);
+    let lossy_bytes = fixture.replacen("Type=\"None\"", "Type=\"DoubleWave\"", 1);
     let lossy =
         DocumentCore::from_bytes(lossy_bytes.as_bytes()).expect("lossy HML should still import");
 

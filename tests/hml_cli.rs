@@ -213,7 +213,7 @@ fn export_hml_refusals_are_nonzero_structured_and_write_nothing() {
 
     let fixture = std::str::from_utf8(include_bytes!("../samples/hml/formatting_table.hml"))
         .expect("fixture is UTF-8");
-    let lossy_bytes = fixture.replacen("Type=\"None\"", "Type=\"Dash\"", 1);
+    let lossy_bytes = fixture.replacen("Type=\"None\"", "Type=\"DoubleWave\"", 1);
     let lossy_input = unique_temp_dir("cli_lossy_input").with_extension("hml");
     let lossy_output = unique_temp_dir("cli_lossy_output").with_extension("hml");
     std::fs::write(&lossy_input, lossy_bytes).expect("write lossy HML");

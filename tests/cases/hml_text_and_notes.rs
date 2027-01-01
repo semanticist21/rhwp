@@ -181,7 +181,7 @@ fn caption_belongs_to_its_table_and_blocks_saving() {
         r#"<CAPTION FullSize="false" Gap="850" LastWidth="20000" Side="Top" Width="8504">{}</CAPTION>"#,
         paralist("<CHAR>표 설명</CHAR>")
     );
-    let core = open(&hml(&format!(
+    let mut core = open(&hml(&format!(
         r#"<P><TEXT><TABLE ColCount="1" RowCount="1"><SHAPEOBJECT>{caption}</SHAPEOBJECT><ROW><CELL ColAddr="0" RowAddr="0" ColSpan="1" RowSpan="1" Width="20000" Height="1000">{}</CELL></ROW></TABLE></TEXT></P>"#,
         paralist("<CHAR>칸</CHAR>")
     )));
@@ -194,13 +194,15 @@ fn caption_belongs_to_its_table_and_blocks_saving() {
     assert_eq!(caption.paragraphs[0].text, "표 설명");
     assert_eq!((caption.width, caption.spacing), (8504, 850));
     assert_eq!(table.cells[0].paragraphs.len(), 1);
-    let blockers = core
-        .hml_export_preflight()
+    core.hml_export_preflight()
         .expect_err("캡션은 아직 쓰지 않는다");
-    assert!(blockers
-        .blockers()
-        .iter()
-        .any(|blocker| blocker.message.contains("caption")));
+    // 저장을 막은 것이 캡션뿐인지 확인한다.
+    let Control::Table(table) = &mut core.document_mut().sections[0].paragraphs[0].controls[0]
+    else {
+        unreachable!()
+    };
+    table.caption = None;
+    core.hml_export_preflight().expect("캡션이 없으면 저장된다");
 }
 
 #[test]

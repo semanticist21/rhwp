@@ -24674,7 +24674,7 @@ fn test_export_hml_binding_preserves_edit_and_fragment() {
 fn test_export_hml_error_message_exposes_blocker_codes() {
     let fixture = std::str::from_utf8(include_bytes!("../../samples/hml/formatting_table.hml"))
         .expect("fixture is UTF-8");
-    let lossy = fixture.replacen("Type=\"None\"", "Type=\"Dash\"", 1);
+    let lossy = fixture.replacen("Type=\"None\"", "Type=\"DoubleWave\"", 1);
     let doc = HwpDocument::new(lossy.as_bytes()).expect("lossy HML should import");
     let error = doc
         .core
@@ -24693,7 +24693,7 @@ fn test_export_hml_error_message_exposes_blocker_codes() {
 fn test_hml_open_metadata_uses_shared_preflight_for_import_and_ir_loss() {
     let fixture = std::str::from_utf8(include_bytes!("../../samples/hml/formatting_table.hml"))
         .expect("fixture is UTF-8");
-    let lossy = fixture.replacen("Type=\"None\"", "Type=\"Dash\"", 1);
+    let lossy = fixture.replacen("Type=\"None\"", "Type=\"DoubleWave\"", 1);
     let import_loss = HwpDocument::new(lossy.as_bytes()).expect("lossy HML should import");
     let import_json: Value =
         serde_json::from_str(&import_loss.get_hml_open_metadata()).expect("metadata JSON");
@@ -24734,7 +24734,7 @@ fn test_hml_open_metadata_uses_shared_preflight_for_import_and_ir_loss() {
 fn test_hml_open_metadata_reports_mixed_import_and_ir_loss() {
     let fixture = std::str::from_utf8(include_bytes!("../../samples/hml/formatting_table.hml"))
         .expect("fixture is UTF-8");
-    let lossy = fixture.replacen("Type=\"None\"", "Type=\"Dash\"", 1);
+    let lossy = fixture.replacen("Type=\"None\"", "Type=\"DoubleWave\"", 1);
     let mut doc = HwpDocument::new(lossy.as_bytes()).expect("lossy HML should import");
     doc.document_mut().sections[0].paragraphs[0].column_type =
         crate::model::paragraph::ColumnBreakType::Section;
