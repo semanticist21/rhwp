@@ -105,6 +105,11 @@ fn issue_8701_nested_cell_join_checks_the_preceding_paragraph_fields() {
     let paragraphs = &mut table.cells[5].paragraphs;
     let original = paragraphs[0].clone();
     paragraphs.push(original);
+    paragraphs[0]
+        .char_offsets
+        .iter_mut()
+        .for_each(|at| *at += 8);
+    paragraphs[0].char_count += 8;
     paragraphs[0].orphan_field_ends.push(OrphanFieldEnd {
         char_idx: 0,
         field_id: 7,

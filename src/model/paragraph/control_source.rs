@@ -9,40 +9,6 @@ pub(crate) struct ControlSourcePosition {
 }
 
 impl Paragraph {
-    /// 마지막 글자 뒤(글자 없는 문단이면 문단 전체)에서 `control_index` 번째 제어보다 앞에
-    /// 놓이는 `controls[]` 밖 8유닛 슬롯의 수.
-    ///
-    /// 누름틀 끝·다단락 누름틀 끝·제목 차례 표시는 CTRL_HEADER 없이 원시 스트림의 8유닛을
-    /// 차지한다. 놓이는 순서는 직렬화와 같다(`serializer/body_text.rs`): 다단락 누름틀 끝과
-    /// 제목 차례 표시가 제어들보다 먼저 오고, 같은 문단에서 연 누름틀의 끝은 그 누름틀이 감싼
-    /// 마지막 제어(`control_idx + inner_slot_count`) 바로 뒤에 온다. 한/글이 저장한 줄 시작
-    /// (`LineSeg::text_start`)도 이 슬롯을 센 값이다.
-    pub(crate) fn trailing_auxiliary_slots_before(&self, control_index: usize) -> u32 {
-        self.trailing_auxiliary_slots(control_index, self.text.chars().count())
-    }
-
-    fn trailing_auxiliary_slots(&self, control_index: usize, text_len: usize) -> u32 {
-        let leading = self
-            .title_marks
-            .iter()
-            .filter(|mark| mark.char_idx >= text_len)
-            .count()
-            + self
-                .orphan_field_ends
-                .iter()
-                .filter(|end| end.char_idx >= text_len)
-                .count();
-        let closed = self
-            .field_ranges
-            .iter()
-            .filter(|range| {
-                range.end_char_idx >= text_len
-                    && range.control_idx.saturating_add(range.inner_slot_count) < control_index
-            })
-            .count();
-        (leading + closed) as u32
-    }
-
     pub(crate) fn control_source_positions(&self) -> Vec<ControlSourcePosition> {
         match self.control_source_positions_with_storage(&crate::storage::Unbounded) {
             Ok(value) => value,
@@ -77,6 +43,8 @@ impl Paragraph {
         let complete_empty_stream = chars.is_empty()
             && self.char_offsets.is_empty()
             && self.char_count >= (self.controls.len() as u32).saturating_mul(CTRL_CHAR_CODE_UNITS);
+        let after_text = positions.partition_point(|&at| at < chars.len());
+        let trailing = self.trailing_auxiliary_slots(after_text, text_end);
         let mut result = storage.vec(positions.len())?;
         let mut group_start = 0;
         while group_start < positions.len() {
@@ -122,11 +90,7 @@ impl Paragraph {
                     && at >= chars.len()
                     && self.char_offsets.len() == chars.len());
             for index in group_start..group_end {
-                let auxiliary = if follows_text {
-                    self.trailing_auxiliary_slots(index, chars.len())
-                } else {
-                    0
-                };
+                let auxiliary = if follows_text { trailing[index] } else { 0 };
                 storage.push(
                     &mut result,
                     ControlSourcePosition {

@@ -35,11 +35,21 @@ struct ControlAxis {
     placeholders: Vec<usize>,
     offsets: Vec<u32>,
     char_count: u32,
+    /// 필드 끝과 제목 차례 표시의 위치. 앞에서부터 차례대로다.
+    #[serde(default)]
+    marks: Vec<u32>,
     // [#8303] 줄 시작 보정폭(`hwpx_axis_shift`)은 싣지 않는다. 그 값은 원본 IR 의 저장 줄과
     // 문자 축의 관계인데, HWPX 파일의 `textpos` 는 저장기가 HWP5 전용 슬롯만큼 이미 내려
     // 쓴 값이다(#5943). 다시 읽은 파일 축의 보정폭은 파서가 마커와 머리 run 으로 센다
     // (#7526). 원본 값(HWP3 은 0)으로 덮어쓰면 다시 저장할 때마다 같은 폭을 또 뺀다.
     // 옛 마커의 `axis_shift` 키는 읽을 때 무시한다.
+}
+
+fn sorted_marks(para: &mut Paragraph) -> Vec<u32> {
+    let mut marks = Vec::new();
+    para.each_mark_pos(|pos| marks.push(*pos));
+    marks.sort_unstable();
+    marks
 }
 
 impl ControlAxis {
@@ -57,12 +67,16 @@ impl ControlAxis {
             return None;
         }
         let visible: String = para.text.chars().filter(|ch| *ch != '\u{fffc}').collect();
+        // 저장기는 하이퍼링크를 시작과 끝 표지로 쓴다. 끝 표지의 자리까지 든 축을 적는다.
+        let converted = crate::serializer::body_text::hwp3_hyperlinks_as_fields(para);
+        let mut written = converted.unwrap_or_else(|| para.clone());
         Some(Self {
             paragraph: index,
             visible_text_sha256: digest(visible.as_bytes()),
             placeholders,
-            offsets: para.char_offsets.clone(),
-            char_count: para.char_count,
+            marks: sorted_marks(&mut written),
+            offsets: written.char_offsets,
+            char_count: written.char_count,
         })
     }
 
@@ -84,6 +98,8 @@ impl ControlAxis {
                 .last()
                 .is_some_and(|&offset| offset >= self.char_count)
             || !self.offsets.windows(2).all(|pair| pair[0] <= pair[1])
+            // 표지의 자리를 적지 않은 옛 저장본은 파일의 축을 그대로 쓴다.
+            || self.marks.len() != sorted_marks(para).len()
         {
             return;
         }
@@ -101,6 +117,13 @@ impl ControlAxis {
         para.text = text;
         para.char_offsets.clone_from(&self.offsets);
         para.char_count = self.char_count;
+        let from = sorted_marks(para);
+        para.each_mark_pos(|pos| {
+            if let Ok(at) = from.binary_search(pos) {
+                *pos = self.marks[at];
+            }
+        });
+        para.settle_marks();
     }
 }
 

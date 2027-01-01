@@ -1,9 +1,11 @@
 //! 각주/미주(+미주 수식) native 명령 (object_ops 분할, #1904).
 
+use crate::document_core::inline_control::{insert_slot, remove_slot};
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
+use crate::serializer::body_text::control_stream_slots;
 
 impl DocumentCore {
     fn find_note_equation_ref(
@@ -510,23 +512,11 @@ impl DocumentCore {
         let insert_idx =
             crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
 
-        // [#3214] insert_idx 는 controls 기준이다. HWPX 문서는 ctrl_data_records 가 controls
-        // 보다 짧은 상태가 정상이므로(파서가 채우지 않음), 정렬 없이 같은 인덱스로 insert 하면
-        // 범위 초과로 패닉한다.
-        paragraph.align_ctrl_data_records();
-        paragraph
-            .controls
-            .insert(insert_idx, Control::Footnote(Box::new(footnote)));
-        paragraph.ctrl_data_records.insert(insert_idx, None);
-
-        // char_offsets 조정: char_offset 위치에 8바이트 갭 생성
-        // char_offsets[i]는 텍스트 i번째 문자의 UTF-16 오프셋 (컨트롤은 갭으로 표현)
-        // 주의: char_offset은 텍스트 기준 인덱스이지만, char_offsets 배열 길이는 text.chars().count()
-        // text에 포함되지 않는 제어 문자(cc - text_len 차이)가 있을 수 있으므로 범위 확인
-        paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-        paragraph.char_count += 8;
-        paragraph.control_mask |= 1u32 << 0x0011; // 각주/미주 비트
-        paragraph.has_para_text = true;
+        paragraph.insert_control(
+            insert_idx,
+            char_offset,
+            Control::Footnote(Box::new(footnote)),
+        );
         self.shift_active_field_for_control_insert(section_idx, para_idx, insert_idx);
 
         // 전체 각주 순서 번호 재계산 (1부터 순차)
@@ -645,14 +635,11 @@ impl DocumentCore {
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         let insert_idx =
             crate::document_core::helpers::inline_control_insert_index(para, char_offset);
-        para.align_ctrl_data_records();
-        para.controls
-            .insert(insert_idx, Control::Footnote(Box::new(footnote)));
-        para.ctrl_data_records.insert(insert_idx, None);
-        para.shift_for_inline_control_insert(insert_idx, char_offset);
-        para.char_count += 8;
-        para.control_mask |= 1u32 << 0x0011; // 각주/미주 비트
-        para.has_para_text = true;
+        para.insert_control(
+            insert_idx,
+            char_offset,
+            Control::Footnote(Box::new(footnote)),
+        );
         // 이 문단이나 그 안쪽의 활성 누름틀은 컨트롤 번호가 밀렸을 수 있다.
         if self.active_field.as_ref().is_some_and(|active| {
             active.section_idx == section_idx
@@ -778,14 +765,7 @@ impl DocumentCore {
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         let insert_idx =
             crate::document_core::helpers::inline_control_insert_index(para, char_offset);
-        para.align_ctrl_data_records();
-        para.controls
-            .insert(insert_idx, Control::Endnote(Box::new(endnote)));
-        para.ctrl_data_records.insert(insert_idx, None);
-        para.shift_for_inline_control_insert(insert_idx, char_offset);
-        para.char_count += 8;
-        para.control_mask |= 1u32 << 0x0011; // 각주/미주 비트
-        para.has_para_text = true;
+        para.insert_control(insert_idx, char_offset, Control::Endnote(Box::new(endnote)));
         // 이 문단이나 그 안쪽의 활성 누름틀은 컨트롤 번호가 밀렸을 수 있다.
         if self.active_field.as_ref().is_some_and(|active| {
             active.section_idx == section_idx
@@ -884,17 +864,7 @@ impl DocumentCore {
         let insert_idx =
             crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
 
-        // [#3214] 각주 경로와 동일 — controls 기준 인덱스를 쓰기 전에 정렬한다.
-        paragraph.align_ctrl_data_records();
-        paragraph
-            .controls
-            .insert(insert_idx, Control::Endnote(Box::new(endnote)));
-        paragraph.ctrl_data_records.insert(insert_idx, None);
-
-        paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-        paragraph.char_count += 8;
-        paragraph.control_mask |= 1u32 << 0x0011;
-        paragraph.has_para_text = true;
+        paragraph.insert_control(insert_idx, char_offset, Control::Endnote(Box::new(endnote)));
         self.shift_active_field_for_control_insert(section_idx, para_idx, insert_idx);
 
         let section = &mut self.document.sections[section_idx];
@@ -1185,29 +1155,14 @@ impl DocumentCore {
             (None, None) => control_idx,
         };
         if target != control_idx {
-            let remap = |index: usize| {
-                if index == control_idx {
-                    return target;
-                }
-                let index = if index > control_idx {
-                    index - 1
-                } else {
-                    index
-                };
-                if index >= target {
-                    index + 1
-                } else {
-                    index
-                }
+            // 필드 끝 같은 표지는 제자리에 둔 채 이 컨트롤의 8유닛만 옮긴다.
+            let (slot, _) = remove_slot(para, control_idx)?;
+            let slots = control_stream_slots(para);
+            let raw = match slots.get(target) {
+                Some(&Some((raw, _))) if objects_before < others.len() => raw,
+                _ => slots[target - 1].map_or(0, |(raw, _)| raw + 8),
             };
-            para.align_ctrl_data_records();
-            let control = para.controls.remove(control_idx);
-            para.controls.insert(target, control);
-            let record = para.ctrl_data_records.remove(control_idx);
-            para.ctrl_data_records.insert(target, record);
-            for range in &mut para.field_ranges {
-                range.control_idx = remap(range.control_idx);
-            }
+            insert_slot(para, raw, target, slot)?;
             self.document.sections[section_idx].raw_stream = None;
             // 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
             self.number_notes_by_section(crate::model::control::AutoNumberType::Footnote, None);

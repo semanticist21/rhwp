@@ -18,7 +18,9 @@ use super::record_writer::write_records;
 
 use crate::model::control::Control;
 use crate::model::document::Section;
-use crate::model::paragraph::{CharShapeRef, ColumnBreakType, LineSeg, Paragraph, RangeTag};
+use crate::model::paragraph::{
+    CharShapeRef, ColumnBreakType, LineSeg, Paragraph, RangeTag, StreamEntry, StreamSlot,
+};
 use crate::parser::record::Record;
 use crate::parser::tags;
 
@@ -186,15 +188,9 @@ fn try_serialize_section_inner<S: crate::storage::Storage>(
                         storage,
                     )?;
                 }
-                // 한컴 12.30은 구역 정의 바로 뒤에 단 정의가 없으면 첫 구역의 구역 정의(시작 쪽
-                // 번호·기본 탭 간격 등)를 무시한다. 글 앞에 낀 컨트롤(쪽 번호 위치 등) 뒤의 단 정의를
-                // 구역 정의 바로 뒤로 옮긴다. 글 앞 슬롯끼리라 글자 자리는 그대로다.
-                if let Some((secd, cold)) = misplaced_leading_column_def(&clone) {
-                    clone.align_ctrl_data_records();
-                    clone.controls[secd + 1..=cold].rotate_right(1);
-                    clone.ctrl_data_records[secd + 1..=cold].rotate_right(1);
-                }
-                Ok(Some(clone))
+                Ok(Some(
+                    with_adjoined_column_def(&clone, storage)?.unwrap_or(clone),
+                ))
             }
         })
         .transpose()?
@@ -1034,6 +1030,24 @@ fn push_guide_residue(
     });
 }
 
+/// 구역 첫 문단의 단 정의를 구역 정의 바로 뒤로 옮긴 사본. 이미 붙어 있거나 옮길 수 없으면 `None`이다.
+///
+/// 한컴 12.30은 구역 정의 바로 뒤에 단 정의가 없으면 첫 구역의 구역 정의(시작 쪽 번호·기본 탭 간격 등)를 무시한다.
+/// 글 앞 슬롯끼리 자리를 바꾸므로 글자 자리는 그대로다.
+pub(crate) fn with_adjoined_column_def<S: crate::storage::Storage>(
+    para: &Paragraph,
+    storage: &S,
+) -> Result<Option<Paragraph>, S::Error> {
+    let Some((secd, cold)) = misplaced_leading_column_def(para) else {
+        return Ok(None);
+    };
+    let mut para = storage.clone_paragraph(para)?;
+    para.align_ctrl_data_records();
+    para.controls[secd + 1..=cold].rotate_right(1);
+    para.ctrl_data_records[secd + 1..=cold].rotate_right(1);
+    Ok(Some(para))
+}
+
 /// 구역 정의와 그 뒤 첫 단 정의 사이에 다른 컨트롤이 끼었으면 두 차례를 돌려준다.
 /// 단 정의가 글보다 앞 슬롯에 있고 필드·고정폭 빈칸이 그 사이 차례를 가리키지 않을 때만 옮길 수 있다.
 fn misplaced_leading_column_def(para: &Paragraph) -> Option<(usize, usize)> {
@@ -1094,7 +1108,7 @@ pub(super) fn reset_generated_hyperlink_id(doc: &crate::model::document::Documen
 /// 연 필드에 범위가 없어 하이퍼링크 목록에서 빠진다. 끝 표지가 차지한 8유닛만큼 뒤 글자·서식·
 /// 줄 자리를 함께 민다(`insert_field_in_para`와 같은 규약).
 /// 슬롯이 없는 것은 종전대로 쓰지 않는다 — 없던 8유닛을 만들면 뒤 글자 자리가 밀린다.
-fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
+pub(crate) fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
     if !para
         .controls
         .iter()
@@ -1104,7 +1118,7 @@ fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
     }
     let slots = control_stream_slots(para);
     let mut out = para.clone();
-    let mut ends: Vec<(u32, usize, usize)> = Vec::new();
+    let mut ends: Vec<(u32, usize)> = Vec::new();
     for (control_idx, (ctrl, slot)) in out.controls.iter_mut().zip(slots).enumerate() {
         let Control::Hyperlink(link) = ctrl else {
             continue;
@@ -1112,7 +1126,13 @@ fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
         let Some((slot_pos, char_idx)) = slot else {
             continue;
         };
-        ends.push((slot_pos, char_idx, control_idx));
+        // 자리표 글자는 1유닛만 쓰기도 한다.
+        let end_pos = if para.char_offsets.get(char_idx) == Some(&slot_pos) {
+            para.gap_start(char_idx + 1)
+        } else {
+            slot_pos + 8
+        };
+        ends.push((end_pos, control_idx));
         let command = if link.url.is_empty() {
             std::mem::take(&mut link.text)
         } else {
@@ -1132,55 +1152,30 @@ fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
         });
     }
     // 뒤 슬롯부터 끝 표지를 넣어 앞 슬롯의 자리가 밀리지 않게 한다.
-    for &(slot_pos, slot_char, control_idx) in ends.iter().rev() {
-        let end_pos = slot_pos + 8;
-        // 자리표(U+FFFC) 슬롯은 그 글자 대신 시작을 쓰므로 범위는 다음 글자 앞에 둔다.
-        // 저장기는 그 글자 앞에서 닫지 못한 빈 필드를 글자 직전에 닫는다(④).
-        let char_idx = if out.char_offsets.get(slot_char) == Some(&slot_pos)
-            && out.text.chars().nth(slot_char) == Some('\u{FFFC}')
-        {
-            slot_char + 1
-        } else {
-            slot_char
-        };
-        let range_idx = out
-            .field_ranges
-            .iter()
-            .position(|range| {
-                range.start_char_idx > char_idx
-                    || (range.start_char_idx == char_idx && range.control_idx > control_idx)
-            })
-            .unwrap_or(out.field_ranges.len());
-        out.field_ranges.insert(
-            range_idx,
-            crate::model::paragraph::FieldRange {
-                start_char_idx: char_idx,
-                end_char_idx: char_idx,
-                control_idx,
-                ..Default::default()
-            },
-        );
-        for offset in out.char_offsets.iter_mut().filter(|o| **o >= end_pos) {
-            *offset += 8;
-        }
-        out.shift_position_metadata_for_stream_insertion(end_pos, 8);
+    for (end_pos, control_idx) in ends.into_iter().rev() {
+        out.open_stream(end_pos, 8);
+        out.field_ranges.push(crate::model::paragraph::FieldRange {
+            control_idx,
+            end_pos,
+            ..Default::default()
+        });
         out.char_count += 8;
     }
+    out.settle_marks();
     Some(out)
 }
 
-/// 저장기와 같은 순서로 각 컨트롤의 원본 슬롯 위치를 구한다.
+/// 각 컨트롤의 스트림 위치와 그 앞에 놓인 글자 번호.
 pub(crate) fn control_stream_slots(para: &Paragraph) -> Vec<Option<(u32, usize)>> {
     let mut slots = vec![None; para.controls.len()];
-    serialize_para_text_with_slots(para, Some(&mut slots), None);
+    for entry in para.stream_slots(&mut Vec::new()) {
+        if let StreamSlot::Control(ci) = entry.slot {
+            if entry.owns_char || para.controls[ci].occupies_ctrl_char_slot() {
+                slots[ci] = Some((entry.pos, entry.char_idx));
+            }
+        }
+    }
     slots
-}
-
-/// 저장기가 닫는 자리. 같은 문단 필드 뒤에 앞 문단에서 시작한 필드 끝을 잇는다.
-pub(crate) fn field_stream_ends(para: &Paragraph) -> Vec<Option<u32>> {
-    let mut ends = vec![None; para.field_ranges.len() + para.orphan_field_ends.len()];
-    serialize_para_text_with_slots(para, None, Some(&mut ends));
-    ends
 }
 
 fn serialize_para_text(para: &Paragraph) -> ParaTextResult {
@@ -1193,370 +1188,23 @@ fn try_serialize_para_text<S: crate::storage::Storage>(
     para: &Paragraph,
     storage: &S,
 ) -> Result<ParaTextResult, S::Error> {
-    try_serialize_para_text_with_slots(para, None, None, storage)
-}
-fn serialize_para_text_with_slots(
-    para: &Paragraph,
-    slots: Option<&mut [Option<(u32, usize)>]>,
-    ends: Option<&mut [Option<u32>]>,
-) -> ParaTextResult {
-    match try_serialize_para_text_with_slots(para, slots, ends, &crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
-    para: &Paragraph,
-    mut slots: Option<&mut [Option<(u32, usize)>]>,
-    mut ends: Option<&mut [Option<u32>]>,
-    storage: &S,
-) -> Result<ParaTextResult, S::Error> {
     let mut code_units: Vec<u16> = storage.vec(0)?;
     let text_chars: Vec<char> = storage.collect(para.text.chars())?;
-    let mut ctrl_idx = 0;
-    let mut prev_end: u32 = 0;
     let mut tab_idx: usize = 0; // TAB 확장 데이터 인덱스
     let mut residue_shifts: Vec<GuideResidueShift> = storage.vec(0)?;
+    let slots = para.stream_slots(&mut Vec::new());
+    storage.bytes(std::mem::size_of_val(slots.as_slice()))?;
+    let mut slots = slots.into_iter().peekable();
 
-    // field_ranges에서 FIELD_END 삽입 정보를 수집
-    // 두 종류로 분류:
-    // 1. mid-text: end_char_idx < text_chars.len() → 해당 텍스트 문자 앞 갭에 삽입
-    // 2. trailing: end_char_idx == text_chars.len() → 남은 컨트롤과 인터리빙
-    use std::collections::BTreeMap;
-    use std::collections::HashMap;
-    let text_len = para.text.chars().count();
-    let mut field_ends: BTreeMap<usize, Vec<FieldEndMarker>> = BTreeMap::new();
-    // trailing FIELD_END: control_idx → marker 매핑 (FIELD_BEGIN 직후에 삽입)
-    let mut trailing_end_after_ctrl: HashMap<usize, Vec<FieldEndMarker>> = HashMap::new();
-    // trailing FIELD_END 중 FIELD_BEGIN이 이미 본문에 배치된 경우 (orphan)
-    let trailing_orphan_ends: Vec<u32> = Vec::new();
-    // [#4402] empty_fields/trailing_end_after_ctrl 과 같은 키로 안내문 잔재를 매핑 —
-    // 자기 FIELD_END 직전에 되살린다. mismatch(orphan) 경로는 #3545 와 동일하게 제외한다
-    // (슬롯 위치 추정이 이미 무너진 퇴화 경로라 주입이 개선이라 단정할 수 없다).
-    let mut trailing_residues: HashMap<usize, Vec<&crate::model::control::GuideResidue>> =
-        HashMap::new();
-
-    // [#4.6] 위치별 방출 순서를 명시하기 위한 두 갈래.
-    //
-    // 파서는 FIELD_BEGIN/END 를 **스택(LIFO)** 으로 짝짓는다(`parser/body_text.rs`). 그래서 한
-    // 필드가 끝나는 자리에서 다음 필드가 시작하면 END 가 BEGIN 보다 먼저 나가야 하고, 빈
-    // 필드(시작==끝)는 자기 BEGIN 뒤에 END 가 붙어야 한다. 두 경우를 한 통에 담으면 순서를
-    // 가릴 수 없다.
-    //
-    // - `field_ends`   : 시작 < 끝 — 그 자리의 **모든 것보다 먼저** 나간다.
-    // - `empty_fields` : 시작 == 끝 — 자기 BEGIN(감싼 안쪽 슬롯이 있으면 그 뒤) **직후에**
-    //   나간다. 같은 자리의 빈 필드 둘을 BEGIN·BEGIN·END·END 로 쓰면 파서가 바깥·안쪽으로
-    //   짝지어 순서가 뒤바뀐다.
-    let mut empty_fields: BTreeMap<usize, Vec<EmptyFieldEnd>> = BTreeMap::new();
-    // 컨트롤 → 그 컨트롤이 여는 필드의 시작 문자 위치. FIELD_BEGIN 은 이 위치보다 앞에
-    // 나올 수 없다 — 갭 크기만 보고 밀어 넣으면 뒤 필드의 BEGIN 이 앞 갭으로 빨려 들어가
-    // 위치 0 에 두 개가 겹쳐 방출된다.
-    let mut field_begin_pos: HashMap<usize, usize> = HashMap::new();
-    for fr in &para.field_ranges {
-        if !field_begin_pos.contains_key(&fr.control_idx) {
-            storage.reserve_map(&mut field_begin_pos, 1)?;
+    for i in 0..=text_chars.len() {
+        let mut owned = false;
+        while let Some(entry) = slots.next_if(|entry| entry.char_idx == i) {
+            owned = entry.owns_char;
+            try_push_stream_slot(&mut code_units, &mut residue_shifts, para, entry, storage)?;
         }
-        field_begin_pos
-            .entry(fr.control_idx)
-            .and_modify(|p| *p = (*p).min(fr.start_char_idx))
-            .or_insert(fr.start_char_idx);
-    }
-
-    for (index, fr) in para.field_ranges.iter().enumerate() {
-        let mut marker = if let Some(control) = para.controls.get(fr.control_idx) {
-            field_end_marker(control)
-        } else {
-            FieldEndMarker::default()
-        };
-        marker.trace_index = Some(index);
-        let residue = guide_residue_for(para, fr);
-        if fr.end_char_idx < text_len && fr.start_char_idx == fr.end_char_idx {
-            if !empty_fields.contains_key(&fr.end_char_idx) {
-                storage.tree_entry::<usize, Vec<EmptyFieldEnd<'_>>>()?;
-            }
-            storage.push(
-                empty_fields.entry(fr.end_char_idx).or_default(),
-                (fr.control_idx + fr.inner_slot_count, marker, residue),
-            )?;
-        } else if fr.end_char_idx < text_len {
-            if !field_ends.contains_key(&fr.end_char_idx) {
-                storage.tree_entry::<usize, Vec<FieldEndMarker>>()?;
-            }
-            storage.push(field_ends.entry(fr.end_char_idx).or_default(), marker)?;
-        } else {
-            // trailing FIELD_END: control_idx가 남은 컨트롤에 포함되는지 판별은
-            // 메인 루프 후에 수행 (ctrl_idx 확정 후)
-            //
-            // [#5162] 텍스트 없이 표·그림만 감싼 0길이 누름틀(`start==end==text_len`)은
-            // 이 갈래로 온다. FIELD_END 를 자기 FIELD_BEGIN 직후(`control_idx`)에 닫으면
-            // 감싼 개체가 필드 **밖**으로 밀려 빈 누름틀이 되고, 한글이 그 자리에 안내문
-            // ("이곳을 마우스로 누르고 …")을 본문으로 찍는다. 파서가 채운 `inner_slot_count`
-            // 만큼 슬롯을 지나 `control_idx + inner_slot_count` 뒤에서 닫아야 개체가 필드
-            // 안에 남는다 — HWPX 직렬화기의 `control_idx + inner_slot_count == emitted_ctrl_idx`
-            // (serializer/hwpx/section.rs)와 동형이다. `inner_slot_count == 0`(순수 텍스트·빈
-            // 필드)이면 키가 `control_idx` 그대로라 종전과 동일하다.
-            let end_after = fr.control_idx + fr.inner_slot_count;
-            if !trailing_end_after_ctrl.contains_key(&end_after) {
-                storage.reserve_map(&mut trailing_end_after_ctrl, 1)?;
-            }
-            storage.push(
-                trailing_end_after_ctrl.entry(end_after).or_default(),
-                marker,
-            )?;
-            if let Some(residue) = residue {
-                if !trailing_residues.contains_key(&end_after) {
-                    storage.reserve_map(&mut trailing_residues, 1)?;
-                }
-                storage.push(trailing_residues.entry(end_after).or_default(), residue)?;
-            }
-        }
-    }
-
-    for (i, ch) in text_chars.iter().enumerate() {
-        let offset = if i < para.char_offsets.len() {
-            para.char_offsets[i]
-        } else {
-            prev_end
-        };
-
-        // 글자 다음 개체까지 품은 필드는 빈 필드처럼 해당 개체를 쓴 직후 닫는다.
-        let mut empty_here = empty_fields.remove(&i).unwrap_or_default();
-        // 다단락 필드의 종료 마커 — 짝 fieldBegin 이 앞 문단에 있어 `field_ranges` 가
-        // 아니라 `orphan_field_ends` 로 온다. 내지 않으면 8유닛 슬롯이 사라져 이 문단의
-        // lineseg 가 범위 밖이 되고 조판이 통째로 버려진다(01752 실측: 쪽수 1→2).
-        // `begin_ctrl_id` 가 0 이면 필드 종류를 모른다는 뜻이라 내지 않는다 — 종류를
-        // 지어내면 한글이 짝을 못 맞춘다.
-        for (index, ofe) in para
-            .orphan_field_ends
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.char_idx == i && o.begin_ctrl_id != 0)
-        {
-            let marker = FieldEndMarker {
-                ctrl_id: ofe.begin_ctrl_id,
-                memo_index: ofe.memo_index,
-                trace_index: Some(para.field_ranges.len() + index),
-            };
-            if ofe.pending_control_end(para, ctrl_idx) {
-                storage.push(&mut empty_here, (ofe.control_count - 1, marker, None))?;
-                continue;
-            }
-            trace_field_end(marker, prev_end, &mut ends);
-            try_push_field_end_ctrl(&mut code_units, marker, storage)?;
-            prev_end += 8;
-        }
-
-        // ① 여기서 **끝나는** 필드의 FIELD_END — 이 자리의 무엇보다 먼저 닫는다.
-        //    (그래야 같은 자리에서 시작하는 다음 필드의 BEGIN 과 뒤엉키지 않는다)
-        //    아래 자리표시자 판정보다도 앞서야 한다. 필드 바로 뒤의 자동번호 공백은 이 끝
-        //    슬롯을 지나야 `offset == prev_end` 가 되므로, 늦게 내면 공백을 리터럴로 쓰고
-        //    자동번호를 문단 끝에 덧붙여 다시 열 때 공백이 하나 남는다(#7528).
-        if let Some(markers) = field_ends.get(&i) {
-            for &marker in markers {
-                if let Some(range) = marker.trace_index.map(|index| &para.field_ranges[index]) {
-                    if range.pending_inline_end(para, ctrl_idx) {
-                        storage.push(
-                            &mut empty_here,
-                            (range.control_idx + range.inner_slot_count, marker, None),
-                        )?;
-                        continue;
-                    }
-                }
-                trace_field_end(marker, prev_end, &mut ends);
-                try_push_field_end_ctrl(&mut code_units, marker, storage)?;
-                prev_end += 8;
-            }
-        }
-
-        // 제목 차례 표시 — CTRL_HEADER 없는 인라인 컨트롤이라 여기서 직접 낸다.
-        // 같은 자리에 끝나는 필드보다 뒤, 새로 시작하는 컨트롤보다 앞에 놓는다.
-        for m in para.title_marks.iter().filter(|m| m.char_idx == i) {
-            try_push_extended_ctrl(
-                &mut code_units,
-                0x0008,
-                if m.ignore {
-                    tags::CTRL_TITLE_MARK_IGNORE_ON
-                } else {
-                    tags::CTRL_TITLE_MARK_IGNORE_OFF
-                },
-                storage,
-            )?;
-            prev_end += 8;
-        }
-
-        // [Task #1050] AutoNumber placeholder 검출:
-        // char_offsets[i] == prev_end 이고 ch == ' ' 이고 다음 char_offset 이 prev_end + 8 +
-        // (실제 char 폭)인 경우 = placeholder space (i char 한 자리 차지 + 다음 char 가 8 점프 후).
-        // 이 경우 ' ' 대신 AUTO_NUMBER 컨트롤 8 cu 작성 + prev_end = offset + 8.
-        let next_offset = if i + 1 < para.char_offsets.len() {
-            Some(para.char_offsets[i + 1])
-        } else {
-            None
-        };
-        // [#2740] placeholder 가 문단의 **마지막 문자**면 next_offset 이 없어 위 판정이
-        // 항상 실패했다. 그러면 공백을 리터럴로 쓰고 남은 컨트롤을 뒤에 다시 방출하므로,
-        // 재파싱 때 placeholder 가 하나 더 생겨 저장할 때마다 공백이 1개씩 무한히 늘었다
-        // (수렴하지 않음 — 쪽번호 자동번호가 든 머리말/꼬리말이 대표 사례).
-        //
-        // 마지막 문자를 placeholder 로 봐도 안전한 근거: 파서(parser/body_text.rs:334)는
-        // 0x0012 를 만나면 **항상** text 에 공백 placeholder 를 push 한다. 따라서 남은
-        // 컨트롤이 자동번호인데 공백이 마지막이면 그 공백이 곧 placeholder 다 — 진짜
-        // 공백이었다면 그 뒤에 placeholder 가 하나 더 붙어 마지막이 아니게 된다.
-        let is_last_text_char = i + 1 == text_chars.len();
-        // 자리표시자 판정 — 종류별 근거는 아래 `match` 팔에 적는다.
-        //
-        // 판정이 `prev_end`·`ctrl_idx` 에 걸려 있어 **갭을 채우기 전과 후에 각각** 묻는다.
-        // 문단 선두에 예약된 갭(구역·단 정의 자리)이 있으면 첫 물음에서는 `prev_end` 가
-        // 아직 0 이라 판정이 실패한다 — 그 자리를 채운 뒤 다시 물어야 자리표시자를 알아본다
-        // (#4957: `secd`·`cold` 를 앞세운 HWP3 첫 문단).
-        //
-        // 두 번째 물음도 공백 자리표시자를 받아야 각주·개체 바로 뒤나 구역·단 정의 뒤의
-        // 자동번호가 자기 자리에 써진다. 공백은 자리 폭으로도 가린다. 판별자가 글자가 아니라
-        // `controls[ctrl_idx]` 의 코드(0x0012)뿐이라, 미주 앞(#3495 SO-SUEOP 문단 238)이나 번호
-        // 바로 앞에서 끝나는 필드 안의 **진짜 공백**이 자동번호로 오인될 수 있다. 자리표시자는
-        // 8유닛이라 다음 글자가 8의 배수만큼 뒤에 오고, 1유닛인 진짜 공백은 뒤에 슬롯이 붙어도
-        // 그렇지 않다.
-        let is_placeholder = |prev_end: u32, ctrl_idx: usize| -> bool {
-            if offset != prev_end
-                || ctrl_idx >= para.controls.len()
-                || !next_offset.map_or(is_last_text_char, |n| n >= offset + 8)
-            {
-                return false;
-            }
-            match *ch {
-                // [#4957] HWP3 가시 개체의 자리표시자는 `U+FFFC` 다. 파서가 그 자리에
-                // **글자 하나 + 8유닛 슬롯**을 두므로(암호 HWP3 경로가 쓰던 계약을 전
-                // 경로로 넓힘) 자동번호 공백과 같은 모양이다 — 여기서 리터럴 대신 컨트롤을
-                // 써야 저장본에 원본에 없던 개체 문자가 남지 않는다(10k 전수 HWP3 28문서
-                // 56경로). 공백과 달리 컨트롤 종류를 가리지 않는다. `U+FFFC` 는 한컴
-                // 원본이 본문에 한 번도 쓰지 않는 글자라(hwp 0/6,579 · hwpx 0/3,418)
-                // 진짜 본문과 헷갈릴 여지가 없다.
-                '\u{FFFC}' => true,
-                // [#3495] 0x0012(자동번호)만 placeholder 공백을 만든다. 두 파서 모두
-                // 그렇다 — parser/body_text.rs 는 ch == 0x0012 일 때만, HWPX section.rs 는
-                // 0x0012 파트일 때만 text 에 공백을 push 한다. 각주·미주(0x0011)는
-                // placeholder 를 만들지 않으므로, 여기 포함하면 미주 앞의 진짜 공백을
-                // placeholder 로 오인해 컨트롤로 덮어쓴다 (SO-SUEOP.hwp 문단 238:
-                // 공백 12개 -> 11개, 뒤 텍스트가 한 칸 당겨짐).
-                ' ' => {
-                    matches!(control_char_code_and_id(&para.controls[ctrl_idx]).0, 0x0012)
-                        && next_offset.is_none_or(|n| (n - offset).is_multiple_of(8))
-                }
-                _ => false,
-            }
-        };
-        if is_placeholder(prev_end, ctrl_idx) {
-            if let Some(slots) = slots.as_deref_mut() {
-                slots[ctrl_idx] = Some((prev_end, i));
-            }
-            let (ctrl_code, ctrl_id) = control_char_code_and_id(&para.controls[ctrl_idx]);
-            try_push_extended_ctrl(&mut code_units, ctrl_code, ctrl_id, storage)?;
-            ctrl_idx += 1;
-            prev_end = offset + 8;
+        let Some(ch) = text_chars.get(i).filter(|_| !owned) else {
             continue;
-        }
-
-        // 갭에 컨트롤 문자 배치 (각 컨트롤 = 8 code unit)
-        // [#1795] 이 인덱스에 삽입될 FIELD_END(각 8 cu)의 공간을 먼저 예약한다.
-        // 예약 없이 갭을 컨트롤로 채우면 FIELD_END 전용 갭(8 cu)을 다음 컨트롤이
-        // 선점하여 이후 모든 char_offsets 가 시프트되고, 재파싱 시 lineseg
-        // text_start 매핑이 어긋나 줄바꿈 위치가 이동한다 (seoul_0043 글상자).
-        // ① 여기서 끝나는 필드의 FIELD_END 는 위 자리표시자 판정보다 먼저 냈다.
-
-        // ② 갭 채우기 — 아직 닫지 않은 빈 필드의 END 자리는 예약해 둔다.
-        while prev_end + 8 + empty_here.len() as u32 * 8 <= offset
-            && ctrl_idx < para.controls.len()
-            // 필드를 여는 컨트롤은 자기 시작 위치 전에 방출하지 않는다.
-            && field_begin_pos
-                .get(&ctrl_idx)
-                .is_none_or(|&start| start <= i)
-        {
-            if emits_ctrl_header(&para.controls[ctrl_idx]) {
-                if let Some(slots) = slots.as_deref_mut() {
-                    slots[ctrl_idx] = Some((prev_end, i));
-                }
-                let (ctrl_code, ctrl_id) = control_char_code_and_id(&para.controls[ctrl_idx]);
-                try_push_extended_ctrl(&mut code_units, ctrl_code, ctrl_id, storage)?;
-                prev_end += 8;
-            }
-            try_close_empty_fields(
-                &mut empty_here,
-                ctrl_idx,
-                &mut code_units,
-                &mut residue_shifts,
-                &mut prev_end,
-                &mut ends,
-                storage,
-            )?;
-            ctrl_idx += 1;
-        }
-
-        // ③ 이 자리에서 시작하는 필드의 FIELD_BEGIN 은 **갭 예산과 무관하게 강제 방출**한다.
-        //    갭은 텍스트 편집 뒤 실제 구조보다 크거나 작게 남을 수 있어서, 예산만 믿으면
-        //    필드가 통째로 사라진다(막기만 했을 때 실제로 165→164 로 줄었다).
-        while ctrl_idx < para.controls.len()
-            && field_begin_pos
-                .get(&ctrl_idx)
-                .is_some_and(|&start| start == i)
-        {
-            if emits_ctrl_header(&para.controls[ctrl_idx]) {
-                if let Some(slots) = slots.as_deref_mut() {
-                    slots[ctrl_idx] = Some((prev_end, i));
-                }
-                let (ctrl_code, ctrl_id) = control_char_code_and_id(&para.controls[ctrl_idx]);
-                try_push_extended_ctrl(&mut code_units, ctrl_code, ctrl_id, storage)?;
-                prev_end += 8;
-            }
-            try_close_empty_fields(
-                &mut empty_here,
-                ctrl_idx,
-                &mut code_units,
-                &mut residue_shifts,
-                &mut prev_end,
-                &mut ends,
-                storage,
-            )?;
-            ctrl_idx += 1;
-        }
-
-        // ③-b 갭을 채우고 나서 자리표시자를 다시 묻는다 — 위 첫 물음은 선두 예약 갭
-        //     때문에 실패했을 수 있다. 여기서 걸리면 `ctrl_idx` 가 갭을 채운 만큼 앞으로
-        //     가 있어, 자리표시자가 **자기 컨트롤**과 짝지어진다(#4957).
-        if is_placeholder(prev_end, ctrl_idx) {
-            if let Some(slots) = slots.as_deref_mut() {
-                slots[ctrl_idx] = Some((prev_end, i));
-            }
-            let (ctrl_code, ctrl_id) = control_char_code_and_id(&para.controls[ctrl_idx]);
-            try_push_extended_ctrl(&mut code_units, ctrl_code, ctrl_id, storage)?;
-            ctrl_idx += 1;
-            prev_end = offset + 8;
-            continue;
-        }
-
-        // ④ 닫는 슬롯을 이 자리에서 만나지 못한 빈 필드의 FIELD_END.
-        let before_close = prev_end;
-        try_close_empty_fields(
-            &mut empty_here,
-            usize::MAX,
-            &mut code_units,
-            &mut residue_shifts,
-            &mut prev_end,
-            &mut ends,
-            storage,
-        )?;
-        // ④-b 끝 표지가 이 글자 앞 자리를 채웠으면 자리표시자를 한 번 더 묻는다. 자리표(U+FFFC)
-        //     바로 앞에서 빈 필드가 닫히면(HWP3 하이퍼링크 뒤 책갈피) 그 뒤에야 글자가 제
-        //     자리에 오므로, 묻지 않으면 자리표를 글자로 써 다시 연 문서에 없던 글자가 생긴다.
-        if prev_end != before_close && is_placeholder(prev_end, ctrl_idx) {
-            if let Some(slots) = slots.as_deref_mut() {
-                slots[ctrl_idx] = Some((prev_end, i));
-            }
-            let (ctrl_code, ctrl_id) = control_char_code_and_id(&para.controls[ctrl_idx]);
-            try_push_extended_ctrl(&mut code_units, ctrl_code, ctrl_id, storage)?;
-            ctrl_idx += 1;
-            prev_end = offset + 8;
-            continue;
-        }
+        };
 
         // 텍스트 문자 쓰기
         match *ch {
@@ -1574,11 +1222,9 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
                     }
                 }
                 tab_idx += 1;
-                prev_end = offset + 8;
             }
             '\n' => {
                 storage.push(&mut code_units, 0x000A)?;
-                prev_end = offset + 1;
             }
             // [#5174] 묶음 빈칸(U+00A0)은 소프트 하이픈과 같이 **원본 표기를 따라간다.**
             // #1793 은 늘 코드 30(0x1E)으로 되돌렸지만, 한컴이 만든 문서는 두 표기를 다 쓴다
@@ -1592,7 +1238,6 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
                 // 묶음 빈칸 (HWP 5.0 표 7: 코드 30). 코드 24(0x18)는 하이픈이므로
                 // 여기 쓰면 안 된다 (#1793).
                 storage.push(&mut code_units, 0x001E)?;
-                prev_end = offset + 1;
             }
             // [#4895] 소프트 하이픈(U+00AD)은 **원본 표기를 따라간다.** #4776 은 늘
             // 코드 24(0x18)로 되돌렸지만, 한컴이 만든 문서는 두 표기를 다 쓴다
@@ -1603,7 +1248,6 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
             // 제어코드로 되돌리고, 나머지는 아래 기본 분기가 리터럴로 방출한다.
             '\u{00AD}' if para.control_mask & (1u32 << 0x0018) != 0 => {
                 storage.push(&mut code_units, 0x0018)?;
-                prev_end = offset + 1;
             }
             '\u{2007}' => {
                 if !para.literal_figure_spaces.contains(&i)
@@ -1613,13 +1257,11 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
                 } else {
                     storage.push(&mut code_units, 0x2007)?;
                 }
-                prev_end = offset + 1;
             }
             // 파서가 만들지 않는 C0 제어 문자(타자·붙이기로 들어온 것)는 HWP에서 컨트롤 코드로 읽혀
             // 뒤 글을 컨트롤 자리로 삼키거나 문단을 끊는다. 같은 한 칸을 차지하는 빈칸으로 쓴다.
             c if c < ' ' => {
                 storage.push(&mut code_units, 0x0020)?;
-                prev_end = offset + 1;
             }
             // [#10343] 짝 없는 서로게이트는 원래 코드 단위로 되돌린다. `□` 로 저장하면
             // 다시 열 때 전진 0 계약을 잃는다.
@@ -1630,7 +1272,6 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
                     .find_map(|&(position, unit)| (position == i).then_some(unit))
                     .unwrap_or(0x25A1);
                 storage.push(&mut code_units, unit)?;
-                prev_end = offset + 1;
             }
             c => {
                 let mut buf = [0u16; 2];
@@ -1638,133 +1279,7 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
                 for cu in encoded.iter() {
                     storage.push(&mut code_units, *cu)?;
                 }
-                prev_end = offset + encoded.len() as u32;
             }
-        }
-    }
-
-    // 남은 컨트롤 배치 + trailing FIELD_END 인터리빙
-    // FIELD_BEGIN 컨트롤 직후에 대응하는 FIELD_END를 삽입하여 올바른 순서를 보장한다.
-    //
-    // [#4402] 이 구간은 본디 위치 예산(offset/prev_end 갭 채우기)을 추적하지 않지만,
-    // `char_shapes` 시프트 계산은 절대 위치가 필요하다 — `prev_end` 를 그대로 이어 써서
-    // (메인 루프가 끝난 시점 값에서 시작) 8 code unit 씩 전진시킨다.
-
-    // [#9082] 글자 끝에서 닫히는 필드 가운데 닫는 자리(`control_idx + inner_slot_count`
-    // 번째 컨트롤 뒤)가 이미 본문 루프에서 지나간 것은 여기서 닫는다. 값이 든 누름틀이
-    // 이 경우다 — FIELD_BEGIN 이 값의 첫 글자 앞에서 나갔다. 파서는 `inner_slot_count` 를
-    // BEGIN 과 END 사이 컨트롤 수로 채우므로 아직 남은 컨트롤은 모두 그 필드 **밖**이다.
-    // 아래 루프는 `ctrl_idx` 부터만 보아 이 표식을 꺼내지 못하고, 그대로 두면 문단 맨
-    // 끝(남은 컨트롤들 뒤)에 붙어 필드가 뒤따르던 표·책갈피를 감싼다. 한글은 값을 채워도
-    // 끝 표식을 값 바로 뒤에 쓴다(`시작 · 값 · 끝 · 표1 · 표2`).
-    // 고아 종료 마커보다 먼저 닫는다 — 이 문단에서 연 필드가 앞 문단에서 연 필드보다 안쪽이다.
-    let mut passed_end_slots: Vec<usize> = storage.collect(
-        trailing_end_after_ctrl
-            .keys()
-            .copied()
-            .filter(|&end_after| end_after < ctrl_idx),
-    )?;
-    passed_end_slots.sort_unstable();
-    for end_after in passed_end_slots {
-        if let Some(end_markers) = trailing_end_after_ctrl.remove(&end_after) {
-            for marker in end_markers {
-                trace_field_end(marker, prev_end, &mut ends);
-                try_push_field_end_ctrl(&mut code_units, marker, storage)?;
-                prev_end += 8;
-            }
-        }
-    }
-
-    // 마지막 문자 뒤(또는 텍스트가 없는 문단)의 고아 종료 마커.
-    for (index, ofe) in para
-        .orphan_field_ends
-        .iter()
-        .enumerate()
-        .filter(|(_, o)| o.char_idx >= text_chars.len() && o.begin_ctrl_id != 0)
-    {
-        let marker = FieldEndMarker {
-            ctrl_id: ofe.begin_ctrl_id,
-            memo_index: ofe.memo_index,
-            trace_index: Some(para.field_ranges.len() + index),
-        };
-        if ofe.pending_control_end(para, ctrl_idx) {
-            let last = ofe.control_count - 1;
-            if !trailing_end_after_ctrl.contains_key(&last) {
-                storage.reserve_map(&mut trailing_end_after_ctrl, 1)?;
-            }
-            storage.push(trailing_end_after_ctrl.entry(last).or_default(), marker)?;
-            continue;
-        }
-        trace_field_end(marker, prev_end, &mut ends);
-        try_push_field_end_ctrl(&mut code_units, marker, storage)?;
-        prev_end += 8;
-    }
-
-    // 마지막 문자 뒤(또는 텍스트가 없는 문단)의 제목 차례 표시.
-    for m in para
-        .title_marks
-        .iter()
-        .filter(|m| m.char_idx >= text_chars.len())
-    {
-        try_push_extended_ctrl(
-            &mut code_units,
-            0x0008,
-            if m.ignore {
-                tags::CTRL_TITLE_MARK_IGNORE_ON
-            } else {
-                tags::CTRL_TITLE_MARK_IGNORE_OFF
-            },
-            storage,
-        )?;
-        prev_end += 8;
-    }
-
-    while ctrl_idx < para.controls.len() {
-        if emits_ctrl_header(&para.controls[ctrl_idx]) {
-            if let Some(slots) = slots.as_deref_mut() {
-                slots[ctrl_idx] = Some((prev_end, text_chars.len()));
-            }
-            let (ctrl_code, ctrl_id) = control_char_code_and_id(&para.controls[ctrl_idx]);
-            try_push_extended_ctrl(&mut code_units, ctrl_code, ctrl_id, storage)?;
-            prev_end += 8;
-        }
-
-        // 이 컨트롤(FIELD_BEGIN)에 대응하는 안내문 잔재 — 자기 FIELD_END 바로 앞.
-        if let Some(residues) = trailing_residues.get(&ctrl_idx) {
-            for &residue in residues {
-                try_push_guide_residue(
-                    &mut code_units,
-                    &mut residue_shifts,
-                    residue,
-                    prev_end,
-                    storage,
-                )?;
-            }
-        }
-
-        // 이 컨트롤(FIELD_BEGIN)에 대응하는 trailing FIELD_END 삽입
-        if let Some(end_markers) = trailing_end_after_ctrl.remove(&ctrl_idx) {
-            for marker in end_markers {
-                trace_field_end(marker, prev_end, &mut ends);
-                try_push_field_end_ctrl(&mut code_units, marker, storage)?;
-                prev_end += 8;
-            }
-        }
-
-        ctrl_idx += 1;
-    }
-
-    // 남은 trailing FIELD_END: 닫는 자리가 `controls` 범위를 벗어난 경우.
-    // (닫는 자리가 본문 루프에서 이미 지나간 것은 위 [#9082] 에서 남은 컨트롤 앞에 닫았다)
-    //
-    // [#4402] 이 경로의 안내문 잔재는 의도적으로 되살리지 않는다 — 슬롯 위치 추정이
-    // 이미 무너진 mismatch/퇴화 경로라 주입이 개선이라 단정할 수 없다는 #3545 의
-    // HWPX 축 판단(`emit_guide_residue` 는 이 경로를 다루지 않는다)을 그대로 따른다.
-    for end_markers in trailing_end_after_ctrl.values() {
-        for &marker in end_markers {
-            trace_field_end(marker, prev_end, &mut ends);
-            try_push_field_end_ctrl(&mut code_units, marker, storage)?;
-            prev_end += 8;
         }
     }
 
@@ -1869,58 +1384,57 @@ fn write_serialize_para_char_shape<W: std::io::Write>(
     Ok(())
 }
 
-/// 본문 중간 빈 필드의 `(닫기 직전 컨트롤 번호, 종료 표지, 되살릴 안내문 잔재)`.
-type EmptyFieldEnd<'a> = (
-    usize,
-    FieldEndMarker,
-    Option<&'a crate::model::control::GuideResidue>,
-);
-
-/// `closed` 번 컨트롤 바로 뒤에서 닫히는 빈 필드의 FIELD_END 를 쓴다. `usize::MAX` 면 남은
-/// 것을 모두 쓴다. [#4402] 안내문 잔재는 자기 FIELD_END 바로 앞에 되살린다 (HWPX
-/// `emit_field_end_at` 과 동일 순서 — BEGIN 뒤, END 앞).
-fn try_close_empty_fields<S: crate::storage::Storage>(
-    pending: &mut Vec<EmptyFieldEnd<'_>>,
-    closed: usize,
+/// 글자가 아닌 자리 하나를 쓴다. 종류를 모르는 다단락 필드 끝은 쓰지 않는다. 지어낸 종류로는 한글이 짝을
+/// 맞추지 못한다. [#4402] 안내문 잔재는 자기 끝 표지 바로 앞에 되살린다.
+fn try_push_stream_slot<S: crate::storage::Storage>(
     code_units: &mut Vec<u16>,
     residue_shifts: &mut Vec<GuideResidueShift>,
-    prev_end: &mut u32,
-    ends: &mut Option<&mut [Option<u32>]>,
+    para: &Paragraph,
+    entry: StreamEntry,
     storage: &S,
 ) -> Result<(), S::Error> {
-    let mut result = Ok(());
-    pending.retain(|&(close_after, marker, residue)| {
-        if result.is_err() {
-            return true;
-        }
-        if closed != usize::MAX && close_after != closed {
-            return true;
-        }
-        result = (|| {
-            if let Some(residue) = residue {
-                try_push_guide_residue(code_units, residue_shifts, residue, *prev_end, storage)?;
+    match entry.slot {
+        StreamSlot::Control(ci) => {
+            let control = &para.controls[ci];
+            if entry.owns_char || emits_ctrl_header(control) {
+                let (code, id) = control_char_code_and_id(control);
+                try_push_extended_ctrl(code_units, code, id, storage)?;
             }
-            trace_field_end(marker, *prev_end, ends);
-            try_push_field_end_ctrl(code_units, marker, storage)?;
-            *prev_end += 8;
-            Ok(())
-        })();
-        result.is_err()
-    });
-    result
+        }
+        StreamSlot::FieldEnd(index) => {
+            let range = &para.field_ranges[index];
+            if let Some(residue) = guide_residue_for(para, range) {
+                try_push_guide_residue(code_units, residue_shifts, residue, entry.pos, storage)?;
+            }
+            let marker = para.controls.get(range.control_idx).map(field_end_marker);
+            try_push_field_end_ctrl(code_units, marker.unwrap_or_default(), storage)?;
+        }
+        StreamSlot::OrphanEnd(index) => {
+            let end = &para.orphan_field_ends[index];
+            if end.begin_ctrl_id != 0 {
+                let marker = FieldEndMarker {
+                    ctrl_id: end.begin_ctrl_id,
+                    memo_index: end.memo_index,
+                };
+                try_push_field_end_ctrl(code_units, marker, storage)?;
+            }
+        }
+        StreamSlot::TitleMark(index) => {
+            let id = if para.title_marks[index].ignore {
+                tags::CTRL_TITLE_MARK_IGNORE_ON
+            } else {
+                tags::CTRL_TITLE_MARK_IGNORE_OFF
+            };
+            try_push_extended_ctrl(code_units, 0x0008, id, storage)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct FieldEndMarker {
     ctrl_id: u32,
     memo_index: u32,
-    trace_index: Option<usize>,
-}
-
-fn trace_field_end(marker: FieldEndMarker, pos: u32, ends: &mut Option<&mut [Option<u32>]>) {
-    if let Some((ends, index)) = ends.as_deref_mut().zip(marker.trace_index) {
-        ends[index] = Some(pos);
-    }
 }
 
 fn field_end_marker(ctrl: &Control) -> FieldEndMarker {
@@ -1928,7 +1442,6 @@ fn field_end_marker(ctrl: &Control) -> FieldEndMarker {
         Control::Field(field) if field.is_memo() => FieldEndMarker {
             ctrl_id: crate::parser::body_text::memo_marker_id(field),
             memo_index: field.memo_index_from_command(),
-            trace_index: None,
         },
         Control::Field(field) => FieldEndMarker {
             ctrl_id: field.ctrl_id,
@@ -1937,7 +1450,6 @@ fn field_end_marker(ctrl: &Control) -> FieldEndMarker {
             } else {
                 0
             },
-            trace_index: None,
         },
         _ => FieldEndMarker::default(),
     }
@@ -2360,6 +1872,7 @@ mod tests {
             title_marks: vec![TitleMark {
                 char_idx: 0,
                 ignore: true,
+                ..Default::default()
             }],
             char_shapes: vec![CharShapeRef {
                 start_pos: 0,
@@ -2383,6 +1896,7 @@ mod tests {
             vec![TitleMark {
                 char_idx: 0,
                 ignore: true,
+                ..Default::default()
             }]
         );
         assert_eq!(out.char_offsets, vec![8, 9], "표시가 앞 8유닛을 점유한다");
@@ -2404,6 +1918,7 @@ mod tests {
             title_marks: vec![TitleMark {
                 char_idx: 1,
                 ignore: false,
+                pos: 1,
             }],
             ..Default::default()
         };
@@ -2419,6 +1934,7 @@ mod tests {
             vec![TitleMark {
                 char_idx: 1,
                 ignore: false,
+                pos: 1,
             }]
         );
     }
@@ -3112,7 +2628,7 @@ mod tests {
     #[test]
     fn test_memo_field_end_uses_hancom_marker_tail() {
         let para = Paragraph {
-            char_count: 2,
+            char_count: 18,
             text: "A".to_string(),
             char_offsets: vec![8],
             char_shapes: vec![CharShapeRef {
@@ -3130,6 +2646,7 @@ mod tests {
                 start_char_idx: 0,
                 end_char_idx: 1,
                 control_idx: 0,
+                end_pos: 9,
                 ..Default::default()
             }],
             ..Default::default()
@@ -3177,12 +2694,14 @@ mod tests {
                     start_char_idx: 0,
                     end_char_idx: 2,
                     control_idx: 0,
+                    end_pos: 10,
                     ..Default::default()
                 },
                 crate::model::paragraph::FieldRange {
                     start_char_idx: 3,
                     end_char_idx: 5,
                     control_idx: 1,
+                    end_pos: 29,
                     ..Default::default()
                 },
             ],
@@ -3336,10 +2855,10 @@ mod tests {
     #[test]
     fn test_hyperlink_does_not_shift_following_field_control_idx() {
         let para = Paragraph {
-            // 'A'(1) + Hyperlink(1) + FIELD_BEGIN(1) + 'B'(1) + FIELD_END(1) + 문단끝(1)
-            char_count: 6,
+            // 'A'(1) + Hyperlink(8) + FIELD_BEGIN(8) + 'B'(1) + FIELD_END(8) + 문단끝(1)
+            char_count: 27,
             text: "AB".to_string(),
-            char_offsets: vec![0, 10],
+            char_offsets: vec![0, 17],
             char_shapes: vec![CharShapeRef {
                 start_pos: 0,
                 char_shape_id: 0,
@@ -3364,7 +2883,8 @@ mod tests {
                 end_char_idx: 2,
                 control_idx: 1,
                 end_field_id: 0,
-                inner_slot_count: 0,
+                end_pos: 18,
+                ..Default::default()
             }],
             ..Default::default()
         };

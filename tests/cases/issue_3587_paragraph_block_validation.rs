@@ -48,6 +48,7 @@ fn add_closed(c: &mut DocumentCore, pi: usize, id: u32) {
     p.controls.push(begin(id));
     p.field_ranges.push(FieldRange {
         control_idx,
+        end_pos: 16 * control_idx as u32 + 8,
         ..Default::default()
     });
 }

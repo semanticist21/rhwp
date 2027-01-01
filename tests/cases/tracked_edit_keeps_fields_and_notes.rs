@@ -382,6 +382,31 @@ const CASES: &[Case] = &[
         sides: [None; 2],
         shown: ("FIVE abcdZQZefgh", 0),
     },
+    // 링크 안의 글을 지워도 링크는 남은 글에, 거절하면 되살린 글까지 이어진다.
+    Case {
+        name: "링크 가운데 글",
+        para: 5,
+        range: (8, 9),
+        text: "",
+        sides: [None; 2],
+        shown: ("SIX abcdfgh", 1),
+    },
+    Case {
+        name: "링크 끝쪽 글",
+        para: 5,
+        range: (8, 10),
+        text: "",
+        sides: [None; 2],
+        shown: ("SIX abcdgh", 1),
+    },
+    Case {
+        name: "링크 글 모두",
+        para: 5,
+        range: (7, 10),
+        text: "",
+        sides: [None; 2],
+        shown: ("SIX abcgh", 1),
+    },
 ];
 
 #[test]
@@ -555,15 +580,12 @@ fn deleting_my_typed_text_with_the_footnote_before_it_hides_the_note() {
 #[test]
 fn a_range_that_takes_only_one_end_of_a_field_is_refused() {
     // 책갈피·메모의 끝만 지우면 남은 글과 원문 조각 어느 쪽도 그 필드를 닫지 못한다.
-    // 하이퍼링크는 두 조각으로 나뉘지 못하므로 링크 글의 일부나 전체만 고친 것도 기록하지 않는다.
+    // 링크 안에 넣은 글은 거절할 때 링크에서 떼어 낼 수 없으므로 기록하지 않는다.
     for (para, range, text) in [
         (2, (10, 12), ""),
         (2, (7, 9), ""),
         (3, (9, 11), ""),
         (3, (6, 8), ""),
-        (5, (8, 9), ""),
-        (5, (7, 10), ""),
-        (5, (8, 10), ""),
         (5, (6, 8), ""),
         (5, (8, 8), "Q"),
         (5, (8, 9), "Q"),

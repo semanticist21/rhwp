@@ -542,14 +542,7 @@ impl DocumentCore {
                     .paragraphs
                     .first_mut()
                     .ok_or_else(|| HwpError::RenderError("바탕쪽에 문단이 없습니다".to_string()))?;
-                paragraph.align_ctrl_data_records();
-                paragraph.controls.insert(0, Control::ColumnDef(def));
-                paragraph.ctrl_data_records.insert(0, None);
-                paragraph.shift_for_inline_control_insert(0, 0);
-                paragraph.char_count += 8;
-                // 구역·단 정의 조판 부호(문자 2)
-                paragraph.control_mask |= 1u32 << 2;
-                paragraph.has_para_text = true;
+                paragraph.insert_control(0, 0, Control::ColumnDef(def));
             }
             None => return Ok("{\"ok\":true}".to_string()),
         }

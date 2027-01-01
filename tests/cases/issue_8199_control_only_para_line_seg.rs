@@ -17,7 +17,7 @@
 //! 조절 문자는 8칸씩 밀리는데 둘째 줄은 32 에 남아, 한/글이 첫 표를 둘째 줄로 읽고
 //! 쪽을 하나 더 만들었다(제보 한컴 2022 PDF 3쪽, 원본 2쪽).
 //!
-//! 공통 시프트(`shift_for_inline_control_insert`)를 쓰는 삽입 경로를 각각 실행한다.
+//! 공통 시프트(`insert_control`)를 쓰는 삽입 경로를 각각 실행한다.
 //!
 //! - 시프트 결과가 그대로 저장되는 경로(결함 검출): 그림(본문)·떠 있는 도형.
 //! - 시프트 결과가 편집 직후 메모리에 남고 저장기는 줄 정보를 싣지 않는 경로(결함 검출):
@@ -440,6 +440,7 @@ fn field_end_does_not_move_an_earlier_line_when_picture_is_appended() {
     p.field_ranges.push(FieldRange {
         control_idx: 2,
         end_field_id: 990099,
+        end_pos: EXTENDED_CONTROL_UNITS * 3,
         ..Default::default()
     });
     // BEGIN은 controls에 있지만 END는 없으므로 두 슬롯을 원본 줄 앞에 더한다.

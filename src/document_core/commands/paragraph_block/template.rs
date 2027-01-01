@@ -102,7 +102,7 @@ pub(super) fn select<'a>(
                 .field_ranges
                 .get(*field_range_index)
                 .ok_or_else(|| error(path, "fillField", "field range does not exist"))?;
-            if fr.inner_slot_count != 0 {
+            if !para.controls_within(*field_range_index).is_empty() {
                 return Err(error(path, "fillControl", "field contains control slots"));
             }
             (fr.start_char_idx..fr.end_char_idx, Some(*field_range_index))

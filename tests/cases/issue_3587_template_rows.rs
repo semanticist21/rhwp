@@ -305,6 +305,7 @@ fn cell_owned_fields_get_fresh_ids_while_source_and_table_ids_survive() {
         start_char_idx: 0,
         end_char_idx: 3,
         control_idx: 0,
+        end_pos: 11,
         ..Default::default()
     });
     p.char_offsets = vec![8, 9, 10];

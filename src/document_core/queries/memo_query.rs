@@ -835,7 +835,6 @@ pub(crate) fn prepare_memo_merge(
                 {
                     ends.push(OrphanFieldEnd {
                         char_idx: 0,
-                        control_count: 0,
                         ..marker.clone()
                     });
                 }
@@ -862,11 +861,15 @@ pub(crate) fn prepare_memo_merge(
     }
     if !ends.is_empty() {
         let units = 8 * ends.len() as u32;
-        para.shift_position_metadata_for_stream_insertion(0, units);
-        for position in &mut para.char_offsets {
-            *position += units;
-        }
-        para.orphan_field_ends.splice(..0, ends.into_iter().rev());
+        para.open_stream(0, units);
+        let ends = ends.into_iter().rev().enumerate();
+        para.orphan_field_ends.splice(
+            ..0,
+            ends.map(|(i, end)| OrphanFieldEnd {
+                pos: 8 * i as u32,
+                ..end
+            }),
+        );
         para.char_count += units;
         para.has_para_text = true;
         para.invalidate_layout_inputs();
@@ -910,7 +913,7 @@ pub(crate) fn delete_text_at_keeping_memos(
         };
         let collapsed = {
             let range = &para.field_ranges[range_idx];
-            range.start_char_idx == range.end_char_idx && !range.contains_inline(&para.controls)
+            range.start_char_idx == range.end_char_idx && !para.holds_inline(range_idx)
         };
         if !collapsed {
             continue;
@@ -923,11 +926,7 @@ pub(crate) fn delete_text_at_keeping_memos(
         if !still_memo {
             continue;
         }
-        if remove_memo_field_in_para(para, control_idx, range_idx).is_err() {
-            // The raw slot layout was already unusual; rebuild the paragraph
-            // without the field rather than leave a zero-length memo behind.
-            drop_memo_control_fallback(para, control_idx);
-        }
+        para.unwrap_field_control(control_idx);
     }
     deleted
 }
@@ -937,63 +936,18 @@ fn closes_memo(end: &OrphanFieldEnd) -> bool {
     end.begin_ctrl_id == tags::FIELD_MEMO || (end.begin_ctrl_id == 0 && end.memo_index != 0)
 }
 
-fn drop_memo_control_fallback(para: &mut Paragraph, control_idx: usize) {
-    para.field_ranges
-        .retain(|range| range.control_idx != control_idx);
-    for range in &mut para.field_ranges {
-        if range.control_idx > control_idx {
-            range.control_idx -= 1;
-        }
-    }
-    if control_idx < para.controls.len() {
-        para.controls.remove(control_idx);
-    }
-    if control_idx < para.ctrl_data_records.len() {
-        para.ctrl_data_records.remove(control_idx);
-    }
-    let positions = para.control_text_positions();
-    para.rebuild_char_offsets(&positions);
-    para.invalidate_layout_inputs();
-}
-
 /// Drop memo fields that arrived through foreign/HTML paste: their HWPX body is
 /// not part of that clipboard, so keeping the anchor would leave a dangling
 /// field. The visible text stays.
 pub(crate) fn drop_memo_fields(paragraphs: &mut [Paragraph]) {
     fn walk(paragraphs: &mut [Paragraph]) {
         for para in paragraphs {
-            let remove: Vec<bool> = para
-                .controls
-                .iter()
-                .map(|ctrl| matches!(ctrl, Control::Field(field) if field.is_memo()))
-                .collect();
-            if remove.iter().any(|drop| *drop) {
-                let old_controls = std::mem::take(&mut para.controls);
-                let old_records = std::mem::take(&mut para.ctrl_data_records);
-                let mut index_map = vec![None; old_controls.len()];
-                let mut controls = Vec::new();
-                let mut records = Vec::new();
-                for (index, control) in old_controls.into_iter().enumerate() {
-                    if remove.get(index).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    index_map[index] = Some(controls.len());
-                    controls.push(control);
-                    records.push(old_records.get(index).cloned().flatten());
+            for index in (0..para.controls.len()).rev() {
+                if matches!(&para.controls[index], Control::Field(field) if field.is_memo())
+                    && !para.unwrap_field_control(index)
+                {
+                    para.remove_unclosed_field_begin(index);
                 }
-                para.controls = controls;
-                para.ctrl_data_records = records;
-                para.field_ranges = para
-                    .field_ranges
-                    .drain(..)
-                    .filter_map(|mut range| {
-                        range.control_idx = index_map.get(range.control_idx).copied().flatten()?;
-                        Some(range)
-                    })
-                    .collect();
-                let positions = para.control_text_positions();
-                para.rebuild_char_offsets(&positions);
-                para.invalidate_layout_inputs();
             }
             for ctrl in &mut para.controls {
                 match ctrl {
