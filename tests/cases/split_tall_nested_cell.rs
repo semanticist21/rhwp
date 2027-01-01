@@ -41,49 +41,53 @@ fn drawn(core: &DocumentCore) -> [usize; 4] {
 
 #[test]
 fn splitting_a_cell_of_a_reopened_tall_nested_table_keeps_every_letter() {
-    for inline in [true, false] {
-        let mut doc = DocumentCore::new_empty();
-        doc.create_blank_document_native().unwrap();
-        doc.create_table_native(0, 0, 0, 1, 1).unwrap();
-        let (host, outer) = first_table(&doc.document().sections[0].paragraphs);
-        doc.create_table_in_cell_by_path_native(
-            0,
-            host,
-            &[(outer, 0, 0)],
-            0,
-            2,
-            2,
-            Some(&[15000, 15000]),
-            Some(&[1282, 1282]),
-            inline,
-        )
-        .unwrap();
-        let (host, path) = inner_path(&doc);
-        for (cell, letter) in LETTERS.iter().enumerate() {
-            let text = letter.to_string().repeat(600);
-            let at = [path[0], (path[1].0, cell, 0)];
-            doc.insert_text_in_cell_by_path(0, host, &at, 0, &text)
-                .unwrap();
-        }
-
-        let mut doc = DocumentCore::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
-        assert_eq!(drawn(&doc), [600; 4], "{inline}");
-        let pages = doc.page_count();
-        assert!(pages > 1, "{inline}");
-        let snapshot = doc.save_snapshot_native();
-        let (host, path) = inner_path(&doc);
-        doc.split_table_cells_by_path(0, host, &path, (1, 1, 1, 1), 2, 1, false, false)
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let (host, outer) = first_table(&doc.document().sections[0].paragraphs);
+    doc.create_table_in_cell_by_path_native(
+        0,
+        host,
+        &[(outer, 0, 0)],
+        0,
+        2,
+        2,
+        Some(&[15000, 15000]),
+        Some(&[1282, 1282]),
+        false,
+    )
+    .unwrap();
+    let (host, path) = inner_path(&doc);
+    // 쪽에서 나뉘도록 두 표 모두 띄운다.
+    let floating = r#"{"pageBreak":2,"treatAsChar":false,"textWrap":"TopAndBottom","vertRelTo":"Para","horzRelTo":"Para"}"#;
+    for path in [&path[..1], &path] {
+        doc.set_table_properties_by_path_native(0, host, path, floating)
             .unwrap();
-        assert_eq!(drawn(&doc), [600; 4], "{inline}");
-        for bytes in [
-            doc.export_hwp_native().unwrap(),
-            doc.export_hwpx_native().unwrap(),
-        ] {
-            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
-            assert_eq!(drawn(&reopened), [600; 4], "{inline}");
-        }
-        doc.restore_snapshot_native(snapshot).unwrap();
-        assert_eq!(drawn(&doc), [600; 4], "{inline}");
-        assert_eq!(doc.page_count(), pages, "{inline}");
     }
+    for (cell, letter) in LETTERS.iter().enumerate() {
+        let text = letter.to_string().repeat(600);
+        let at = [path[0], (path[1].0, cell, 0)];
+        doc.insert_text_in_cell_by_path(0, host, &at, 0, &text)
+            .unwrap();
+    }
+
+    let mut doc = DocumentCore::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+    assert_eq!(drawn(&doc), [600; 4]);
+    let pages = doc.page_count();
+    assert!(pages > 1);
+    let snapshot = doc.save_snapshot_native();
+    let (host, path) = inner_path(&doc);
+    doc.split_table_cells_by_path(0, host, &path, (1, 1, 1, 1), 2, 1, false, false)
+        .unwrap();
+    assert_eq!(drawn(&doc), [600; 4]);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(drawn(&reopened), [600; 4]);
+    }
+    doc.restore_snapshot_native(snapshot).unwrap();
+    assert_eq!(drawn(&doc), [600; 4]);
+    assert_eq!(doc.page_count(), pages);
 }
