@@ -1446,6 +1446,8 @@ impl LayoutEngine {
         cell_ctx: Option<super::CellContext>,
         caption_owner: Option<CaptionOwner>,
     ) {
+        // 개체 안의 글은 세로쓰기 구역에서도 제 방향으로 짠다.
+        let _direction = styles.text_direction_scope(0);
         if caption.paragraphs.is_empty() {
             return;
         }

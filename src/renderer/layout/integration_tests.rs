@@ -81,6 +81,7 @@ mod tests {
 
         let styles = ResolvedStyleSet {
             section_tab_width_bits: Default::default(),
+            text_direction_bits: Default::default(),
             source_hwp3_native: false,
             legacy_body_symbols: false,
             word_compat_target: false,

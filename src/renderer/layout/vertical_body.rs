@@ -16,7 +16,9 @@
 //! (`render_normalization::vertical_objects`). 본문을 세운 뒤 대역 자리에 원래 개체를 그린다:
 //! 열을 따라서는 대역이 차지한 길이(실제 높이)에, 열 두께 방향으로는 열 가운데에 선다.
 use super::table_cell_content::nested_table_cell_context;
-use super::text_measurement::{compute_char_positions, is_cjk_char, is_vertical_rotate_char};
+use super::text_measurement::{
+    compute_char_positions, is_cjk_char, is_vertical_rotate_char, vertical_char_advance,
+};
 use super::{CellContext, LayoutEngine};
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
@@ -207,17 +209,6 @@ pub(crate) fn translate(node: &mut RenderNode, dx: f64, dy: f64) {
     }
 }
 
-/// 세로 글자가 열 아래로 나아가는 길이. 가로 폭(`width`)은 눕힌 글자와 구두점이 그대로 쓰고,
-/// 영문 세움의 영숫자는 한 칸(글자 크기)을 쓴다. 조판이 쓴 가로 자리와 어긋나지 않게
-/// 영문 눕힘은 가로 폭을 그대로 쓴다.
-fn advance(ch: char, width: f64, font_size: f64, direction: u8) -> f64 {
-    if direction == 2 && ch.is_ascii_alphanumeric() {
-        font_size
-    } else {
-        width
-    }
-}
-
 /// 세로 본문에서 칸 오른쪽 위로 옮겨 세우는 마침표·쉼표와 그 모양 글자.
 fn vertical_stop(ch: char) -> Option<char> {
     match ch {
@@ -239,41 +230,39 @@ fn erect_line(
     line.paint_clip = None;
     let column_x = line.bbox.x;
     let column_width = line.bbox.width;
-    let mut cursor = f64::MIN;
     let children = std::mem::take(&mut line.children);
     for mut child in children {
-        let RenderNodeType::TextRun(run) = &child.node_type else {
+        let RenderNodeType::TextRun(run) = &mut child.node_type else {
             move_upright(&mut child, page_width);
             line.children.push(child);
             continue;
         };
         if run.char_overlap.is_some() {
+            run.style.text_direction = 0;
             move_upright(&mut child, page_width);
             line.children.push(child);
             continue;
         }
+        let mut run = run.clone();
         let font_size = run.style.font_size.max(1.0);
         let text = run.display_or_text().to_string();
+        // 본문이 아닌 줄(쪽 번호)의 글자도 같은 길이로 나아간다. 세운 글자 하나하나는 제 폭으로 그린다.
+        run.style.text_direction = direction;
         let positions = run
             .layout_positions
             .clone()
             .filter(|p| p.len() == text.chars().count() + 1)
             .unwrap_or_else(|| compute_char_positions(&text, &run.style));
+        run.style.text_direction = 0;
         let start = child.bbox.x;
-        let mut y = if direction == 2 {
-            cursor.max(start)
-        } else {
-            start
-        };
         let chars: Vec<char> = text.chars().collect();
         if chars.is_empty() {
             // 빈 런(문단 끝 표시 등)은 커서 자리의 한 칸으로 둔다.
-            let mut run = run.clone();
             run.is_vertical = true;
             child.node_type = RenderNodeType::TextRun(run);
             child.bbox = BoundingBox::new(
                 column_x + (column_width - font_size) / 2.0,
-                y,
+                start,
                 font_size,
                 0.0,
             );
@@ -288,12 +277,7 @@ fn erect_line(
                 .zip(positions.get(i))
                 .map(|(b, a)| (b - a).max(0.0))
                 .unwrap_or(font_size);
-            let step = if direction == 2 {
-                advance(ch, width, font_size, direction)
-            } else {
-                y = start + positions.get(i).copied().unwrap_or(0.0);
-                width
-            };
+            let y = start + positions.get(i).copied().unwrap_or(0.0);
             // 한컴 12.30은 마침표·쉼표를 영문 방향과 상관없이 고리점·모점(。、) 모양으로 세워 칸
             // 오른쪽 위에 둔다. 가로 글꼴의 。、는 칸 왼쪽 아래에 있으므로 반 칸씩 오른쪽 위로 옮긴다.
             let stop = vertical_stop(ch);
@@ -305,7 +289,7 @@ fn erect_line(
             let rotation = if rotate { 90.0 } else { 0.0 };
             // 세운 영숫자는 제 폭으로 열 가운데에 둔다.
             let glyph_width = if !rotate && stop.is_none() && !is_cjk_char(ch) {
-                width.max(1.0)
+                vertical_char_advance(ch, &run.style, 1).max(1.0)
             } else {
                 font_size
             };
@@ -328,14 +312,12 @@ fn erect_line(
                     column_x + (column_width - glyph_width) / 2.0 + shift,
                     y,
                     glyph_width,
-                    step,
+                    width,
                 ),
             );
             node.visible = child.visible;
             line.children.push(node);
-            y += step;
         }
-        cursor = y;
     }
 }
 

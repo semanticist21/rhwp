@@ -6661,6 +6661,8 @@ impl LayoutEngine {
     ) -> f64 {
         let first_node = col_node.children.len();
         let caption_ctx = cell_ctx.clone();
+        // 칸·글상자 안의 글은 세로쓰기 구역에서도 제 방향으로 짠다.
+        let _direction = cell_ctx.is_some().then(|| styles.text_direction_scope(0));
         let y = self.layout_composed_paragraph_lines(
             reflow_picture_lead,
             tree,
