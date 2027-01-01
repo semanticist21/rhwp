@@ -28,6 +28,10 @@ impl ObjectBox {
         if common.treat_as_char || !common.flow_with_text || common.vert_rel_to != VertRelTo::Para {
             return None;
         }
+        // 칸 테두리를 대신하는 그림(PDF에서 가져온 표)은 칸 높이를 따라 늘어난다. 내용으로 세면 행과 그림이 서로를 키운다.
+        if common.cell_border_paint.is_some() || common.cell_frame_paint {
+            return None;
+        }
         let margin = outer_margin(control)?;
         let [margin_left, margin_right, margin_top, margin_bottom] = margin.map(i64::from);
         let box_width = i64::from(common.width) + margin_left + margin_right;

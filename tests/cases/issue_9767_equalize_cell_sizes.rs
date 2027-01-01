@@ -290,7 +290,8 @@ fn uneven_nested(axis: CellSizeAxis, delta: i32) -> (DocumentCore, usize, Path) 
             assert_eq!(json(&r)["changed"], true, "{r}");
         }
         CellSizeAxis::Height => {
-            let grow = 1282 + delta - 282;
+            // 높이는 그려진 줄(1282)에서 늘린다. 첫 줄만 `delta`만큼 커진다.
+            let grow = delta;
             let updates: Vec<String> = inner
                 .cells
                 .iter()

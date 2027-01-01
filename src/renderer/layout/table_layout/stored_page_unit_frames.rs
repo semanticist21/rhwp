@@ -168,9 +168,12 @@ impl LayoutEngine {
         let (_, _, top, bottom) = self.resolve_stored_nested_cell_padding(cell, table, styles);
         let content_opening = opening - top - bottom;
         let remainder = height - opening;
+        // 남은 띠는 나눌 수 없는 유닛 하나다. 쪽보다 크면 만들지 않고, 선언 높이가 쪽보다 큰 행의 컷이 쪽마다 나눈다.
+        let body = self.current_body_area.get().3;
         if !height.is_finite()
             || content_opening <= unit.height + epsilon
             || remainder <= epsilon
+            || (body > 0.0 && remainder > body)
             || self
                 .render_normalization
                 .borrow()
