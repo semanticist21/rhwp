@@ -168,7 +168,7 @@ impl LayoutEngine {
     ) -> Option<SavedZeroOriginWitness> {
         let profile = self.profile.get();
         if !(profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
-            || profile.session_edited()
+            // 다른 표를 고친 것은 이 표의 저장 줄을 바꾸지 않는다. 고친 표는 아래 조건이 가린다.
             || self
                 .render_normalization
                 .borrow()
