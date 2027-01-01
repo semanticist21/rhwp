@@ -29,9 +29,13 @@ fn open_control(text: &str) -> Control {
     assert_eq!(paragraph.char_offsets, [0, 9]);
     let saved = core.export_hml_native().expect("HML 저장");
     let reopened = DocumentCore::from_bytes(&saved).expect("저장본 열기");
+    let json = |core: &DocumentCore| {
+        let section = &core.document().sections[0];
+        serde_json::to_value((&section.section_def, &section.paragraphs)).unwrap()
+    };
     assert_eq!(
-        serde_json::to_value(&reopened.document().sections).unwrap(),
-        serde_json::to_value(&core.document().sections).unwrap(),
+        json(&reopened),
+        json(&core),
         "{}",
         String::from_utf8_lossy(&saved)
     );

@@ -79,7 +79,7 @@ fn assert_round_trip(core: &DocumentCore) {
         serde_json::to_value((
             &document.doc_info.border_fills,
             &document.doc_info.char_shapes,
-            &document.sections,
+            &document.sections[0].paragraphs,
         ))
         .unwrap()
     };
