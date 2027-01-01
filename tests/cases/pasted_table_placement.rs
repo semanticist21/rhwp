@@ -14,6 +14,8 @@ const TWO: &str =
     r#"<table border="1"><tr><td>r0.</td><td>b</td></tr><tr><td>r1.</td><td>b</td></tr></table>"#;
 /// 새 문서의 본문 위끝과 아래끝(px)
 const BODY: (f64, f64) = (132.0, 1009.5);
+/// 되돌린 화면이 처음과 같다고 보는 계산 오차(px)
+const SAME: f64 = 1e-6;
 
 fn long(rows: usize) -> String {
     let rows: String = (0..rows)
@@ -193,16 +195,20 @@ fn assert_rows(core: &DocumentCore, rows: usize, copies: usize, case: &str) {
 fn assert_reopens_the_same(core: &DocumentCore, case: &str) {
     let live = pages(core);
     for (format, saved) in reopened(core) {
-        let saved = pages(&saved);
-        assert_eq!(saved.len(), live.len(), "{case} / {format}: 쪽 수");
-        for (page, (ours, theirs)) in live.iter().zip(&saved).enumerate() {
-            assert_eq!(ours.len(), theirs.len(), "{case} / {format} / {page}쪽");
-            for (a, b) in ours.iter().zip(theirs) {
-                assert!(
-                    a.0 == b.0 && (a.1 - b.1).abs() < 0.5 && (a.2 - b.2).abs() < 0.5,
-                    "{case} / {format} / {page}쪽: {a:?} {b:?}"
-                );
-            }
+        assert_same_pages(&live, &pages(&saved), 0.5, &format!("{case} / {format}"));
+    }
+}
+
+/// 쪽마다 같은 글이 `tolerance`(px) 안의 같은 자리에 있다.
+fn assert_same_pages(ours: &[Page], theirs: &[Page], tolerance: f64, case: &str) {
+    assert_eq!(theirs.len(), ours.len(), "{case}: 쪽 수");
+    for (page, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
+        assert_eq!(ours.len(), theirs.len(), "{case} / {page}쪽");
+        for (a, b) in ours.iter().zip(theirs) {
+            assert!(
+                a.0 == b.0 && (a.1 - b.1).abs() < tolerance && (a.2 - b.2).abs() < tolerance,
+                "{case} / {page}쪽: {a:?} {b:?}"
+            );
         }
     }
 }
@@ -462,22 +468,32 @@ fn pasted_table_keeps_the_reserve_at_the_page_bottom() {
     assert_rows(&core, 80, 1, "17pt 표");
 }
 
-/// 한컴 `p6-all`: 띄운 표 뒤 문단의 저장 줄은 표 높이와 위아래 바깥 여백만큼 내려간다.
+/// 한컴: 띄운 표만 든 문단 아래의 저장 줄은 표 높이와 위아래 바깥 여백만큼 내려간다. 표가 문서 맨 앞이어도
+/// (`n-after-paste`) 줄 높이를 더하지 않고, 표가 줄보다 낮으면(`s6-sp0-tac0-before`) 줄만큼 내려간다.
 #[test]
 fn text_after_a_pasted_table_is_stored_below_the_table() {
-    let saved = hancom("p6-all.hwpx");
-    let floats: Vec<_> = saved.document().sections[0]
-        .paragraphs
-        .windows(2)
-        .filter_map(|pair| match pair[0].controls.last() {
-            Some(Control::Table(table)) if !table.common.treat_as_char => {
-                let top = |para: &Paragraph| para.line_segs[0].vertical_pos;
-                Some((top(&pair[1]) - top(&pair[0]), table_box(table)))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(floats, [(2582, 2582), (2582, 2582), (2846, 2846)], "한컴");
+    for (name, expected) in [
+        (
+            "p6-all.hwpx",
+            &[(2582, 2582), (2582, 2582), (2846, 2846)][..],
+        ),
+        ("n-after-paste.hwpx", &[(2582, 2582), (2846, 2846)]),
+        ("s6-sp0-tac0-before.hwpx", &[(1600, 1564)]),
+    ] {
+        let saved = hancom(name);
+        let floats: Vec<_> = saved.document().sections[0]
+            .paragraphs
+            .windows(2)
+            .filter_map(|pair| match pair[0].controls.last() {
+                Some(Control::Table(table)) if !table.common.treat_as_char => {
+                    let top = |para: &Paragraph| para.line_segs[0].vertical_pos;
+                    Some((top(&pair[1]) - top(&pair[0]), table_box(table)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(floats, expected, "한컴 {name}");
+    }
     // 표를 붙인 자리 (문단, 글자), 표 뒤에 놓이는 문단 수
     for (para, at, below) in [(0, 0, 3), (0, 1, 3), (0, 2, 2), (1, 0, 2)] {
         for copies in [1, 2] {
@@ -501,6 +517,7 @@ fn text_after_a_pasted_table_is_stored_below_the_table() {
                 let after = &paragraphs[paragraphs.len() - below..];
                 let before: i32 = paragraphs[..paragraphs.len() - below]
                     .iter()
+                    .filter(|para| !para.text.is_empty())
                     .flat_map(|para| &para.line_segs)
                     .map(|line| line.line_height + line.line_spacing)
                     .sum();
@@ -512,11 +529,8 @@ fn text_after_a_pasted_table_is_stored_below_the_table() {
             };
             let texts = [if at == 1 { "을" } else { "갑을" }, "뒷", "끝"];
             assert_saved_where_drawn(&core, &texts[3 - below..], &case);
-            // 문서 맨 앞에 표를 둘 붙이면 구역 설정이 든 줄이 표와 나란히 놓여 줄 높이를 따로 더하지 않는다.
-            if (para, at, copies) != (0, 0, 2) {
-                for (format, saved) in reopened(&core) {
-                    check(&saved, &format!("{case} / {format}"));
-                }
+            for (format, saved) in reopened(&core) {
+                check(&saved, &format!("{case} / {format}"));
             }
         }
     }
@@ -645,7 +659,7 @@ fn text_around_an_edited_table_reopens_where_it_was() {
 #[test]
 fn editing_beside_two_tables_in_a_row_saves_the_text_where_it_is_drawn() {
     for (first, second) in [(2, 2), (5, 2), (2, 5), (60, 2)] {
-        for at in [1, 2] {
+        for at in [0, 1, 2] {
             let pasted = || {
                 let mut core = with_lines(&["앞뒤", "중간", "끝"]);
                 let html = long(first) + &long(second);
@@ -670,6 +684,8 @@ fn editing_beside_two_tables_in_a_row_saves_the_text_where_it_is_drawn() {
                     .count();
                 core.insert_text_native(0, host, end, "ㅋ").expect("type");
                 assert_saved_where_drawn(&core, &["중간", "끝"], &format!("{case} 글자"));
+                core.delete_text_native(0, host, end, 1).expect("delete");
+                assert_same_pages(&before, &pages(&core), SAME, &format!("{case} 글자 되돌림"));
 
                 for para in [host, host + 1] {
                     let mut core = pasted();
@@ -682,7 +698,7 @@ fn editing_beside_two_tables_in_a_row_saves_the_text_where_it_is_drawn() {
                     let case = format!("{case} {para}문단 엔터");
                     assert_saved_where_drawn(&core, &["끝"], &case);
                     core.merge_paragraph_native(0, para + 1).expect("merge");
-                    assert_eq!(pages(&core), before, "{case} 되돌림");
+                    assert_same_pages(&before, &pages(&core), SAME, &format!("{case} 되돌림"));
                 }
             }
         }
@@ -793,11 +809,9 @@ fn deleting_a_pasted_table_puts_the_text_below_back() {
             if host_empty {
                 core.merge_paragraph_native(0, host + 1).expect("merge");
             }
-            assert_eq!(
-                (places(&core), pages(&core)),
-                before,
-                "{rows}행 {at}번째 자리"
-            );
+            let case = format!("{rows}행 {at}번째 자리");
+            assert_eq!(places(&core), before.0, "{case}");
+            assert_same_pages(&before.1, &pages(&core), SAME, &case);
         }
     }
 }
@@ -1096,6 +1110,32 @@ fn declared_width_and_spacing_give_the_width_hancom_saves() {
         check(&core, "붙인 뒤");
         for (format, core) in reopened(&core) {
             check(&core, format);
+        }
+    }
+}
+
+/// 칸에 글을 써서 붙인 표가 자라면 아래 글이 그만큼 내려가고, 글을 지우면 처음 자리로 돌아간다.
+#[test]
+fn text_below_a_pasted_table_follows_its_height() {
+    let wrapped = format!("<table><tr><td>{}</td></tr></table>", long(30));
+    for (name, html) in [
+        ("감싼 30행", &wrapped),
+        ("5행", &long(5)),
+        ("60행", &long(60)),
+    ] {
+        for at in [0, 1] {
+            let case = format!("{name} {at}번째 자리");
+            let mut core = with_lines(&["앞뒤", "중간", "끝"]);
+            core.paste_html_native(0, 0, at, html).expect("paste");
+            let before = pages(&core);
+            let (host, control) = table_control(&core);
+            let words = "말 ".repeat(200);
+            core.insert_text_in_cell_native(0, host, control, 0, 0, 0, &words)
+                .expect("type");
+            assert_saved_where_drawn(&core, &["중간", "끝"], &case);
+            core.delete_text_in_cell_native(0, host, control, 0, 0, 0, words.chars().count())
+                .expect("delete");
+            assert_same_pages(&before, &pages(&core), SAME, &format!("{case} 되돌림"));
         }
     }
 }
