@@ -80,7 +80,7 @@ fn edit_first_cell(doc: &mut HwpDocument, host: usize, table: &[(usize, usize, u
     doc.insert_text_in_cell_by_path(0, host, &at(table, 0), 1, "0")
         .unwrap();
     core(doc)
-        .recalculate_table_formulas_by_path(0, host, table, Some(0), true)
+        .recalculate_table_formulas_by_path(0, host, table, true)
         .unwrap();
 }
 

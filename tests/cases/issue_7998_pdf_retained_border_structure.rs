@@ -1665,10 +1665,18 @@ fn assert_native_merged_paragraphs(c: &DocumentCore, row: u16, col: u16, want: [
 fn native_merges_rebase_separate_cell_line_origins_and_keep_text_after_both_saves() {
     // The independent Hancom Print has two successive paragraphs, not two runs
     // at the same source-cell origin. No absolute glyph coordinate is pinned.
-    // 오른쪽 두 줄을 합치면 둘째 줄에서 시작하는 셀이 없어 그 줄은 사라진다.
-    for (name, row, col, er, ec, want, rows) in [
-        ("colspan", 1, 0, 1, 1, ["LOWER LEFT", "LOWER RIGHT"], 2),
-        ("rowspan", 0, 1, 1, 1, ["UPPER RIGHT", "LOWER RIGHT"], 1),
+    // 오른쪽 두 줄을 합치면 둘째 줄에서 시작하는 셀이 없어 그 줄은 사라지고, 모든 줄이 한 칸이 되면 열도 하나가 된다.
+    for (name, row, col, er, ec, want, grid) in [
+        ("colspan", 1, 0, 1, 1, ["LOWER LEFT", "LOWER RIGHT"], (2, 1)),
+        (
+            "rowspan",
+            0,
+            1,
+            1,
+            1,
+            ["UPPER RIGHT", "LOWER RIGHT"],
+            (1, 2),
+        ),
     ] {
         let mut c = load_native_topology(name);
         let ci = root(&c).0;
@@ -1685,7 +1693,7 @@ fn native_merges_rebase_separate_cell_line_origins_and_keep_text_after_both_save
             assert_eq!(text(&reopened.document().sections[0].paragraphs), all_text);
             assert_eq!(
                 (root(&reopened).1.row_count, root(&reopened).1.col_count),
-                (rows, 2)
+                grid
             );
             assert_native_merged_paragraphs(&reopened, row, col, want);
         }
@@ -3099,11 +3107,11 @@ fn banded_merge_fits_rows_to_reflowed_text() {
     assert_eq!(root(&c).1.get_row_heights(), rows_before, "undo");
 }
 
-/// 줄을 하나씩 합치면 한컴처럼 격자선은 남아 줄·칸 수가 그대로고, 표 전체를 한 칸으로 합치면 한컴처럼
+/// 줄을 하나씩 모두 합치면 한글 2024처럼 열이 하나가 되고, 표 전체를 한 칸으로 합치면 한컴처럼
 /// 격자가 한 칸이 된다. 실선 띠, 증명되지 않는 점선 그림, 기본 테두리 표가 같게 동작한다. 되돌리기와
 /// HWP·HWPX 다시 열기도 같은 격자다.
 #[test]
-fn whole_row_and_table_merges_keep_the_grid_on_every_paint_path() {
+fn whole_row_and_table_merges_give_the_same_grid_on_every_paint_path() {
     let loaders: [(&str, fn() -> DocumentCore); 3] = [
         ("band", load),
         ("unproven", || {
@@ -3132,7 +3140,7 @@ fn whole_row_and_table_merges_keep_the_grid_on_every_paint_path() {
             if whole_table {
                 c.merge_table_cells_native(0, 0, ci, 0, 0, 1, 1).unwrap();
             } else {
-                // 두 줄을 차례로 합치면 가운데 세로 격자선을 쓰는 셀이 없다. 이미 한 칸인 줄은 그대로 둔다.
+                // 두 줄을 차례로 합치면 가운데 세로 격자선을 쓰는 셀이 없어 그 선도 없어진다. 이미 한 칸인 줄은 그대로 둔다.
                 for row in 0..2u16 {
                     if root(&c).1.cells.iter().filter(|x| x.row == row).count() > 1 {
                         c.merge_table_cells_native(0, 0, ci, row, 0, row, 1)
@@ -3149,7 +3157,7 @@ fn whole_row_and_table_merges_keep_the_grid_on_every_paint_path() {
             let (grid, want) = if whole_table {
                 ((1, 1), vec![(0, 0, 1, 1)])
             } else {
-                ((2, 2), vec![(0, 0, 1, 2), (1, 0, 1, 2)])
+                ((2, 1), vec![(0, 0, 1, 1), (1, 0, 1, 1)])
             };
             let t = root(&c).1;
             assert_eq!((t.row_count, t.col_count), grid, "{label} {whole_table}");

@@ -70,7 +70,8 @@ fn shares_stored_line(para: &Paragraph, control_idx: usize) -> bool {
 /// 칸을 옮기는 편집(합치기·나누기) 뒤 어느 칸을 다시 짤지.
 #[derive(Clone, Copy)]
 pub(super) enum Reflow {
-    /// 줄·칸 넣기·지우기: 남은 칸의 폭이 그대로라 다시 짜지 않는다(평면 API와 같다).
+    /// 줄·칸 넣기·지우기: 다시 짜지 않는다(평면 API와 같다). 칸을 지우면 그 칸에 걸쳐 좁아진 병합 셀을 나눈 칸처럼,
+    /// 칸을 넣으면 그 칸에 걸쳐 넓어진 병합 셀을 다시 짠다(한글 2024).
     Lines(StructureEdit),
     /// 합친 칸: 여러 칸의 문단이 한 칸으로 모여 새 폭과 새 사다리가 필요하다.
     Cell(u16, u16),
@@ -750,14 +751,24 @@ impl DocumentCore {
     /// `reflow`가 고른 칸(칸 번호, 문단 수).
     pub(super) fn reflow_targets(table: &Table, reflow: Reflow) -> Vec<(usize, usize)> {
         match reflow {
-            Reflow::Lines(_) => Vec::new(),
+            Reflow::Lines(StructureEdit::InsertColumn(column, after)) => {
+                let inserted = u32::from(column) + u32::from(after);
+                (table.cells.iter().enumerate())
+                    .filter(|(_, cell)| {
+                        let start = u32::from(cell.col);
+                        start < inserted && inserted + 1 < start + u32::from(cell.col_span)
+                    })
+                    .map(|(i, cell)| (i, cell.paragraphs.len()))
+                    .collect()
+            }
+            Reflow::Lines(edit) if !matches!(edit, StructureEdit::DeleteColumn(_)) => Vec::new(),
             Reflow::Cell(row, col) => table
                 .cells
                 .iter()
                 .position(|c| c.row == row && c.col == col)
                 .map(|i| vec![(i, table.cells[i].paragraphs.len())])
                 .unwrap_or_default(),
-            Reflow::Stale => {
+            Reflow::Lines(_) | Reflow::Stale => {
                 let metrics = Self::table_cell_reflow_metrics(table);
                 table
                     .cells
@@ -902,6 +913,9 @@ impl DocumentCore {
             |table| edit.apply(table, |_, _| {}),
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
+        if row && delete {
+            self.recalculate_table_formulas_by_path(section_idx, parent_para_idx, path, true)?;
+        }
         Ok(json_ok_with(&format!(
             "\"rowCount\":{},\"colCount\":{}",
             rows, cols
@@ -1166,9 +1180,24 @@ impl DocumentCore {
             }
             CellSizeAxis::Height => Some(self.drawn_row_bounds(table, None)),
         };
+        let needs = match axis {
+            CellSizeAxis::Width => Vec::new(),
+            CellSizeAxis::Height => {
+                let mut needs = self.block_content_floors(table, block);
+                self.count_split_cells_by_pieces(
+                    section_idx,
+                    parent_para_idx,
+                    path,
+                    table,
+                    bounds.as_deref().unwrap_or_default(),
+                    &mut needs,
+                )?;
+                needs
+            }
+        };
         let mut changed = table.clone();
         let Some((moved_to, _)) = changed
-            .equalize_cell_block_for_edit(axis, block, bounds.as_deref())
+            .equalize_cell_block_for_edit(axis, block, bounds.as_deref(), &needs)
             .map_err(HwpError::RenderError)?
         else {
             return Ok(super::table_ops::equalize_unchanged(table));
@@ -1182,7 +1211,7 @@ impl DocumentCore {
             Reflow::All,
             |table| {
                 if painted {
-                    table.equalize_cell_block_for_edit(axis, block, bounds.as_deref())?;
+                    table.equalize_cell_block_for_edit(axis, block, bounds.as_deref(), &needs)?;
                 } else {
                     *table = changed;
                 }

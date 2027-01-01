@@ -13733,16 +13733,14 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
-    /// 표의 계산식 필드를 다시 계산한다. `edited_cell`은 고친 셀이고 음수면 모두 다시 계산한다
-    /// (손으로 고친 결과는 그 식이 고친 셀을 쓸 때만 다시 계산한다). `paginate`가 거짓이면 셀 쪽
-    /// 나눔을 미룬다. 결과: `{"ok":true,"changed":[셀 번호…],"cellFlowChanged":bool}`.
+    /// 표의 계산식 필드를 다시 계산한다. 새 값이 저장된 마지막 결과와 다른 셀만 고치므로 손으로 고친
+    /// 결과는 식의 값이 달라질 때까지 남는다. `paginate`가 거짓이면 셀 쪽 나눔을 미룬다. 결과: `{"ok":true,"changed":[셀 번호…],"cellFlowChanged":bool}`.
     #[wasm_bindgen(js_name = recalculateTableFormulas)]
     pub fn recalculate_table_formulas(
         &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         control_idx: u32,
-        edited_cell: i32,
         paginate: bool,
     ) -> Result<String, JsValue> {
         self.core
@@ -13750,7 +13748,6 @@ impl HwpDocument {
                 section_idx as usize,
                 parent_para_idx as usize,
                 control_idx as usize,
-                usize::try_from(edited_cell).ok(),
                 paginate,
             )
             .map_err(|e| e.into())
@@ -13808,14 +13805,13 @@ impl HwpDocument {
     }
 
     /// `recalculateTableFormulas`의 셀 경로 변형. `cell_path_json`의 마지막 마디의 표를 다시
-    /// 계산한다(그 마디의 셀 번호는 쓰지 않는다). `edited_cell`이 음수면 모두 다시 계산한다.
+    /// 계산한다(그 마디의 셀 번호는 쓰지 않는다).
     #[wasm_bindgen(js_name = recalculateTableFormulasByPath)]
     pub fn recalculate_table_formulas_by_path(
         &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         cell_path_json: &str,
-        edited_cell: i32,
         paginate: bool,
     ) -> Result<String, JsValue> {
         let path = DocumentCore::parse_cell_path(cell_path_json)?;
@@ -13824,7 +13820,6 @@ impl HwpDocument {
                 section_idx as usize,
                 parent_para_idx as usize,
                 &path,
-                usize::try_from(edited_cell).ok(),
                 paginate,
             )
             .map_err(|e| e.into())

@@ -180,7 +180,7 @@ impl LayoutEngine {
                             + i64::from(last.line_height)
                             + i64::from(padding.top)
                             + i64::from(padding.bottom);
-                        (end - i64::from(table.common.height)).abs() <= 2
+                        (end - table.rows_frame_height_hu()).abs() <= 2
                     })
             })
     }
@@ -206,7 +206,7 @@ impl LayoutEngine {
         {
             return false;
         }
-        let object = i64::from(table.common.height);
+        let object = table.rows_frame_height_hu();
         table.cells.iter().any(|cell| {
             if cell.row_span != 1
                 || cell.dirty_flag
@@ -263,7 +263,7 @@ impl LayoutEngine {
             && stored_text_paragraphs_share_vpos_frame(cell, styles, self.dpi)
             && (self.indexed_stored_row_boxes_exceed_object_frame(table)
                 || opening_text_frame_end_hu(cell, table, styles, self.dpi)
-                    .is_some_and(|end| (end - i64::from(table.common.height)).abs() <= 2))
+                    .is_some_and(|end| (end - table.rows_frame_height_hu()).abs() <= 2))
     }
 }
 

@@ -2884,7 +2884,6 @@ mod tests {
                 control_idx: 1,
                 end_field_id: 0,
                 end_pos: 18,
-                ..Default::default()
             }],
             ..Default::default()
         };

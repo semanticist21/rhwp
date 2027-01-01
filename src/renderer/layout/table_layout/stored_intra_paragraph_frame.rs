@@ -264,7 +264,7 @@ impl LayoutEngine {
         let current = current
             + hwpunit_to_px(table.cell_spacing as i32, self.dpi)
                 * usize::from(cell.row_span).saturating_sub(1) as f64;
-        let end = hwpunit_to_px(table.common.height as i32, self.dpi);
+        let end = hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi);
         if std::env::var_os("RHWP_DIAG_SCAN").is_some() {
             eprintln!(
                 "DIAG_SCAN STORED_CELL_FRAME table={:p} row={} span={} origin={:.6} current={:.6} end={:.6} cached={}",
@@ -587,7 +587,8 @@ impl LayoutEngine {
         let epsilon = hwpunit_to_px(2, self.dpi);
         let origin = measured_rows.get(..row)?.iter().sum::<f64>()
             + hwpunit_to_px(table.cell_spacing as i32, self.dpi) * row as f64;
-        if (origin + opening - hwpunit_to_px(table.common.height as i32, self.dpi)).abs() > epsilon
+        if (origin + opening - hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi)).abs()
+            > epsilon
             || (self.row_cut_content_height(table, row, &[], cut, styles) - opening).abs() > epsilon
         {
             return None;
@@ -715,7 +716,7 @@ impl LayoutEngine {
         let opening = opening?;
         let origin = measured_rows[..row].iter().sum::<f64>()
             + hwpunit_to_px(table.cell_spacing as i32, self.dpi) * row as f64;
-        let source_end = hwpunit_to_px(table.common.height as i32, self.dpi);
+        let source_end = hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi);
         let accepted = self.row_cut_content_height(table, row, &[], cut, styles);
         // Source and measured coordinates must identify the same opening box.
         // A grown prefix cannot be replaced with raw row minima to certify it.

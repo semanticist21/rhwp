@@ -4298,6 +4298,9 @@ pub(crate) struct ParagraphVerticalSpacing {
 }
 
 pub(crate) use column_resume::{ColumnRestore, ColumnResume, ColumnResumePoint};
+pub(crate) use table_layout::unwrapped_table::{
+    publish as publish_unwrapped_tables, UnwrappedTable,
+};
 
 /// [#10460] 표 칸 안 개체의 상대 크기 기준(px).
 ///
