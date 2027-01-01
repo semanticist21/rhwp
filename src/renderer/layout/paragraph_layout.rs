@@ -6873,13 +6873,22 @@ impl LayoutEngine {
                             .any(|seg| seg.tag & LineSeg::TAG_AUTO_HYPHENATION != 0))
             })
             .map(|p| p.text.chars().collect::<Vec<_>>());
-        let (box_margin_left, box_margin_right) =
+        let margins = para_style.map_or((0.0, 0.0), |s| (s.margin_left, s.margin_right));
+        // 다른 프로그램이 1440보다 좁게 저장한 줄은 한/글도 그 줄의 여백 자리에 그대로 그린다.
+        let stored_below_minimum = composed.lines.first().is_some_and(|line| {
+            (1..crate::renderer::composer::ParagraphBox::MIN_LINE_WIDTH_HWP)
+                .contains(&line.segment_width)
+        });
+        let (box_margin_left, box_margin_right) = if stored_below_minimum {
+            margins
+        } else {
             crate::renderer::composer::ParagraphBox::kept_margins_px(
                 col_area.width,
-                para_style.map_or(0.0, |s| s.margin_left),
-                para_style.map_or(0.0, |s| s.margin_right),
+                margins.0,
+                margins.1,
                 self.dpi,
-            );
+            )
+        };
         let indent = para_style.map(|s| s.indent).unwrap_or(0.0);
 
         // 문단 여백은 글줄 시작에 한 번 적용한다. 테두리의 여백 포함 여부는

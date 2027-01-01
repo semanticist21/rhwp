@@ -1171,6 +1171,16 @@ fn reflow_matrix_textbox_para(
     if !matrix_textbox_lines_need_reflow(para) {
         return;
     }
+    // 높이만 바뀐 글상자의 저장 줄이 지금 줄 상자에서 나눈 것이면 한/글의 줄 나눔이 그대로 맞다.
+    let style = styles.para_styles.get(para.para_shape_id as usize);
+    let line_box = ParagraphBox::content_for_style(available_width, style, dpi).effective();
+    if !para.stored_text_partition_is_dirty()
+        && para.line_segs.iter().all(|line| {
+            (line.column_start..line.column_start.saturating_add(line.segment_width)) == line_box
+        })
+    {
+        return;
+    }
 
     textbox_reflow::in_frame(para, available_width, styles, dpi);
 }

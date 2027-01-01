@@ -141,3 +141,66 @@ fn lines_narrower_than_1440_drop_margins_and_indents() {
     }
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// 쪽에서 `text`에 든 글 조각들의 (글, 가로 px)를 위에서 아래로 모은다. `x`는 볼 가로 범위(px)다.
+fn stacked(
+    core: &DocumentCore,
+    page: u32,
+    x: std::ops::Range<f64>,
+    text: &str,
+) -> Vec<(String, f64)> {
+    fn walk(node: &RenderNode, out: &mut Vec<(f64, f64, String)>) {
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            out.push((node.bbox.y, node.bbox.x, run.text.trim().to_string()));
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let mut runs = Vec::new();
+    walk(&core.build_page_render_tree(page).unwrap().root, &mut runs);
+    runs.retain(|(_, at, run)| !run.is_empty() && x.contains(at) && text.contains(run.as_str()));
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    runs.into_iter().map(|(_, at, run)| (run, at)).collect()
+}
+
+/// 저장한 줄은 한컴 PDF(2024)의 자리에 그대로 그린다. 편람 바탕쪽의 세로 제목은 높이만 줄인 글상자에서 폭 1440인 줄에
+/// 한 글자씩 저장했고, 사이냅 변환 문서는 1440보다 좁은 줄을 문단 여백 자리에 저장했다.
+#[test]
+fn stored_narrow_lines_stay_where_hancom_draws_them() {
+    // (문서, 쪽, 볼 가로 범위, 글, 한컴 PDF에서 글자의 가로 px)
+    let cases = [
+        (
+            "samples/2025 행정업무운영 편람(최종).hwpx",
+            252,
+            670.0..705.0,
+            "행정업무의관리",
+            680.6,
+        ),
+        (
+            "tests/fixtures/issue8406/synam-001.hwpx",
+            9,
+            35.0..70.0,
+            "해당자",
+            51.8,
+        ),
+    ];
+    for (path, page, range, text, x) in cases {
+        let bytes = std::fs::read(format!("{}/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let core = DocumentCore::from_bytes(&bytes).unwrap();
+        let found = stacked(&core, page, range, text);
+        let glyphs: Vec<String> = text.chars().map(String::from).collect();
+        let drawn: Vec<String> = found.iter().map(|run| run.0.clone()).collect();
+        assert!(
+            drawn.windows(glyphs.len()).any(|run| run == glyphs),
+            "{path}: {found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .filter(|run| glyphs.contains(&run.0))
+                .all(|run| (run.1 - x).abs() < 1.0),
+            "{path}: {found:?}, 한컴 {x}"
+        );
+    }
+}
