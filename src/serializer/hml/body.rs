@@ -335,6 +335,7 @@ fn write_control_run(
         Control::HiddenComment(comment) => {
             write_note(writer, "HIDDENCOMMENT", &comment.paragraphs, path)
         }
+        _ if super::leaf::write(writer, control) => Ok(()),
         _ => Err(unsupported_ir(
             path,
             "HML reader가 매핑하지 않는 컨트롤입니다",
@@ -391,7 +392,7 @@ fn write_auto_number(writer: &mut XmlWriter, number: &AutoNumber) -> Result<(), 
     Ok(())
 }
 
-fn auto_number_type_name(value: AutoNumberType) -> &'static str {
+pub(super) fn auto_number_type_name(value: AutoNumberType) -> &'static str {
     match value {
         AutoNumberType::Page => "Page",
         AutoNumberType::Footnote => "Footnote",
@@ -445,7 +446,7 @@ fn write_column_def(writer: &mut XmlWriter, column_def: &ColumnDef) -> Result<()
 fn column_type_name(column_type: ColumnType) -> &'static str {
     match column_type {
         ColumnType::Normal => "Newspaper",
-        ColumnType::Distribute => "Distribute",
+        ColumnType::Distribute => "BalancedNewspaper",
         ColumnType::Parallel => "Parallel",
     }
 }

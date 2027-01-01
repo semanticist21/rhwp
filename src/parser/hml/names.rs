@@ -57,6 +57,31 @@ const HATCH_STYLES: [&str; 6] = [
     "CrossDiagonal",
 ];
 
+/// 쪽 번호 자리 코드(HWP5 표 150 bit 8~11) 순서의 이름(명세 표 169).
+const PAGE_NUMBER_POSITIONS: [&str; 11] = [
+    "None",
+    "TopLeft",
+    "TopCenter",
+    "TopRight",
+    "BottomLeft",
+    "BottomCenter",
+    "BottomRight",
+    "OutsideTop",
+    "OutsideBottom",
+    "InsideTop",
+    "InsideBottom",
+];
+
+/// 덧말 정렬 코드(HWP5 문단 정렬 번호) 순서의 이름(명세 `AlignmentType1`).
+const RUBY_ALIGNS: [&str; 6] = [
+    "Justify",
+    "Left",
+    "Right",
+    "Center",
+    "Distribute",
+    "DistributeSpace",
+];
+
 fn code_of(names: &[&str], value: &str) -> Option<u8> {
     names
         .iter()
@@ -110,4 +135,20 @@ pub(crate) fn hatch_style_name(pattern_type: i32) -> Option<&'static str> {
     usize::try_from(pattern_type)
         .ok()
         .and_then(|code| name_of(&HATCH_STYLES, code))
+}
+
+pub(crate) fn page_number_position_code(value: &str) -> Option<u8> {
+    code_of(&PAGE_NUMBER_POSITIONS, value)
+}
+
+pub(crate) fn page_number_position_name(code: u8) -> Option<&'static str> {
+    name_of(&PAGE_NUMBER_POSITIONS, usize::from(code))
+}
+
+pub(crate) fn ruby_align_code(value: &str) -> Option<u8> {
+    code_of(&RUBY_ALIGNS, value)
+}
+
+pub(crate) fn ruby_align_name(code: u8) -> Option<&'static str> {
+    name_of(&RUBY_ALIGNS, usize::from(code))
 }

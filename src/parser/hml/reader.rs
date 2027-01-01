@@ -2,8 +2,8 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::control::{AutoNumber, AutoNumberType};
-use crate::model::footnote::{FootnoteNumbering, FootnotePlacement, FootnoteShape};
+use crate::model::control::{AutoNumber, AutoNumberType, Control};
+use crate::model::footnote::FootnoteShape;
 use crate::model::header_footer::HeaderFooterApply;
 use crate::model::image::{ImageEffect, Picture};
 use crate::model::page::{ColumnDef, ColumnDirection, ColumnType, PageDef};
@@ -26,6 +26,8 @@ use crate::serializer::hwpx::header::border_line_type_from_code;
 use super::error::HmlError;
 use super::names;
 use super::warnings::{HmlWarning, HmlWarningCode};
+
+mod inline;
 
 const LANGUAGE_NAMES: [&str; 7] = [
     "Hangul", "Latin", "Hanja", "Japanese", "Other", "Symbol", "User",
@@ -168,6 +170,8 @@ pub(crate) enum HmlControl {
     Picture(Box<Picture>, Option<HmlCaption>),
     /// `TEXT/FOOTNOTE`·`TEXT/ENDNOTE`·`TEXT/HIDDENCOMMENT` — 본문 밖 문단 목록.
     Note(HmlNote),
+    /// 문단을 품지 않아 읽은 그대로 모델 컨트롤이 되는 것(책갈피·새 번호·쪽 번호 등).
+    Leaf(Control),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -652,6 +656,10 @@ impl<'a> ReadState<'a> {
                 self.start_note(name)
             }
             "CAPTION" => self.start_caption(element),
+            _ if self.parent_is("TEXT") && inline::is_leaf_control(name) => {
+                self.start_leaf_control(name, element)
+            }
+            "COMPCHARSHAPE" if self.parent_is("COMPOSE") => self.capture_compose_shape(element),
             "PICTURE" if self.parent_is("TEXT") => self.start_picture(element),
             "IMAGERECT" if self.parent_is("PICTURE") => self.capture_image_rect(element),
             "IMAGECLIP" if self.parent_is("PICTURE") => self.capture_image_clip(element),
@@ -1965,218 +1973,6 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
-    /// `CHAR` 의 자식 — 글자로 적을 수 없는 제어 글자와 글자 사이 표지(명세 표 70~78).
-    /// 이 목록에 없는 자식은 [`Self::warn_if_unsupported`] 가 경고를 남긴다.
-    fn capture_char_child(&mut self, name: &str, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let ignore = name == "TITLEMARK" && parse_bool_attribute(element, b"Ignore")?;
-        let color: u32 = match name {
-            "MARKPENBEGIN" => parse_attribute(element, b"Color")?.unwrap_or(0),
-            _ => 0,
-        };
-        let paragraph = self.current_paragraph()?;
-        let char_idx = paragraph.char_offsets.len();
-        match name {
-            "TAB" => paragraph.push_character('\t'),
-            "LINEBREAK" => paragraph.push_character('\n'),
-            // 요소 이름은 명세와 한컴 모두 `HYPEN` 이다.
-            "HYPEN" => {
-                paragraph.control_mask |= 1 << 0x18;
-                paragraph.push_character('\u{00AD}');
-            }
-            "NBSPACE" => {
-                paragraph.control_mask |= 1 << 0x1E;
-                paragraph.nb_space_control_indices.push(char_idx);
-                paragraph.push_character('\u{00A0}');
-            }
-            "FWSPACE" => {
-                paragraph.control_mask |= 1 << 0x1F;
-                paragraph.push_character('\u{2007}');
-            }
-            "TITLEMARK" => {
-                paragraph.title_marks.push(TitleMark {
-                    char_idx,
-                    ignore,
-                    pos: paragraph.raw_pos,
-                });
-                paragraph.raw_pos += crate::model::control::CTRL_CHAR_CODE_UNITS;
-            }
-            "MARKPENBEGIN" | "MARKPENEND" => paragraph.markpen_marks.push(MarkpenMark {
-                char_idx,
-                // HWPML 색은 0x00BBGGRR 이고 표지는 HWPX 와 같은 `#RRGGBB` 를 쓴다.
-                color: (name == "MARKPENBEGIN").then(|| {
-                    format!(
-                        "#{:02X}{:02X}{:02X}",
-                        color & 0xFF,
-                        (color >> 8) & 0xFF,
-                        (color >> 16) & 0xFF
-                    )
-                }),
-                utf16_pos: Some(paragraph.raw_pos),
-            }),
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn start_note(&mut self, name: &str) -> Result<(), HmlError> {
-        self.reserve_control_slot()?;
-        self.notes.push(HmlNote {
-            kind: match name {
-                "FOOTNOTE" => HmlNoteKind::Footnote,
-                "ENDNOTE" => HmlNoteKind::Endnote,
-                _ => HmlNoteKind::HiddenComment,
-            },
-            paragraphs: Vec::new(),
-        });
-        Ok(())
-    }
-
-    fn finish_note(&mut self) -> Result<(), HmlError> {
-        let note = self
-            .notes
-            .pop()
-            .ok_or_else(|| HmlError::InvalidXml("unexpected note end".to_string()))?;
-        self.current_paragraph()?
-            .controls
-            .push(HmlControl::Note(note));
-        Ok(())
-    }
-
-    fn start_caption(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let direction = self.named_attribute(element, "Side", |value| {
-            Some(match value {
-                "Left" => CaptionDirection::Left,
-                "Right" => CaptionDirection::Right,
-                "Top" => CaptionDirection::Top,
-                "Bottom" => CaptionDirection::Bottom,
-                _ => return None,
-            })
-        })?;
-        self.captions.push(HmlCaption {
-            caption: Caption {
-                direction: direction.unwrap_or(CaptionDirection::Left),
-                width: parse_attribute(element, b"Width")?.unwrap_or(0),
-                spacing: parse_attribute(element, b"Gap")?.unwrap_or(850),
-                max_width: parse_attribute(element, b"LastWidth")?.unwrap_or(0),
-                include_margin: parse_bool_attribute(element, b"FullSize")?,
-                ..Default::default()
-            },
-            paragraphs: Vec::new(),
-        });
-        Ok(())
-    }
-
-    /// 모델링하지 않는 개체의 캡션은 그 개체와 함께 버린다(개체의 경고가 이미 있다).
-    fn finish_caption(&mut self) {
-        let caption = self.captions.pop();
-        match self.nearest_object() {
-            Some(NearestObject::Table) => {
-                if let Some(table) = self.tables.last_mut() {
-                    table.caption = caption;
-                }
-            }
-            Some(NearestObject::Rectangle) => {
-                if let Some(rectangle) = self.rectangles.last_mut() {
-                    rectangle.caption = caption;
-                }
-            }
-            Some(NearestObject::Picture) => {
-                if let Some((_, slot)) = self.pictures.last_mut() {
-                    *slot = caption;
-                }
-            }
-            None => {}
-        }
-    }
-
-    /// `FOOTNOTESHAPE`·`ENDNOTESHAPE` 의 자식(명세 표 88~92). 필드 배치는 HWPX
-    /// `footNotePr`·`endNotePr` 파서와 같다.
-    fn capture_note_shape(&mut self, name: &str, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let endnote = self.parent_is("ENDNOTESHAPE");
-        let Some(section) = self.source.sections.last() else {
-            return Ok(());
-        };
-        let mut shape = if endnote {
-            section.endnote_shape.clone()
-        } else {
-            section.footnote_shape.clone()
-        };
-        match name {
-            "AUTONUMFORMAT" => {
-                let format = self.named_attribute(element, "Type", names::number_format_code)?;
-                shape.number_format =
-                    FootnoteShape::number_format_from_attr_code(format.unwrap_or(0).into());
-                let decoration = |key: &[u8]| -> Result<char, HmlError> {
-                    Ok(attribute(element, key)?
-                        .and_then(|value| value.chars().next())
-                        .unwrap_or('\0'))
-                };
-                shape.user_char = decoration(b"UserChar")?;
-                shape.prefix_char = decoration(b"PrefixChar")?;
-                shape.suffix_char = decoration(b"SuffixChar")?;
-                shape.number_code_superscript = parse_bool_attribute(element, b"Superscript")?;
-                shape.deco_chars_from_source = true;
-            }
-            "NOTELINE" => {
-                shape.separator_length = self
-                    .named_attribute(element, "Length", |value| match value {
-                        "5cm" => Some(-1),
-                        "2cm" => Some(-2),
-                        "Column/3" => Some(-3),
-                        "Column" => Some(-4),
-                        _ => value.parse().ok(),
-                    })?
-                    .unwrap_or(0);
-                shape.separator_line_type = self
-                    .named_attribute(element, "Type", names::line_type_code)?
-                    .unwrap_or(BorderLineType::Solid as u8);
-                shape.separator_line_width = parse_border_width(element)?;
-                shape.separator_color = parse_attribute(element, b"Color")?.unwrap_or(0);
-            }
-            "NOTESPACING" => {
-                shape.separator_margin_top = parse_attribute(element, b"AboveLine")?.unwrap_or(567);
-                shape.note_spacing = parse_attribute(element, b"BelowLine")?.unwrap_or(567);
-                shape.raw_unknown = parse_attribute(element, b"BetweenNotes")?.unwrap_or(850);
-            }
-            "NOTENUMBERING" => {
-                shape.numbering = self
-                    .named_attribute(element, "Type", |value| {
-                        Some(match value {
-                            "Continuous" => FootnoteNumbering::Continue,
-                            "OnSection" => FootnoteNumbering::RestartSection,
-                            "OnPage" => FootnoteNumbering::RestartPage,
-                            _ => return None,
-                        })
-                    })?
-                    .unwrap_or_default();
-                shape.start_number = parse_attribute(element, b"NewNumber")?.unwrap_or(1);
-            }
-            "NOTEPLACEMENT" => {
-                shape.placement = self
-                    .named_attribute(element, "Place", |value| {
-                        Some(match value {
-                            "EachColumn" | "EndOfDocument" => FootnotePlacement::EachColumn,
-                            "MergedColumn" | "EndOfSection" => FootnotePlacement::BelowText,
-                            "RightMostColumn" => FootnotePlacement::RightColumn,
-                            _ => return None,
-                        })
-                    })?
-                    .unwrap_or_default();
-                shape.print_inline_after_text = parse_bool_attribute(element, b"BeneathText")?;
-            }
-            _ => {}
-        }
-        shape.attr = shape.encode_attr();
-        if let Some(section) = self.source.sections.last_mut() {
-            if endnote {
-                section.endnote_shape = shape;
-            } else {
-                section.footnote_shape = shape;
-            }
-        }
-        Ok(())
-    }
-
     /// 옮기지 못하는 속성이 기본값이 아니면 경고를 남긴다.
     fn warn_unless_default(
         &mut self,
@@ -2323,7 +2119,7 @@ impl<'a> ReadState<'a> {
             return Ok(());
         }
         if self.stack.last().map(String::as_str) != Some("CHAR") {
-            return Ok(());
+            return self.append_leaf_text(text);
         }
         let paragraph = self.current_paragraph()?;
         for character in text.chars() {
@@ -2506,6 +2302,7 @@ impl<'a> ReadState<'a> {
                     | "ENDNOTE"
                     | "HIDDENCOMMENT"
             )
+            && !inline::is_leaf_control(name)
     }
 
     fn finish(mut self) -> Result<HmlSource, HmlError> {
@@ -3052,19 +2849,17 @@ fn parse_alignment(value: Option<&str>) -> Alignment {
         Some("Right") => Alignment::Right,
         Some("Center") => Alignment::Center,
         Some("Distribute") => Alignment::Distribute,
-        Some("Split") => Alignment::Split,
+        // 명세 이름은 `DistributeSpace` 이고 `Split` 은 이전 rhwp 저장본의 표기다.
+        Some("DistributeSpace" | "Split") => Alignment::Split,
         _ => Alignment::Justify,
     }
 }
 
-/// [#4386] `COLDEF@Type`. 실물(`samples/hml/aligns.hml` 등)에서 관찰된 값은
-/// `"Newspaper"`(신문형=일반 흐름) 뿐이다. `Distribute`/`Parallel`은 HWPX
-/// `colPr@type`(`BalancedNewspaper`/`Parallel`)과 이 파일의 다른 속성들(예:
-/// `parse_alignment`의 `"Distribute"`)이 이미 따르는 PascalCase 열거값 표기 관례를
-/// 그대로 적용한 것으로, 실물로 확인되지 않았다 — 문서 밖 값은 전부 `Normal`로 접는다.
+/// [#4386] `COLDEF@Type`. 명세 값은 `Newspaper`·`BalancedNewspaper`·`Parallel` 이고
+/// `Distribute` 는 이전 rhwp 저장본의 표기다. 문서 밖 값은 `Normal` 로 접는다.
 fn parse_column_type(value: Option<&str>) -> ColumnType {
     match value {
-        Some("Distribute") => ColumnType::Distribute,
+        Some("BalancedNewspaper" | "Distribute") => ColumnType::Distribute,
         Some("Parallel") => ColumnType::Parallel,
         _ => ColumnType::Normal,
     }

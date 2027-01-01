@@ -424,7 +424,7 @@ fn alignment_name(value: Alignment) -> &'static str {
         Alignment::Right => "Right",
         Alignment::Center => "Center",
         Alignment::Distribute => "Distribute",
-        Alignment::Split => "Split",
+        Alignment::Split => "DistributeSpace",
         Alignment::Justify => "Justify",
     }
 }

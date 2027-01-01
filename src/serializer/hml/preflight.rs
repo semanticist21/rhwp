@@ -429,10 +429,17 @@ fn validate_paragraph(
                 &format!("{control_path}/HIDDENCOMMENT"),
                 blockers,
             ),
-            _ => blockers.push(unsupported(
-                control_path,
-                "control kind is not mapped by the HML reader",
-            )),
+            _ => match super::leaf::is_representable(control) {
+                Some(true) => {}
+                Some(false) => blockers.push(unsupported(
+                    control_path,
+                    "control fields cannot round-trip through HML",
+                )),
+                None => blockers.push(unsupported(
+                    control_path,
+                    "control kind is not mapped by the HML reader",
+                )),
+            },
         }
     }
 }

@@ -217,6 +217,7 @@ fn into_control(source: HmlControl, default_para_shape_id: u16) -> Result<Contro
             Ok(Control::Picture(picture))
         }
         HmlControl::Note(note) => into_note(note, default_para_shape_id),
+        HmlControl::Leaf(control) => Ok(control),
     }
 }
 

@@ -4,6 +4,7 @@ mod fragments;
 mod head;
 mod implicit_equations;
 mod inline;
+mod leaf;
 mod preflight;
 mod raw_fragment;
 mod xml;
