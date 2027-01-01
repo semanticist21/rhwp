@@ -13,13 +13,16 @@ use crate::model::shape::{
     ShapeComponentAttr, TextWrap, VertAlign, VertRelTo,
 };
 use crate::model::style::{
-    border_width_index, Alignment, BorderFill, BorderLineType, CharShape, Fill, FillType, Font,
-    LineSpacingType, ParaShape, ShapeBorderLine, SolidFill, Style, TabDef,
+    border_width_index, Alignment, BorderFill, BorderLine, BorderLineType, CharShape, DiagonalLine,
+    Fill, FillType, Font, LineSpacingType, ParaShape, ShapeBorderLine, SolidFill, Style, TabDef,
+    UnderlineType,
 };
 use crate::model::table::VerticalAlign;
 use crate::model::Padding;
 
 use super::envelope::PreservedFragment;
+use crate::serializer::hwpx::header::border_line_type_from_code;
+
 use super::error::HmlError;
 use super::names;
 use super::warnings::{HmlWarning, HmlWarningCode};
@@ -587,7 +590,7 @@ impl<'a> ReadState<'a> {
             "FONTFACE" => self.start_font_face(element),
             "FONT" if self.font_language.is_some() => self.capture_font(element),
             "BORDERFILL" => self.capture_border_fill(element),
-            "LEFTBORDER" | "RIGHTBORDER" | "TOPBORDER" | "BOTTOMBORDER" => {
+            "LEFTBORDER" | "RIGHTBORDER" | "TOPBORDER" | "BOTTOMBORDER" | "DIAGONAL" => {
                 self.capture_border_line(name, element)
             }
             "CHARSHAPE" => self.capture_char_shape(element),
@@ -619,11 +622,7 @@ impl<'a> ReadState<'a> {
             {
                 Ok(())
             }
-            "LINESHAPE" | "WINDOWBRUSH" | "TEXTMARGIN"
-                if self.nearest_object() != Some(NearestObject::Rectangle) =>
-            {
-                Ok(())
-            }
+            "TEXTMARGIN" if self.nearest_object() != Some(NearestObject::Rectangle) => Ok(()),
             "SHAPEOBJECT" => self.capture_shape_object(element),
             "SHAPECOMPONENT" => self.capture_shape_component(element),
             "LINESHAPE" => self.capture_line_shape(element),
@@ -670,6 +669,13 @@ impl<'a> ReadState<'a> {
                     self.start_bin_data(element)?;
                 }
                 Ok(())
+            }
+            "UNDERLINE" | "STRIKEOUT" | "OUTLINE" | "SHADOW" if self.parent_is("CHARSHAPE") => {
+                self.capture_char_decoration(name, element)
+            }
+            // 한컴은 그림자가 없는 개체에도 `Type="0"` 을 쓴다.
+            "SHADOW" if self.parent_is("DRAWINGOBJECT") => {
+                self.warn_unless_default(element, &[("Type", "0")])
             }
             _ if self.parent_is("CHAR") => self.capture_char_child(name, element),
             _ => Ok(()),
@@ -782,7 +788,30 @@ impl<'a> ReadState<'a> {
             return Ok(());
         }
         self.current_border_fill = Some(id - 1);
-        Ok(())
+        // `Slash`·`BackSlash` 는 HWP5 속성(표 24)의 3비트 모양 코드 그대로다.
+        let bits = |key: &[u8], shift: u32| -> Result<u16, HmlError> {
+            Ok((parse_attribute::<u16>(element, key)?.unwrap_or(0) & 0x07) << shift)
+        };
+        let flag = |key: &[u8], shift: u32| -> Result<u16, HmlError> {
+            Ok(u16::from(parse_bool_attribute(element, key)?) << shift)
+        };
+        let fill = &mut self.source.border_fills[id - 1];
+        fill.attr = flag(b"ThreeD", 0)?
+            | bits(b"Slash", 2)?
+            | bits(b"BackSlash", 5)?
+            | flag(b"CounterSlash", 11)?
+            | flag(b"CounterBackSlash", 12)?;
+        fill.three_d = fill.attr & 1 != 0;
+        fill.break_cell_separate_line = parse_bool_attribute(element, b"BreakCellSeparateLine")?;
+        // 중심선과 꺾은선의 방향은 한컴 저장본으로 가르지 못했다.
+        self.warn_unless_default(
+            element,
+            &[
+                ("Shadow", "false"),
+                ("CenterLine", "0"),
+                ("CrookedSlash", "0"),
+            ],
+        )
     }
 
     fn capture_border_line(
@@ -796,25 +825,11 @@ impl<'a> ReadState<'a> {
         let Some(border_fill_index) = self.current_border_fill else {
             return Ok(());
         };
-        let side = match name {
-            "LEFTBORDER" => 0,
-            "RIGHTBORDER" => 1,
-            "TOPBORDER" => 2,
-            "BOTTOMBORDER" => 3,
-            _ => return Ok(()),
-        };
-        let line_type = match attribute(element, b"Type")?.as_deref() {
-            Some("None") => BorderLineType::None,
-            Some("Solid") | None => BorderLineType::Solid,
-            Some(value) => {
-                self.source.warnings.push(HmlWarning::unsupported_attribute(
-                    format!("/{}", self.stack.join("/")),
-                    &format!("Type={value}"),
-                ));
-                BorderLineType::Solid
-            }
-        };
+        let line_type = self
+            .named_attribute(element, "Type", names::line_type_code)?
+            .unwrap_or(BorderLineType::Solid as u8);
         let width = parse_border_width(element)?;
+        let color = parse_attribute(element, b"Color")?.unwrap_or(0);
         let border_fill = self
             .source
             .border_fills
@@ -822,8 +837,25 @@ impl<'a> ReadState<'a> {
             .ok_or_else(|| {
                 HmlError::InvalidReference(format!("BORDERFILL index {}", border_fill_index + 1))
             })?;
-        border_fill.borders[side].line_type = line_type;
-        border_fill.borders[side].width = width;
+        let side = match name {
+            "LEFTBORDER" => 0,
+            "RIGHTBORDER" => 1,
+            "TOPBORDER" => 2,
+            "BOTTOMBORDER" => 3,
+            _ => {
+                border_fill.diagonal = DiagonalLine {
+                    diagonal_type: line_type,
+                    width,
+                    color,
+                };
+                return Ok(());
+            }
+        };
+        border_fill.borders[side] = BorderLine {
+            line_type: border_line_type_from_code(line_type),
+            width,
+            color,
+        };
         Ok(())
     }
 
@@ -836,6 +868,9 @@ impl<'a> ReadState<'a> {
             // 속성 부재 = 음영 없음. 한/글 산출 HML 은 4294967295 를 명시한다 (#4155)
             shade_color: parse_attribute(element, b"ShadeColor")?
                 .unwrap_or(crate::model::color::NONE),
+            emphasis_dot: parse_attribute(element, b"SymMark")?.unwrap_or(0),
+            use_font_space: parse_bool_attribute(element, b"UseFontSpace")?,
+            kerning: parse_bool_attribute(element, b"UseKerning")?,
             ..Default::default()
         };
         if !set_indexed(
@@ -926,6 +961,89 @@ impl<'a> ReadState<'a> {
             }
             _ => {}
         }
+    }
+
+    /// `CHARSHAPE` 의 선·그림자 자식(명세 표 42~45). 모양을 그릴 수 없는 이름은 경고를 남긴다.
+    fn capture_char_decoration(
+        &mut self,
+        name: &str,
+        element: &BytesStart<'_>,
+    ) -> Result<(), HmlError> {
+        let Some(mut shape) = self
+            .current_char_shape
+            .and_then(|index| self.source.char_shapes.get(index).cloned())
+        else {
+            return Ok(());
+        };
+        let color = parse_attribute(element, b"Color")?.unwrap_or(0);
+        match name {
+            "UNDERLINE" | "STRIKEOUT" => {
+                // 글자 모양의 선 번호는 선 종류에서 1을 뺀 값이고 물결선(12)까지만 있다.
+                // 한컴은 `None` 과 `3D` 를 꺼진 선으로 쓴다(HWPX 의 `3D` 와 같다).
+                let line = self.named_attribute(element, "Shape", |value| match value {
+                    "None" | "3D" => Some(None),
+                    _ => names::line_type_code(value)
+                        .filter(|code| *code <= 12)
+                        .map(|code| Some(code - 1)),
+                })?;
+                let position = self.named_attribute(element, "Type", |value| {
+                    Some(match (name, value) {
+                        (_, "None") => UnderlineType::None,
+                        ("UNDERLINE", "Bottom") | ("STRIKEOUT", "Continuous") => {
+                            UnderlineType::Bottom
+                        }
+                        ("UNDERLINE", "Center") => UnderlineType::Center,
+                        ("UNDERLINE", "Top") => UnderlineType::Top,
+                        _ => return None,
+                    })
+                })?;
+                let position = position.unwrap_or(UnderlineType::Bottom);
+                let Some(line) = line.unwrap_or(Some(0)) else {
+                    return Ok(());
+                };
+                if position == UnderlineType::None {
+                    return Ok(());
+                }
+                if name == "UNDERLINE" {
+                    shape.underline_type = position;
+                    shape.underline_shape = line;
+                    shape.underline_color = color;
+                } else {
+                    shape.strikethrough = true;
+                    shape.strike_shape = line;
+                    shape.strike_color = color;
+                }
+            }
+            "OUTLINE" => {
+                shape.outline_type = self
+                    .named_attribute(element, "Type", names::outline_type_code)?
+                    .unwrap_or(1);
+            }
+            _ => {
+                let shadow_type = self.named_attribute(element, "Type", |value| {
+                    Some(match value {
+                        "None" | "0" => 0,
+                        "Drop" => 1,
+                        "Cont" => 2,
+                        _ => return None,
+                    })
+                })?;
+                let Some(shadow_type @ 1..) = shadow_type else {
+                    return Ok(());
+                };
+                shape.shadow_type = shadow_type;
+                shape.shadow_color = color;
+                shape.shadow_offset_x = parse_attribute(element, b"OffsetX")?.unwrap_or(10);
+                shape.shadow_offset_y = parse_attribute(element, b"OffsetY")?.unwrap_or(10);
+            }
+        }
+        if let Some(slot) = self
+            .current_char_shape
+            .and_then(|index| self.source.char_shapes.get_mut(index))
+        {
+            *slot = shape;
+        }
+        Ok(())
     }
 
     fn capture_para_shape(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
@@ -1477,40 +1595,54 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
+    /// 그리기 개체와 그림의 선. 필드 배치는 HWPX `lineShape` 와 같다.
     fn capture_line_shape(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let width = parse_attribute(element, b"Width")?.unwrap_or(0);
-        let style = attribute(element, b"Style")?.unwrap_or_else(|| "Solid".to_string());
-        let end_cap = attribute(element, b"EndCap")?.unwrap_or_else(|| "Flat".to_string());
-        let alpha = parse_attribute::<u8>(element, b"Alpha")?.unwrap_or(0);
-        let mut attr = 0u32;
-
-        if style == "Solid" {
-            attr |= 1;
-        } else {
-            self.source.warnings.push(HmlWarning::unsupported_attribute(
-                format!("/{}", self.stack.join("/")),
-                &format!("Style={style}"),
-            ));
+        let object = self.nearest_object();
+        if !matches!(
+            object,
+            Some(NearestObject::Rectangle | NearestObject::Picture)
+        ) {
+            return Ok(());
         }
-        if end_cap == "Flat" {
-            attr |= 1 << 6;
-        } else {
-            self.source.warnings.push(HmlWarning::unsupported_attribute(
-                format!("/{}", self.stack.join("/")),
-                &format!("EndCap={end_cap}"),
-            ));
+        // 개체 선은 삼중선(11)까지다.
+        let style = self
+            .named_attribute(element, "Style", |value| {
+                names::line_type_code(value).filter(|code| *code <= 11)
+            })?
+            .unwrap_or(BorderLineType::Solid as u8);
+        let end_cap = self
+            .named_attribute(element, "EndCap", |value| match value {
+                "Round" => Some(0),
+                "Flat" => Some(1),
+                _ => None,
+            })?
+            .unwrap_or(1u32);
+        let outline_style = self
+            .named_attribute(element, "OutlineStyle", |value| match value {
+                "Normal" => Some(0),
+                "Outer" => Some(1),
+                "Inner" => Some(2),
+                _ => None,
+            })?
+            .unwrap_or(0);
+        let line = ShapeBorderLine {
+            color: parse_attribute(element, b"Color")?.unwrap_or(0),
+            width: parse_attribute(element, b"Width")?.unwrap_or(0),
+            attr: u32::from(style) | end_cap << 6,
+            outline_style,
+            alpha: parse_attribute(element, b"Alpha")?.unwrap_or(0),
+        };
+        if object == Some(NearestObject::Rectangle) {
+            if let Some(rectangle) = self.rectangles.last_mut() {
+                rectangle.border_line = line;
+            }
+        } else if let Some((picture, _)) = self.pictures.last_mut() {
+            picture.border_color = line.color;
+            picture.border_width = line.width;
+            picture.border_attr = line;
         }
-        if alpha != 0 {
-            self.source.warnings.push(HmlWarning::unsupported_attribute(
-                format!("/{}", self.stack.join("/")),
-                &format!("Alpha={alpha}"),
-            ));
-        }
-        if let Some(rectangle) = self.rectangles.last_mut() {
-            rectangle.border_line.width = width;
-            rectangle.border_line.attr = attr;
-        }
-        Ok(())
+        // 화살표는 닫힌 도형에 그려지지 않지만 값이 있으면 저장할 때 잃는다.
+        self.warn_unless_default(element, &[("HeadStyle", "Normal"), ("TailStyle", "Normal")])
     }
 
     fn capture_text_margin(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
@@ -1520,32 +1652,46 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
+    /// `FILLBRUSH/WINDOWBRUSH` — 테두리/배경과 사각형의 면 채우기.
     fn capture_window_brush(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        if self.rectangles.is_empty() {
+        let owner = self.stack.iter().rev().nth(2).map(String::as_str);
+        let in_border_fill = owner == Some("BORDERFILL");
+        if !in_border_fill && self.nearest_object() != Some(NearestObject::Rectangle) {
             return Ok(());
         }
-        let Some(background_color) = parse_attribute(element, b"FaceColor")? else {
-            return Ok(());
+        let background_color =
+            parse_attribute(element, b"FaceColor")?.unwrap_or(crate::model::color::NONE);
+        let pattern_type = self
+            .named_attribute(element, "HatchStyle", |value| match value {
+                "None" => Some(-1),
+                _ => names::hatch_style_code(value),
+            })?
+            .unwrap_or(-1);
+        // 면색도 무늬도 없으면 채우지 않되 요소가 있었다는 것은 남긴다(HWPX `winBrush` 와 같다).
+        let empty = background_color == crate::model::color::NONE && pattern_type < 0;
+        let fill = Fill {
+            fill_type: if empty {
+                FillType::None
+            } else {
+                FillType::Solid
+            },
+            solid: Some(SolidFill {
+                background_color,
+                pattern_color: parse_attribute(element, b"HatchColor")?.unwrap_or(0),
+                pattern_type,
+            }),
+            alpha: parse_attribute(element, b"Alpha")?.unwrap_or(0),
+            ..Fill::default()
         };
-        let pattern_color = parse_attribute(element, b"HatchColor")?.unwrap_or(0);
-        let alpha = parse_attribute(element, b"Alpha")?.unwrap_or(0);
-        if let Some(hatch_style) = attribute(element, b"HatchStyle")? {
-            self.source.warnings.push(HmlWarning::unsupported_attribute(
-                format!("/{}", self.stack.join("/")),
-                &format!("HatchStyle={hatch_style}"),
-            ));
-        }
-        if let Some(rectangle) = self.rectangles.last_mut() {
-            rectangle.fill = Fill {
-                fill_type: FillType::Solid,
-                solid: Some(SolidFill {
-                    background_color,
-                    pattern_color,
-                    pattern_type: -1,
-                }),
-                alpha,
-                ..Fill::default()
-            };
+        if in_border_fill {
+            if let Some(border_fill) = self
+                .current_border_fill
+                .and_then(|index| self.source.border_fills.get_mut(index))
+            {
+                border_fill.fill = fill;
+            }
+        } else if let Some(rectangle) = self.rectangles.last_mut() {
+            rectangle.fill = fill;
         }
         Ok(())
     }
@@ -2031,6 +2177,18 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
+    /// 옮기지 못하는 속성이 기본값이 아니면 경고를 남긴다.
+    fn warn_unless_default(
+        &mut self,
+        element: &BytesStart<'_>,
+        defaults: &[(&str, &str)],
+    ) -> Result<(), HmlError> {
+        for &(key, default) in defaults {
+            self.named_attribute(element, key, |value| (value == default).then_some(()))?;
+        }
+        Ok(())
+    }
+
     /// 이름으로 적은 속성을 읽는다. 대응표에 없는 이름은 경고를 남기고 없는 속성으로 다룬다.
     fn named_attribute<T>(
         &mut self,
@@ -2229,8 +2387,7 @@ impl<'a> ReadState<'a> {
             Some("TAIL") => name != "BINDATASTORAGE",
             _ => false,
         };
-        // [#9031] 글자 모양의 모델링하지 않은 자식(밑줄·취소선·외곽선·그림자·첨자 등)은
-        // 종전엔 경고 없이 버려졌다. 손실을 알리도록 미지원 요소로 기록한다.
+        // [#9031] 글자 모양의 모르는 자식은 손실을 알리도록 미지원 요소로 기록한다.
         let unsupported_char_shape_child = parent == Some("CHARSHAPE")
             && !matches!(
                 name,
@@ -2245,7 +2402,13 @@ impl<'a> ReadState<'a> {
                     | "ENGRAVE"
                     | "SUPERSCRIPT"
                     | "SUBSCRIPT"
+                    | "UNDERLINE"
+                    | "STRIKEOUT"
+                    | "OUTLINE"
+                    | "SHADOW"
             );
+        // 그러데이션과 그림 채우기는 아직 옮기지 않는다.
+        let unsupported_fill = parent == Some("FILLBRUSH") && name != "WINDOWBRUSH";
         // 글 안 표지·제어 글자와 바탕쪽도 모르는 것은 조용히 버리지 않는다.
         let unsupported_char_child = parent == Some("CHAR")
             && !matches!(
@@ -2281,6 +2444,7 @@ impl<'a> ReadState<'a> {
             || unsupported_equation_child
             || explicitly_unsupported
             || unsupported_char_shape_child
+            || unsupported_fill
             || unsupported_char_child
             || unsupported_master_page
         {

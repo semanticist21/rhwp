@@ -1,7 +1,10 @@
 use crate::model::document::Document;
 use crate::model::style::{
-    border_width_mm_str, Alignment, BorderLine, BorderLineType, LineSpacingType, ParaShape,
+    border_width_mm_str, Alignment, BorderFill, CharShape, Fill, LineSpacingType, ParaShape,
+    UnderlineType,
 };
+use crate::model::ColorRef;
+use crate::parser::hml::names;
 use crate::parser::HmlImportMetadata;
 
 use super::error::{unsupported_ir, HmlExportError};
@@ -67,7 +70,7 @@ fn write_border_fills(writer: &mut XmlWriter, document: &Document) -> Result<(),
         &[("Count", document.doc_info.border_fills.len().to_string())],
     );
     for (index, fill) in document.doc_info.border_fills.iter().enumerate() {
-        writer.open("BORDERFILL", &[("Id", (index + 1).to_string())]);
+        writer.open("BORDERFILL", &border_fill_attributes(index + 1, fill));
         for (name, line) in [
             ("LEFTBORDER", fill.borders[0]),
             ("RIGHTBORDER", fill.borders[1]),
@@ -76,8 +79,25 @@ fn write_border_fills(writer: &mut XmlWriter, document: &Document) -> Result<(),
         ] {
             let path =
                 format!("/HWPML/HEAD/MAPPINGTABLE/BORDERFILLLIST/BORDERFILL[{index}]/{name}");
-            write_border_line(writer, name, line, &path)?;
+            write_border_line(
+                writer,
+                name,
+                (line.line_type as u8, line.width, line.color),
+                &path,
+            )?;
         }
+        if fill.diagonal != Default::default() {
+            let line = fill.diagonal;
+            let path =
+                format!("/HWPML/HEAD/MAPPINGTABLE/BORDERFILLLIST/BORDERFILL[{index}]/DIAGONAL");
+            write_border_line(
+                writer,
+                "DIAGONAL",
+                (line.diagonal_type, line.width, line.color),
+                &path,
+            )?;
+        }
+        write_window_brush(writer, &fill.fill);
         writer.close("BORDERFILL");
     }
     writer.close("BORDERFILLLIST");
@@ -87,27 +107,62 @@ fn write_border_fills(writer: &mut XmlWriter, document: &Document) -> Result<(),
 fn write_border_line(
     writer: &mut XmlWriter,
     name: &str,
-    line: BorderLine,
+    (code, width, color): (u8, u8, ColorRef),
     path: &str,
 ) -> Result<(), HmlExportError> {
-    let line_type = match line.line_type {
-        BorderLineType::None => "None",
-        BorderLineType::Solid => "Solid",
-        value => {
-            return Err(unsupported_ir(
-                path,
-                format!("HML reader가 역변환할 수 없는 테두리선 종류입니다: {value:?}"),
-            ))
-        }
-    };
-    writer.empty(
-        name,
-        &[
-            ("Type", line_type.into()),
-            ("Width", format!("{}mm", border_width_mm_str(line.width))),
-        ],
-    );
+    let line_type = names::line_type_name(code).ok_or_else(|| {
+        unsupported_ir(path, format!("HWPML에 이름이 없는 선 종류입니다: {code}"))
+    })?;
+    let mut attributes = vec![
+        ("Type", line_type.to_string()),
+        ("Width", format!("{}mm", border_width_mm_str(width))),
+    ];
+    if color != 0 {
+        attributes.push(("Color", color.to_string()));
+    }
+    writer.empty(name, &attributes);
     Ok(())
+}
+
+/// 한컴처럼 대각선 속성을 쓰되 기본값은 뺀다.
+fn border_fill_attributes(id: usize, fill: &BorderFill) -> Vec<(&'static str, String)> {
+    let mut attributes = vec![("Id", id.to_string())];
+    for (name, shift, mask) in [
+        ("Slash", 2, 0x07),
+        ("BackSlash", 5, 0x07),
+        ("CounterSlash", 11, 0x01),
+        ("CounterBackSlash", 12, 0x01),
+    ] {
+        let value = (fill.attr >> shift) & mask;
+        if value != 0 {
+            attributes.push((name, value.to_string()));
+        }
+    }
+    if fill.three_d {
+        attributes.push(("ThreeD", "true".to_string()));
+    }
+    if fill.break_cell_separate_line {
+        attributes.push(("BreakCellSeparateLine", "1".to_string()));
+    }
+    attributes
+}
+
+/// 면 채우기. 테두리/배경과 그리기 개체가 같은 요소를 쓴다.
+pub(super) fn write_window_brush(writer: &mut XmlWriter, fill: &Fill) {
+    let Some(solid) = fill.solid else {
+        return;
+    };
+    let mut attributes = vec![
+        ("FaceColor", solid.background_color.to_string()),
+        ("HatchColor", solid.pattern_color.to_string()),
+        ("Alpha", fill.alpha.to_string()),
+    ];
+    if let Some(hatch) = names::hatch_style_name(solid.pattern_type) {
+        attributes.push(("HatchStyle", hatch.to_string()));
+    }
+    writer.open("FILLBRUSH", &[]);
+    writer.empty("WINDOWBRUSH", &attributes);
+    writer.close("FILLBRUSH");
 }
 
 fn write_char_shapes(
@@ -120,16 +175,25 @@ fn write_char_shapes(
         &[("Count", document.doc_info.char_shapes.len().to_string())],
     );
     for (id, shape) in document.doc_info.char_shapes.iter().enumerate() {
-        writer.open(
-            "CHARSHAPE",
-            &[
-                ("Id", id.to_string()),
-                ("Height", shape.base_size.to_string()),
-                ("BorderFillId", shape.border_fill_id.to_string()),
-                ("TextColor", shape.text_color.to_string()),
-                ("ShadeColor", shape.shade_color.to_string()),
-            ],
-        );
+        let mut attributes = vec![
+            ("Id", id.to_string()),
+            ("Height", shape.base_size.to_string()),
+            ("BorderFillId", shape.border_fill_id.to_string()),
+            ("TextColor", shape.text_color.to_string()),
+            ("ShadeColor", shape.shade_color.to_string()),
+        ];
+        if shape.emphasis_dot != 0 {
+            attributes.push(("SymMark", shape.emphasis_dot.to_string()));
+        }
+        for (on, name) in [
+            (shape.use_font_space, "UseFontSpace"),
+            (shape.kerning, "UseKerning"),
+        ] {
+            if on {
+                attributes.push((name, "true".to_string()));
+            }
+        }
+        writer.open("CHARSHAPE", &attributes);
         let implicit = implicit_equations.is_some_and(|styles| styles.char_shapes.contains(&id));
         write_language_array(writer, "FONTID", &shape.font_ids);
         if !implicit {
@@ -147,6 +211,7 @@ fn write_char_shapes(
         if shape.bold {
             writer.empty("BOLD", &[]);
         }
+        write_char_decorations(writer, shape);
         for (on, name) in [
             (shape.emboss, "EMBOSS"),
             (shape.engrave, "ENGRAVE"),
@@ -160,6 +225,67 @@ fn write_char_shapes(
         writer.close("CHARSHAPE");
     }
     writer.close("CHARSHAPELIST");
+}
+
+fn write_char_decorations(writer: &mut XmlWriter, shape: &CharShape) {
+    let position = match shape.underline_type {
+        UnderlineType::None => None,
+        UnderlineType::Bottom => Some("Bottom"),
+        UnderlineType::Center => Some("Center"),
+        UnderlineType::Top => Some("Top"),
+    };
+    for (name, position, line, color) in [
+        (
+            "UNDERLINE",
+            position,
+            shape.underline_shape,
+            shape.underline_color,
+        ),
+        (
+            "STRIKEOUT",
+            shape.strikethrough.then_some("Continuous"),
+            shape.strike_shape,
+            shape.strike_color,
+        ),
+    ] {
+        if let Some(position) = position {
+            writer.empty(
+                name,
+                &[
+                    ("Type", position.to_string()),
+                    (
+                        "Shape",
+                        names::line_type_name(line + 1).unwrap_or("Solid").into(),
+                    ),
+                    ("Color", color.to_string()),
+                ],
+            );
+        }
+    }
+    if let Some(outline) =
+        names::outline_type_name(shape.outline_type).filter(|name| *name != "None")
+    {
+        writer.empty("OUTLINE", &[("Type", outline.into())]);
+    }
+    if shape.shadow_type != 0 {
+        writer.empty(
+            "SHADOW",
+            &[
+                (
+                    "Type",
+                    if shape.shadow_type == 1 {
+                        "Drop"
+                    } else {
+                        "Cont"
+                    }
+                    .into(),
+                ),
+                ("Color", shape.shadow_color.to_string()),
+                ("OffsetX", shape.shadow_offset_x.to_string()),
+                ("OffsetY", shape.shadow_offset_y.to_string()),
+            ],
+        );
+    }
 }
 
 fn write_language_array<T: ToString>(writer: &mut XmlWriter, name: &str, values: &[T; 7]) {

@@ -482,7 +482,7 @@ fn write_rectangle(
     writer.open("DRAWINGOBJECT", &[]);
     write_shape_component(writer, rectangle);
     write_line_shape(writer, rectangle);
-    write_rectangle_fill(writer, rectangle);
+    super::head::write_window_brush(writer, &rectangle.drawing.fill);
     if let Some(text_box) = &rectangle.drawing.text_box {
         writer.open("DRAWTEXT", &[]);
         writer.empty(
@@ -567,30 +567,35 @@ fn write_shape_component(writer: &mut XmlWriter, rectangle: &RectangleShape) {
 }
 
 fn write_line_shape(writer: &mut XmlWriter, rectangle: &RectangleShape) {
-    writer.empty(
-        "LINESHAPE",
-        &[
-            ("Width", rectangle.drawing.border_line.width.to_string()),
-            ("Style", "Solid".into()),
-            ("EndCap", "Flat".into()),
-            ("Alpha", "0".into()),
-        ],
-    );
-}
-
-fn write_rectangle_fill(writer: &mut XmlWriter, rectangle: &RectangleShape) {
-    if let Some(solid) = rectangle.drawing.fill.solid {
-        writer.open("FILLBRUSH", &[]);
-        writer.empty(
-            "WINDOWBRUSH",
-            &[
-                ("FaceColor", solid.background_color.to_string()),
-                ("HatchColor", solid.pattern_color.to_string()),
-                ("Alpha", rectangle.drawing.fill.alpha.to_string()),
-            ],
-        );
-        writer.close("FILLBRUSH");
+    let line = &rectangle.drawing.border_line;
+    let mut attributes = vec![
+        ("Width", line.width.to_string()),
+        (
+            "Style",
+            names::line_type_name((line.attr & 0x3F) as u8)
+                .unwrap_or("Solid")
+                .into(),
+        ),
+        (
+            "EndCap",
+            if (line.attr >> 6) & 0x0F == 0 {
+                "Round"
+            } else {
+                "Flat"
+            }
+            .into(),
+        ),
+        ("Alpha", line.alpha.to_string()),
+    ];
+    if line.color != 0 {
+        attributes.push(("Color", line.color.to_string()));
     }
+    match line.outline_style {
+        1 => attributes.push(("OutlineStyle", "Outer".into())),
+        2 => attributes.push(("OutlineStyle", "Inner".into())),
+        _ => {}
+    }
+    writer.empty("LINESHAPE", &attributes);
 }
 
 fn write_table(writer: &mut XmlWriter, table: &Table, path: &str) -> Result<(), HmlExportError> {

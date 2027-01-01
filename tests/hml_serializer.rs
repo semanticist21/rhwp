@@ -734,7 +734,8 @@ fn stale_offsets_in_cell_and_textbox_paragraphs_are_aggregated() {
 fn non_preserved_warning_blocks_hml_export_with_structured_path() {
     let fixture = std::str::from_utf8(include_bytes!("../samples/hml/formatting_table.hml"))
         .expect("fixture is UTF-8");
-    let bytes = fixture.replacen("Type=\"None\"", "Type=\"Dash\"", 1);
+    // 이중 물결선은 HWPML 이름이 없다.
+    let bytes = fixture.replacen("Type=\"None\"", "Type=\"DoubleWave\"", 1);
     let core = DocumentCore::from_bytes(bytes.as_bytes())
         .expect("synthetic HML should import with warning");
 
@@ -833,7 +834,7 @@ fn import_warnings_and_current_ir_failures_are_reported_together() {
 fn reader_unsupported_border_value_blocks_instead_of_becoming_solid() {
     let mut core = DocumentCore::from_bytes(include_bytes!("../samples/hml/aligns.hml"))
         .expect("fixture should import");
-    core.document_mut().doc_info.border_fills[0].borders[0].line_type = BorderLineType::Dash;
+    core.document_mut().doc_info.border_fills[0].borders[0].line_type = BorderLineType::DoubleWave;
 
     let error = core
         .export_hml_native()
@@ -897,7 +898,7 @@ fn omitted_head_resource_fields_are_aggregated() {
     info.char_shapes[0].bold = true;
     info.tab_defs[0].auto_tab_left = true;
     info.para_shapes[0].numbering_id = 1;
-    info.border_fills[0].borders[0].color = 0x00ff_0000;
+    info.border_fills[0].borders[0].line_type = BorderLineType::DoubleWave;
 
     let HmlExportError::UnsupportedIr { blockers } = core
         .export_hml_native()

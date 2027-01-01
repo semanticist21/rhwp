@@ -6,7 +6,7 @@ use crate::model::shape::{
     CommonObjAttr, RectangleShape, ShapeComponentAttr, ShapeObject, TextBox,
 };
 use crate::model::style::{
-    BorderFill, BorderLineType, CharShape, Fill, FillType, ParaShape, ShapeBorderLine, TabDef,
+    BorderFill, CharShape, Fill, FillType, ParaShape, ShapeBorderLine, TabDef, UnderlineType,
 };
 use crate::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
 use crate::parser::hml::names;
@@ -211,7 +211,6 @@ fn resource_path(list: &str, item: &str, index: usize) -> String {
 }
 
 fn validate_char_shape(shape: &CharShape, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
-    let default = CharShape::default();
     let omitted = shape.raw_data.is_some()
         // [#9031] 기울임·진하게(bit 0·1), 양각·음각·위/아래 첨자(bit 13~16)는 같은 이름의
         // 빈 자식 요소로 왕복한다. 비트와 플래그가 어긋난 IR 은 표현할 수 없다.
@@ -222,20 +221,21 @@ fn validate_char_shape(shape: &CharShape, path: &str, blockers: &mut Vec<HmlSave
         || (shape.attr & (1 << 14) != 0) != shape.engrave
         || (shape.attr & (1 << 15) != 0) != shape.superscript
         || (shape.attr & (1 << 16) != 0) != shape.subscript
-        || shape.underline_type != default.underline_type
-        || shape.outline_type != default.outline_type
-        || shape.shadow_type != default.shadow_type
-        || shape.shadow_offset_x != default.shadow_offset_x
-        || shape.shadow_offset_y != default.shadow_offset_y
-        || shape.underline_color != default.underline_color
-        || shape.shadow_color != default.shadow_color
-        || shape.strike_color != default.strike_color
-        || shape.strikethrough != default.strikethrough
-        || shape.emphasis_dot != default.emphasis_dot
-        || shape.underline_shape != default.underline_shape
-        || shape.strike_shape != default.strike_shape
-        || shape.kerning != default.kerning
-        || shape.use_font_space != default.use_font_space;
+        // 선과 그림자는 켜졌을 때만 요소를 쓴다. 꺼진 채 남은 값은 표현할 수 없다.
+        || (shape.underline_type == UnderlineType::None
+            && (shape.underline_shape, shape.underline_color) != (0, 0))
+        || (!shape.strikethrough && (shape.strike_shape, shape.strike_color) != (0, 0))
+        // 글자 모양의 선 번호 11이 물결선(12)이고, 그 뒤는 HWPML 이름이 없다.
+        || shape.underline_shape > 11
+        || shape.strike_shape > 11
+        || names::outline_type_name(shape.outline_type).is_none()
+        || shape.shadow_type > 2
+        || (shape.shadow_type == 0
+            && (
+                shape.shadow_offset_x,
+                shape.shadow_offset_y,
+                shape.shadow_color,
+            ) != (0, 0, 0));
     push_if(
         omitted,
         path,
@@ -284,12 +284,13 @@ fn validate_para_shape(shape: &ParaShape, path: &str, blockers: &mut Vec<HmlSave
 fn validate_border_fill(fill: &BorderFill, index: usize, blockers: &mut Vec<HmlSaveBlocker>) {
     let path = resource_path("BORDERFILLLIST", "BORDERFILL", index);
     let container_omitted = fill.raw_data.is_some()
-        || fill.attr != 0
-        || fill.diagonal.diagonal_type != 0
-        || fill.diagonal.width != 0
-        || fill.diagonal.color != 0
+        // 3D(비트 0), 대각선 모양(2~7)과 역방향(11·12)만 이름이 있다. 꺾은선과 중심선은 없다.
+        || fill.attr & !0x18FD != 0
+        || (fill.attr & 1 != 0) != fill.three_d
+        || names::line_type_name(fill.diagonal.diagonal_type).is_none()
+        || fill.diagonal.width > 15
         || fill.center_line != Default::default()
-        || !is_default_fill(&fill.fill);
+        || !is_window_brush_fill(&fill.fill);
     push_if(
         container_omitted,
         &path,
@@ -300,9 +301,7 @@ fn validate_border_fill(fill: &BorderFill, index: usize, blockers: &mut Vec<HmlS
         .into_iter()
         .zip(fill.borders)
     {
-        let unsupported = !matches!(line.line_type, BorderLineType::None | BorderLineType::Solid)
-            || line.width > 15
-            || line.color != 0;
+        let unsupported = names::line_type_name(line.line_type as u8).is_none() || line.width > 15;
         push_if(
             unsupported,
             &format!("{path}/{name}"),
@@ -312,12 +311,18 @@ fn validate_border_fill(fill: &BorderFill, index: usize, blockers: &mut Vec<HmlS
     }
 }
 
-fn is_default_fill(fill: &Fill) -> bool {
-    fill.fill_type == FillType::None
-        && fill.solid.is_none()
-        && fill.gradient.is_none()
-        && fill.image.is_none()
-        && fill.alpha == 0
+/// 채우기가 없거나 `WINDOWBRUSH` 하나로 다시 만들 수 있는가(reader 의 `capture_window_brush`).
+fn is_window_brush_fill(fill: &Fill) -> bool {
+    let fill_type = match fill.solid {
+        None if fill.alpha != 0 => return false,
+        Some(solid)
+            if solid.background_color != crate::model::color::NONE || solid.hatch().is_some() =>
+        {
+            FillType::Solid
+        }
+        _ => FillType::None,
+    };
+    fill.fill_type == fill_type && fill.gradient.is_none() && fill.image.is_none()
 }
 
 fn validate_paragraph(
@@ -737,7 +742,11 @@ fn validate_shape_attr(shape: &ShapeComponentAttr, path: &str, blockers: &mut Ve
 }
 
 fn validate_shape_line(line: &ShapeBorderLine, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
-    let omitted = line.attr != 65 || line.color != 0 || line.outline_style != 0;
+    // 선 모양(비트 0~5)은 삼중선까지, 끝 모양(6~9)은 둥글게·평평하게만, 화살표는 없다.
+    let omitted = line.attr & 0x3F > 11
+        || (line.attr >> 6) & 0x0F > 1
+        || line.attr >> 10 != 0
+        || line.outline_style > 2;
     push_if(
         omitted,
         &format!("{path}/DRAWINGOBJECT/LINESHAPE"),
@@ -747,16 +756,8 @@ fn validate_shape_line(line: &ShapeBorderLine, path: &str, blockers: &mut Vec<Hm
 }
 
 fn validate_shape_fill(fill: &Fill, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
-    let supported = if fill.fill_type == FillType::None {
-        is_default_fill(fill)
-    } else {
-        fill.fill_type == FillType::Solid
-            && fill.solid.is_some_and(|solid| solid.hatch().is_none())
-            && fill.gradient.is_none()
-            && fill.image.is_none()
-    };
     push_if(
-        !supported,
+        !is_window_brush_fill(fill),
         &format!("{path}/DRAWINGOBJECT/FILLBRUSH"),
         "fill fields cannot round-trip through HML",
         blockers,
