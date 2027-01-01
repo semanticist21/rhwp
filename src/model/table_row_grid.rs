@@ -3,6 +3,9 @@
 //! 한글 2024는 합치기로 그런 행이 생기면 바로 지운다. 그런 행이 든 HWPX는 한컴이 열지 못하고
 //! (#7998), HWP는 열 때마다 표 높이가 달라지거나 다시 저장한 HWPX가 열리지 않는다. 행을 지우면
 //! 덮고 있던 셀의 줄 수만 줄고 셀의 높이·내용은 그대로다.
+//!
+//! 합치기로 셀이 시작하지 않게 된 칸도 한글 2024는 바로 지운다. 그런 칸은 한컴이 저장한 문서에도 흔하므로 연 문서의
+//! 것은 그대로 둔다.
 use super::{
     border_paint::{rebind_outside, TableOwners},
     control::Control,
@@ -74,6 +77,35 @@ impl Table {
         self.rebuild_grid();
         self.place_zones(areas);
         Some(above)
+    }
+
+    /// `columns` 가운데 셀이 시작하지 않는 칸을 지운다. 줄과 칸을 바꾼 표에서 `remove_rows_without_cells`로 지우고 되돌린다.
+    pub(crate) fn remove_columns_without_cells(&mut self, columns: Range<u16>) {
+        if columns
+            .clone()
+            .all(|column| self.cells.iter().any(|cell| cell.col == column))
+        {
+            return;
+        }
+        self.swap_axes();
+        self.remove_rows_without_cells(columns);
+        self.swap_axes();
+    }
+
+    /// 셀과 영역의 줄·칸 번호를 맞바꾼다. 셀의 순서와 크기는 그대로다.
+    fn swap_axes(&mut self) {
+        use std::mem::swap;
+        for cell in &mut self.cells {
+            swap(&mut cell.row, &mut cell.col);
+            swap(&mut cell.row_span, &mut cell.col_span);
+        }
+        for zone in &mut self.zones {
+            swap(&mut zone.start_row, &mut zone.start_col);
+            swap(&mut zone.end_row, &mut zone.end_col);
+        }
+        swap(&mut self.row_count, &mut self.col_count);
+        self.rebuild_row_sizes();
+        self.rebuild_grid();
     }
 
     /// 셀이 겹치지 않고 격자를 모두 채우는가.

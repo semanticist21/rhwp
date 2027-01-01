@@ -188,9 +188,8 @@ pub(super) struct Grid {
     pub y: Vec<f64>,
     pub edges: BTreeSet<Key>,
 }
-/// 어느 셀 변도 지나지 않는 격자선(줄·칸 전체를 합친 뒤 남는 선)을 뺀 선 번호. 한컴은 그 선을
-/// 지우지 않고 격자에 남겨 두므로 줄·칸 수는 그대로다. `used[line]`이 거짓인 선은 셀 폭·높이로
-/// 자리를 알 수 없다.
+/// 어느 셀 변도 지나지 않는 격자선을 뺀 선 번호. 합치기는 그런 선을 지우지만 연 문서에는 남아 있을 수 있다.
+/// `used[line]`이 거짓인 선은 셀 폭·높이로 자리를 알 수 없다.
 pub(super) fn used_lines(table: &Table, rows: bool) -> Vec<bool> {
     let count = usize::from(if rows {
         table.row_count

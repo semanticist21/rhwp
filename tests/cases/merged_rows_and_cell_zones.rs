@@ -432,12 +432,80 @@ fn only_rows_that_lost_every_cell_are_removed() {
     let (mut core, para, path) = new_table(2, 3);
     merge(&mut core, para, &path, (0, 0, 0, 1));
     merge(&mut core, para, &path, (1, 0, 1, 1));
-    assert_eq!(
-        grid(&core).0,
-        (2, 3),
-        "다른 칸이 있으면 셀이 없는 열은 둔다"
-    );
-    assert_saves(&core, "셀 없는 열");
+    assert_eq!(grid(&core).0, (2, 2), "셀이 없는 열도 지운다");
+    assert_saves(&core, "지운 열");
+}
+
+/// 한글 2024(2027-01-02): 너비 3000, 567, 567, 3000인 네 칸의 가운데 두 칸을 모든 줄에서 합치면 세 칸이 되고 표 너비는
+/// 그대로다. 한 줄이라도 합치지 않으면 네 칸이다.
+#[test]
+fn a_column_left_without_cells_goes_like_hancom() {
+    for nested in [false, true] {
+        let (mut core, para, mut path) = new_table(if nested { 1 } else { 3 }, 4);
+        if nested {
+            path = table_in_cell(&mut core, para, &path, 3, 4);
+        }
+        let last = path.len() - 1;
+        let inner = |core: &DocumentCore| {
+            let mut found = Vec::new();
+            tables(&core.document().sections[0].paragraphs, &mut found);
+            let t = found[last];
+            let cells: Vec<_> = (t.cells.iter())
+                .map(|c| (c.row, c.col, c.row_span, c.col_span, c.width))
+                .collect();
+            let zones: Vec<_> = (t.zones.iter())
+                .map(|z| (z.start_row, z.start_col, z.end_row, z.end_col))
+                .collect();
+            ((t.row_count, t.col_count), cells, zones, t.common.width)
+        };
+        let widths = [3000, 567, 567, 3000];
+        let updates: Vec<_> = (inner(&core).1.iter().enumerate())
+            .map(|(index, cell)| {
+                let delta = widths[index % 4] - cell.4 as i32;
+                serde_json::json!({ "cellIdx": index, "widthDelta": delta })
+            })
+            .collect();
+        let updates = serde_json::json!(updates).to_string();
+        core.resize_table_cells_by_cell_path_native(0, para, &path, &updates)
+            .unwrap();
+        for (cell, text) in [(3, "5"), (7, "6")] {
+            path[last].1 = cell;
+            core.insert_text_in_cell_by_path(0, para, &path, 0, text)
+                .unwrap();
+        }
+        path[last].1 = 11;
+        core.set_table_cell_formula_by_path(0, para, &path, None, "=SUM(A1:D2)", "%g")
+            .unwrap();
+        path[last].1 = 0;
+        zone(&mut core, para, &path, (0, 3, 2, 3), RED);
+        zone(&mut core, para, &path, (0, 0, 2, 2), BLUE);
+        let before = (core.save_snapshot_native(), shape(&core));
+        let width = inner(&core).3;
+
+        merge(&mut core, para, &path, (0, 1, 0, 2));
+        merge(&mut core, para, &path, (1, 1, 1, 2));
+        assert_eq!(inner(&core).0, (3, 4), "{nested}");
+        merge(&mut core, para, &path, (2, 1, 2, 2));
+        let cells = (0..3)
+            .flat_map(|row| [(row, 0, 3000), (row, 1, 1134), (row, 2, 3000)])
+            .map(|(row, col, width)| (row, col, 1, 1, width))
+            .collect::<Vec<_>>();
+        let zones = vec![(0, 2, 2, 2), (0, 0, 2, 1)];
+        assert_eq!(inner(&core), ((3, 3), cells, zones, width), "{nested}");
+        for bytes in [core.export_hwp_native(), core.export_hwpx_native()] {
+            let reopened = DocumentCore::from_bytes(&bytes.unwrap()).unwrap();
+            assert_eq!(shape(&reopened), shape(&core), "{nested}: 다시 열기");
+        }
+        // 계산식의 글은 줄을 지울 때처럼 그대로다. 남은 칸만 더한다.
+        core.recalculate_table_formulas_by_path(0, para, &path, true)
+            .unwrap();
+        let mut found = Vec::new();
+        tables(&core.document().sections[0].paragraphs, &mut found);
+        assert_eq!(found[last].cells[8].paragraphs[0].text, "11", "{nested}");
+
+        core.restore_snapshot_native(before.0).unwrap();
+        assert_eq!(shape(&core), before.1, "{nested}: 되돌리기");
+    }
 }
 
 /// 한 줄짜리 셀이 없는 행도 합친 높이에서 빠지지 않는다.
@@ -594,14 +662,15 @@ fn an_unedited_hwp_with_an_empty_row_is_not_copied_as_is() {
 /// 행·열을 바꾸면 셀이 없던 열이 행이 된다. 그 행도 남기지 않는다.
 #[test]
 fn transposing_does_not_leave_rows_without_cells() {
-    let (mut core, para, path) = new_table(2, 3);
-    for row in 0..2 {
-        merge(&mut core, para, &path, (row, 0, row, 1));
-    }
-    assert_eq!(grid(&core).0, (2, 3));
+    let (core, ..) = new_table(2, 3);
     let mut found = Vec::new();
     tables(&core.document().sections[0].paragraphs, &mut found);
     let mut table = found[0].clone();
+    // 편집 명령은 셀이 없어진 열을 지우므로 모델에서 합쳐 그런 열을 남긴다.
+    for row in 0..2 {
+        table.merge_cells(row, 0, row, 1).unwrap();
+    }
+    assert_eq!((table.row_count, table.col_count), (2, 3));
     table.transpose_table_in_place().unwrap();
     assert_eq!((table.row_count, table.col_count), (2, 2));
     assert!(table.cells.iter().all(|cell| cell.row_span == 1));
@@ -1508,6 +1577,10 @@ fn random_merges(seed: u64) {
         assert!(
             (0..now.row_count).all(|row| now.cells.iter().any(|c| c.row == row)),
             "{label}: 셀이 없는 행"
+        );
+        assert!(
+            (0..now.col_count).all(|col| now.cells.iter().any(|c| c.col == col)),
+            "{label}: 셀이 없는 열"
         );
         let mut covered = BTreeSet::new();
         for cell in &now.cells {
