@@ -6683,7 +6683,7 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// 표 속성을 수정한다.
+    /// 표 속성을 수정한다. `tableWidth`(200HU부터)는 셀 너비를 두고 표 전체 너비만 적는다.
     ///
     /// 반환: JSON `{"ok":true}`
     #[wasm_bindgen(js_name = setTableProperties)]

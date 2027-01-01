@@ -5292,6 +5292,17 @@ impl DocumentCore {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         };
 
+        let width = match serde_json::from_str::<serde_json::Value>(json)
+            .ok()
+            .and_then(|patch| patch.get("tableWidth").cloned())
+        {
+            None => None,
+            Some(value) => Some(
+                (value.as_u64().and_then(|width| u32::try_from(width).ok()))
+                    .filter(|width| (MIN_RESIZED_CELL_SIZE..=i32::MAX as u32).contains(width))
+                    .ok_or_else(|| HwpError::RenderError("표 크기를 확인해 주세요".into()))?,
+            ),
+        };
         let numbering = match json_str(json, "numberingType").as_deref() {
             None => None,
             Some("None") => Some(ObjectNumberingType::None),
@@ -5323,6 +5334,9 @@ impl DocumentCore {
             Vec::new()
         };
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        if let Some(width) = width {
+            super::table_path_ops::set_declared_width(table, width);
+        }
 
         let prior_height = table.common.height;
         if let Some(v) = spacing {
