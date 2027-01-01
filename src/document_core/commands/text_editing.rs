@@ -2099,6 +2099,35 @@ impl DocumentCore {
         }
     }
 
+    /// 문단의 글 `count`자를 바꾸기 전에 표지가 걸친 필드를 걷는다. 한글은 링크 끝을 걸쳐 고른 글에 치면 링크를 없애고
+    /// 남은 글을 둔다. 필드가 줄면 캐럿이 들었던 필드를 차례로 찾지 못하므로 캐럿을 필드 밖에 둔다.
+    fn drop_fields_crossed_by_edit(
+        &mut self,
+        paragraph: impl for<'a> Fn(&'a mut Self) -> Result<&'a mut Paragraph, HwpError>,
+        offset: usize,
+        count: usize,
+    ) -> Result<(), HwpError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let turns = self.field_turns();
+        self.drop_crossed_fields(
+            |core| paragraph(core).map(std::slice::from_mut),
+            (0, (offset, ALL_OBJECTS)),
+            (0, (offset + count, 0)),
+        )?;
+        let before = turns.0;
+        self.restore_field_turns(turns);
+        let after = self.field_turns().0;
+        if before[0] != after[0] {
+            self.active_field = None;
+        }
+        if before[1] != after[1] {
+            self.exited_field = None;
+        }
+        Ok(())
+    }
+
     /// 활성 누름틀이 없을 때 캐럿이 끝 바깥에 선 이 문단의 누름틀.
     pub(super) fn exited_field_control(
         &self,
@@ -2622,7 +2651,12 @@ impl DocumentCore {
             ));
         }
 
-        let para = &section.paragraphs[para_idx];
+        self.drop_fields_crossed_by_edit(
+            |core| Ok(&mut core.document.sections[section_idx].paragraphs[para_idx]),
+            char_offset,
+            delete_count,
+        )?;
+        let para = &self.document.sections[section_idx].paragraphs[para_idx];
         let inserted_at = insertion_caret_base(para, char_offset);
         let flow_before = body_paragraph_flow_signature(para);
         let local_page =
@@ -4027,6 +4061,21 @@ impl DocumentCore {
         };
 
         // 셀 문단 접근 검증 및 텍스트 교체
+        if field_control.is_none() {
+            self.drop_fields_crossed_by_edit(
+                |core| {
+                    core.get_cell_paragraph_mut(
+                        section_idx,
+                        parent_para_idx,
+                        control_idx,
+                        cell_idx,
+                        cell_para_idx,
+                    )
+                },
+                char_offset,
+                delete_count,
+            )?;
+        }
         let cell_path = [(control_idx, cell_idx, cell_para_idx)];
         let active = active_field_control(
             self.active_field.as_ref(),
@@ -9879,6 +9928,11 @@ impl DocumentCore {
         text: &str,
         local_page: Option<(u32, LineSeg)>,
     ) -> Result<Option<u32>, HwpError> {
+        self.drop_fields_crossed_by_edit(
+            |core| core.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path),
+            start,
+            count,
+        )?;
         let active = active_field_control(
             self.active_field.as_ref(),
             section_idx,

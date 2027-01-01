@@ -318,6 +318,53 @@ fn a_deletion_across_one_mark_drops_the_field_and_keeps_the_rest() {
     assert_none(failures);
 }
 
+/// 고른 글에 치면 링크 끝을 걸친 때만 링크가 사라지고, 링크 글을 모두 바꾸면 새 글이 링크에 든다.
+/// 앱은 짧은 입력과 지우기를 문단 하나의 글을 바꾸는 길로 보낸다.
+#[test]
+fn replacing_across_a_link_end_drops_the_link() {
+    let cases = [
+        (1, 2, "a새Def", "aDef"),
+        (3, 2, "abC새f", "abCf"),
+        (1, 4, "a새f", "af"),
+        (2, 1, "ab[새D]ef", "ab[D]ef"),
+        (3, 1, "ab[C새]ef", "ab[C]ef"),
+        (2, 2, "ab[새]ef", "ab[]ef"),
+    ];
+    let mut failures = Vec::new();
+    for (at, count, typed, erased) in cases {
+        for (text, want) in [("새", typed), ("", erased)] {
+            for way in ["local", "flat", "path"] {
+                let (mut doc, path) = sample_in(Kind::Link, way != "local");
+                let done = match way {
+                    "local" => doc.replace_body_text_local_native(0, 0, at, count, text),
+                    "flat" if text.is_empty() => continue,
+                    "flat" => doc.replace_text_in_cell_native_deferred_pagination(
+                        0, 0, path[0].0, 0, 0, at, count, text,
+                    ),
+                    _ => {
+                        let path = json!([{"controlIndex": path[0].0, "cellIndex": 0, "cellParaIndex": 0}]);
+                        doc.replace_text_in_cell_by_path_js(
+                            0,
+                            0,
+                            &path.to_string(),
+                            at as u32,
+                            count as u32,
+                            text,
+                        )
+                        .map_err(|_| rhwp::error::HwpError::refusal("교체 실패"))
+                    }
+                };
+                done.unwrap();
+                let got = show(paragraph(&doc, &path));
+                if got != want {
+                    failures.push(format!("{way} {at}+{count} {text:?}: {got} != {want}"));
+                }
+            }
+        }
+    }
+    assert_none(failures);
+}
+
 #[test]
 fn a_bookmark_over_two_paragraphs_goes_with_either_mark() {
     let sample = || {
