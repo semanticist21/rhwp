@@ -4479,6 +4479,34 @@ impl DocumentCore {
     ) -> Result<(), HwpError> {
         // 화면 상자는 0.1px로 반올림한다.
         const ROUNDING_HU: i64 = 8;
+        // 머리말·꼬리말·바탕쪽과 되풀이되는 제목 줄은 쪽마다 통째로 다시 그린 것이지 나뉜 조각이 아니다.
+        if parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA
+            || (path.first()).is_some_and(|&(control, ..)| {
+                self.is_header_footer_control(section_idx, parent_para_idx, control)
+            })
+        {
+            return Ok(());
+        }
+        let repeated_rows = |table: &crate::model::table::Table| {
+            if table.repeat_header {
+                table.leading_header_rows().len()
+            } else {
+                0
+            }
+        };
+        for depth in 1..path.len() {
+            // 글상자를 지나는 단계는 표가 아니다.
+            let Ok(outer) =
+                self.resolve_table_by_path(section_idx, parent_para_idx, &path[..depth])
+            else {
+                continue;
+            };
+            let holder = outer.cells.get(path[depth - 1].1);
+            if holder.is_some_and(|cell| usize::from(cell.row) < repeated_rows(outer)) {
+                return Ok(());
+            }
+        }
+        let repeated_rows = repeated_rows(table);
         let steps: Vec<_> = path
             .iter()
             .map(|&(control, cell, para)| {
@@ -4509,7 +4537,8 @@ impl DocumentCore {
             let fills_row = top
                 .zip(bottom)
                 .is_some_and(|(top, bottom)| *need + ROUNDING_HU >= bottom - top);
-            if count > 1 && *need > 0 && fills_row {
+            let repeated = usize::from(cell.row) < repeated_rows;
+            if count > 1 && !repeated && *need > 0 && fills_row {
                 *need = (sum * 7200.0 / self.dpi).floor() as i64;
             }
         }
