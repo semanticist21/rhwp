@@ -58,11 +58,23 @@ struct CellResizeUpdate {
     height_delta: i32,
     /// 정할 높이. 있으면 `height_delta` 대신 쓴다.
     height: Option<u32>,
+    /// 끄는 경계의 바닥(`MIN_RESIZED_CELL_SIZE`)으로 올리지 않고 준 크기를 그대로 적는다. 한글 2024는 선을 그어 나눈
+    /// 조각을 65까지 그대로 적는다.
+    exact: bool,
 }
 
 impl CellResizeUpdate {
     fn changes_height(&self) -> bool {
         self.height.is_some() || self.height_delta != 0
+    }
+
+    /// 줄일 수 있는 가장 작은 크기. 너비나 높이가 0인 셀은 만들지 않는다.
+    fn floor(&self) -> u32 {
+        if self.exact {
+            1
+        } else {
+            MIN_RESIZED_CELL_SIZE
+        }
     }
 }
 
@@ -3831,8 +3843,8 @@ impl DocumentCore {
             };
             if update.width_delta != 0 {
                 let old_width = cell.width;
-                cell.width = (cell.width as i32 + update.width_delta)
-                    .max(MIN_RESIZED_CELL_SIZE as i32) as u32;
+                cell.width =
+                    (cell.width as i32 + update.width_delta).max(update.floor() as i32) as u32;
                 let delta = i64::from(cell.width) - i64::from(old_width);
                 cell.shift_text_area_width(delta);
                 applied_width_delta += delta;
@@ -3844,7 +3856,7 @@ impl DocumentCore {
                     cell.height = update
                         .height
                         .unwrap_or_else(|| (old_height as i32 + update.height_delta).max(0) as u32)
-                        .max(MIN_RESIZED_CELL_SIZE);
+                        .max(update.floor());
                 }
                 height_cells.push(update.cell_idx);
                 height_changed |= cell.height != old_height;
@@ -3903,7 +3915,7 @@ impl DocumentCore {
     }
 
     /// 셀 크기 조절 갱신 목록을 파싱한다 — `[{"cellIdx":N,"widthDelta":D,"heightDelta":D}, ...]`.
-    /// `heightDelta` 대신 `height`를 주면 셀 높이를 그 값으로 정한다.
+    /// `heightDelta` 대신 `height`를 주면 셀 높이를 그 값으로 정한다. `"exact":true`면 200HU보다 작은 크기도 그대로 적는다.
     fn parse_cell_resize_updates(json: &str) -> Result<(Vec<CellResizeUpdate>, bool), HwpError> {
         let trimmed = json.trim();
         if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
@@ -3941,6 +3953,7 @@ impl DocumentCore {
                             height_delta,
                             height: Self::parse_json_i32(obj, "height")
                                 .and_then(|height| u32::try_from(height).ok()),
+                            exact: json_bool(obj, "exact") == Some(true),
                         });
                     }
                 }
@@ -4735,6 +4748,7 @@ impl DocumentCore {
                             width_delta,
                             height_delta: 0,
                             height: None,
+                            exact: false,
                         })
                         .collect();
                     reflow = Self::apply_cell_resize_updates(table, &updates, &[], &[], None).0;
