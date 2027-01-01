@@ -417,6 +417,19 @@ impl ParagraphTracking {
         self.insert_saved_lines(at, len);
     }
 
+    /// 필드의 끝 표지가 `at`에 들어왔다. 그 자리에서 시작하는 영역과 숨은 원문은 필드가 감싼 글 뒤의 것이므로 표지 뒤에
+    /// 두고, 그 자리에서 끝나는 영역은 표지 앞에 둔다.
+    pub(crate) fn insert_field_end(&mut self, at: u32, len: u32) {
+        let closing = (self.items.iter()).rposition(|t| {
+            t.pos <= at && matches!(t.item, TrackedItem::End { paraend: false, .. })
+        });
+        let after = closing.map_or(0, |index| index + 1);
+        for t in self.items[after..].iter_mut().filter(|t| t.pos >= at) {
+            t.pos += len;
+        }
+        self.insert_saved_lines(at, len);
+    }
+
     /// `[start, end)`의 글을 길이가 `len`인 표지 둘로 감쌌다. 그 글을 모두 덮던 영역은 표지까지 덮고, 일부만 덮던 영역은
     /// 표지 안에 남는다.
     pub(crate) fn wrap(&mut self, start: u32, end: u32, len: u32) {
@@ -445,7 +458,8 @@ impl ParagraphTracking {
                         .map(|at| open.remove(at).3);
                     (false, begin.is_some_and(|begin| begin <= start))
                 }
-                TrackedItem::Hidden(_) => (false, false),
+                // 감싼 글 바로 뒤의 지운 글은 끝 표지 밖에 둔다. 표지 안에서 연 영역에 든 것은 그 영역과 함께 안에 남는다.
+                TrackedItem::Hidden(_) => (false, open.iter().all(|&(.., begin)| begin <= start)),
                 TrackedItem::Break(_) => (false, true),
             };
             inside |= pos > start || (pos == start && closes_inside);

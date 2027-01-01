@@ -309,6 +309,22 @@ const CASES: &[Case] = &[
         shown: ("FOUR abcfgh", 1),
     },
     Case {
+        name: "메모 끝을 걸침",
+        para: 3,
+        range: (9, 11),
+        text: "",
+        sides: [None; 2],
+        shown: ("FOUR abcdgh", 0),
+    },
+    Case {
+        name: "메모 시작을 걸쳐 바꿈",
+        para: 3,
+        range: (6, 8),
+        text: "XY",
+        sides: [None; 2],
+        shown: ("FOUR aXYdefgh", 0),
+    },
+    Case {
         name: "메모를 통째로 걸침",
         para: 3,
         range: (6, 11),
@@ -575,22 +591,4 @@ fn deleting_my_typed_text_with_the_footnote_before_it_hides_the_note() {
         (shape(&doc, 0).0.as_str(), notes(&doc)),
         ("ONE abcdefgh", 1)
     );
-}
-
-#[test]
-fn a_range_that_takes_only_one_end_of_a_memo_is_refused() {
-    // 메모의 끝만 지우면 남은 글과 원문 조각 어느 쪽도 그 필드를 닫지 못한다. 한글이 메모를 어떻게 하는지는 재지 않았다.
-    // 링크·누름틀·책갈피는 `field_marks_follow_deletions`처럼 표지를 함께 지운다.
-    for (para, range, text) in [(3, (9, 11), ""), (3, (6, 8), "")] {
-        let mut doc = sample();
-        let before = shape(&doc, para);
-        let records = records(&doc);
-        assert!(
-            doc.propose_text_change(0, para, &[], range.0, range.1, text, "Me", DATE)
-                .is_err(),
-            "{para} {range:?} {text:?}"
-        );
-        assert_eq!(shape(&doc, para), before);
-        assert_eq!(self::records(&doc), records);
-    }
 }

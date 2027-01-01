@@ -1,4 +1,4 @@
-//! 링크·누름틀·블록 책갈피의 시작·끝 표지에 걸친 지우기, 표지 옆 백스페이스·Delete, 추적 중의 입력·걸기·걷기.
+//! 링크·누름틀·블록 책갈피·메모의 시작·끝 표지에 걸친 지우기, 표지 옆 백스페이스·Delete, 추적 중의 입력·걸기·걷기.
 //!
 //! 기대값은 한컴 2024에서 "abCDef"의 CD에 필드를 걸고 잰 결과다. `[`와 `]`는 필드의 시작과 끝이다.
 #![cfg(not(target_arch = "wasm32"))]
@@ -20,8 +20,9 @@ enum Kind {
     Link,
     ClickHere,
     Bookmark,
+    Memo,
 }
-const KINDS: [Kind; 3] = [Kind::Link, Kind::ClickHere, Kind::Bookmark];
+const KINDS: [Kind; 4] = [Kind::Link, Kind::ClickHere, Kind::Bookmark, Kind::Memo];
 
 fn place(path: Path) -> BookmarkPlace {
     BookmarkPlace {
@@ -101,6 +102,15 @@ fn fill(doc: &mut HwpDocument, kind: Kind, path: Path) {
             type_text(doc, path, 0, "abCDef");
             doc.add_block_bookmark_native(&place(path), 2, 0, 4, "bm")
                 .unwrap();
+        }
+        Kind::Memo => {
+            type_text(doc, path, 0, "abCDef");
+            if path.is_empty() {
+                doc.insert_memo_at(0, 0, 2, 4, "Me", "memo").unwrap();
+            } else {
+                doc.insert_memo_by_path(0, 0, path, 2, 4, "Me", "memo")
+                    .unwrap();
+            }
         }
     }
     assert_eq!(show(paragraph(doc, path)), "ab[CD]ef", "{kind:?}");
@@ -261,7 +271,7 @@ fn assert_none(failures: Vec<String>) {
     );
 }
 
-/// 고른 글자 범위와 지운 뒤의 문단. 한컴 2024의 n-·f-·k- 단계가 세 필드에서 같다.
+/// 고른 글자 범위와 지운 뒤의 문단. 한컴 2024의 n-·f-·k-·m- 단계가 네 필드에서 같다.
 const DELETIONS: &[(&str, (usize, usize), &str)] = &[
     ("b..C", (1, 3), "aDef"),
     ("D..e", (3, 5), "abCf"),
@@ -301,6 +311,12 @@ fn a_deletion_across_one_mark_drops_the_field_and_keeps_the_rest() {
                     .unwrap();
                     let p = paragraph(&doc, path);
                     let got = show(p);
+                    // 한컴은 표지 바깥에서 고르면(m-del-wrap) 메모도 지우고 안에서 고르면(m-del-exact) 빈 메모를 남긴다.
+                    // 글자 자리만으로는 둘을 가릴 수 없어 표지 바깥으로 본다.
+                    let want = match (kind, name) {
+                        (Kind::Memo, "CD") => "abef",
+                        _ => want,
+                    };
                     if got != want {
                         failures.push(format!(
                             "{kind:?} {path:?} {name} {way}: {got}, 한글 {want}"
@@ -432,6 +448,7 @@ fn backspace_and_delete_beside_a_mark_remove_only_the_field() {
         Kind::Link => "hyperlink",
         Kind::ClickHere => "clickHere",
         Kind::Bookmark => "bookmark",
+        Kind::Memo => "memo",
     };
     for kind in KINDS {
         for cell in [false, true] {
@@ -476,6 +493,10 @@ fn backspace_and_delete_beside_a_mark_remove_only_the_field() {
                 .unwrap();
             assert_eq!(show(paragraph(&doc, path)), "abCDef");
             assert_eq!(wrong_colors(paragraph(&doc, path)), [], "{kind:?}");
+            if kind == Kind::Memo {
+                // 메모는 글을 모두 지우면 함께 사라진다.
+                continue;
+            }
             // 글을 모두 지운 필드 안에서는 백스페이스와 Delete가 아무것도 하지 않는다.
             let mut doc = sample_in(kind, cell).0;
             if path.is_empty() {

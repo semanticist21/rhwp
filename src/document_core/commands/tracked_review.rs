@@ -177,7 +177,8 @@ fn span_is_reviewable(
         || p.orphan_field_ends
             .iter()
             .any(|f| boundary || a <= f.char_idx)
-        || p.title_marks.iter().any(|m| (a..=b).contains(&m.char_idx))
+        // 문단 끝의 변경은 표시를 가르지 않는다.
+        || (!boundary && p.title_marks.iter().any(|m| (a..=b).contains(&m.char_idx)))
     {
         return false;
     }
@@ -288,8 +289,8 @@ fn cut_span(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError
 }
 
 /// 글자 `[start, end)`가 저장 축에서 차지하는 범위. 글자 사이에 든 개체와 필드 표지는 범위에 든다.
-/// 양 끝에 맞붙은 개체(각주 번호 등)는 캐럿이 그 개체 바깥쪽에 있을 때만 든다
-/// (`sides`: 시작·끝 캐럿이 같은 글자 자리의 개체 뒤인가). 필드 시작·끝 표지는 맞붙어도 범위 밖이다.
+/// 양 끝에 놓인 개체(각주 번호 등)는 캐럿이 그 개체 바깥쪽에 있을 때만 들고, 글과 그 개체 사이의 필드 표지도 함께 든다
+/// (`sides`: 시작·끝 캐럿이 같은 글자 자리의 개체 뒤인가). 바깥의 필드 시작·끝 표지는 맞붙어도 범위 밖이다.
 fn stream_span(
     p: &Paragraph,
     start: usize,
@@ -306,12 +307,12 @@ fn stream_span(
     let char_end = |index: usize| {
         Some(p.char_offsets.get(index)? + Paragraph::char_stream_len(p.text.chars().nth(index)?))
     };
+    let gap = start.checked_sub(1).map_or(Some(0), char_end)?;
     if start == end {
         // 글자 없이 같은 자리의 개체만 고른 범위. 그 자리의 개체가 이어져 있어야 한다.
         if sides != [Some(false), Some(true)] {
             return None;
         }
-        let gap = start.checked_sub(1).map_or(Some(0), char_end)?;
         let next = p.char_offsets.get(start).copied();
         let here = slots
             .iter()
@@ -322,14 +323,13 @@ fn stream_span(
     let mut from = *p.char_offsets.get(start)?;
     let mut to = char_end(end - 1)?;
     if sides[0] == Some(false) {
-        while let Some(at) = slots.iter().find(|at| **at + width == from) {
-            from = *at;
-        }
+        let before = slots.iter().filter(|at| (gap..from).contains(*at));
+        from = before.copied().min().unwrap_or(from);
     }
     if sides[1] == Some(true) {
-        while slots.contains(&to) {
-            to += width;
-        }
+        let next = p.char_offsets.get(end).copied().unwrap_or(u32::MAX);
+        let after = slots.iter().filter(|at| (to..next).contains(*at));
+        to = after.max().map_or(to, |at| at + width);
     }
     Some((from, to))
 }
@@ -437,28 +437,40 @@ fn own_links_across(p: &Paragraph, from: u32, to: u32, info: &DocInfo, author: &
     links
 }
 
-/// `[from, to)`를 그 안의 자기 삽입 경계에서 나눈 저장 축 범위. 조각 가장자리의 필드 표지는 지우는 글이 아니므로 뺀다.
-/// 글과 함께 걷는 필드의 표지(`crossed`)는 남긴다.
-fn own_pieces(
+/// `[from, to)`를 그 안의 이미 지운 글과, `typing`이면 자기 삽입의 경계에서 나눈 저장 축 범위. 자기 삽입에서 나눌 때
+/// 조각 가장자리의 필드 표지는 지우는 글이 아니므로 빼고, 글과 함께 걷는 필드의 표지(`crossed`)는 남긴다.
+fn erased_pieces(
     p: &Paragraph,
     (from, to): (u32, u32),
     crossed: &[[u32; 2]],
     info: &DocInfo,
     author: &str,
+    typing: bool,
 ) -> Vec<(u32, u32)> {
     let mut edges = vec![from];
     for marker in p.tracking.iter().flat_map(|tracking| &tracking.items) {
-        let own = matches!(
-            marker.item,
-            TrackedItem::Begin { kind: tc::INSERT, change, .. }
-                | TrackedItem::End { kind: tc::INSERT, change, .. }
-                if change_belongs_to(info, change, "Insert", author)
-        );
-        if own && from < marker.pos && marker.pos < to {
+        let parts = match marker.item {
+            TrackedItem::Begin {
+                kind: tc::INSERT,
+                change,
+                ..
+            }
+            | TrackedItem::End {
+                kind: tc::INSERT,
+                change,
+                ..
+            } => typing && change_belongs_to(info, change, "Insert", author),
+            TrackedItem::Hidden(_) | TrackedItem::Break(_) => true,
+            _ => false,
+        };
+        if parts && from < marker.pos && marker.pos < to {
             edges.push(marker.pos);
         }
     }
     edges.push(to);
+    if !typing {
+        return edges.windows(2).map(|pair| (pair[0], pair[1])).collect();
+    }
     let slots = p.stream_slots(&mut Vec::new());
     let mark_at = |at: u32| {
         (slots.iter()).any(|entry| {
@@ -657,8 +669,8 @@ impl DocumentCore {
             section, para, path, start, end, new_text, author, date, erases,
         )?;
         let author = author.trim();
-        // 지우는 글 사이에 표지가 든 필드는 표지까지 함께 지우고, 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서 나눈다.
-        // 나눈 조각은 뒤부터 지운다.
+        // 지우는 글 사이에 표지가 든 필드는 표지까지 함께 지운다. 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서,
+        // 이미 지운 글을 걸치면 그 자리에서 나누어 뒤 조각부터 지운다. 이미 지운 글은 제 기록에 남는다.
         if erases {
             let info = &self.document.doc_info;
             let (from, to) = stream_span(&p, start, end, sides).ok_or_else(unsupported)?;
@@ -686,8 +698,8 @@ impl DocumentCore {
             }
             let crossed = field_marks::marks_crossed(&p, from, to)?;
             let width = crate::model::control::CTRL_CHAR_CODE_UNITS;
-            let mut pieces = if typing && start < end {
-                own_pieces(&p, (from, to), &crossed, info, author)
+            let mut pieces = if start < end {
+                erased_pieces(&p, (from, to), &crossed, info, author, typing)
             } else {
                 vec![(from, to)]
             };
@@ -819,7 +831,11 @@ impl DocumentCore {
             if !new_text.is_empty() && fragment.controls.is_empty() && fragment.text == new_text {
                 return Err(HwpError::refusal("바뀐 글자가 없습니다."));
             }
-            let head = tail.iter().take_while(|m| stays_before(m, from)).count();
+            // 지울 글은 같은 자리에 먼저 지운 글과 문단 끝의 뒤에 있다.
+            let passed = |m: &TrackedAt| {
+                m.pos < from || (m.pos == from && !matches!(m.item, TrackedItem::Begin { .. }))
+            };
+            let head = tail.iter().rposition(passed).map_or(0, |last| last + 1);
             let inside = tail[head..]
                 .iter()
                 .take_while(|m| {
@@ -829,7 +845,7 @@ impl DocumentCore {
                 })
                 .count();
             // 범위 안에 있던 다른 변경의 표지는 지운 글과 함께 원문 조각에 담는다.
-            // 숨은 원문이나 문단 경계를 걸친 범위는 받지 않는다.
+            // 숨은 원문이나 문단 경계를 걸친 범위는 부르기 전에 나눈다.
             let mut inner: Vec<TrackedAt> = tail.drain(head..head + inside).collect();
             if inner.iter().any(|m| {
                 !matches!(

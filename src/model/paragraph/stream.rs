@@ -274,7 +274,7 @@ impl Paragraph {
         self.shift_field_controls_for_insert(control_idx);
         self.open_field_begin(begin, &field);
         let end_pos = end + CTRL_CHAR_CODE_UNITS;
-        self.open_stream(end_pos, CTRL_CHAR_CODE_UNITS);
+        self.open_field_end(end_pos);
         self.align_ctrl_data_records();
         self.controls.insert(control_idx, Control::Field(field));
         self.ctrl_data_records.insert(control_idx, None);
@@ -361,6 +361,14 @@ impl Paragraph {
         self.shift_format_positions(pos, CTRL_CHAR_CODE_UNITS);
         if let Some(tracking) = &mut self.tracking {
             tracking.insert_memo_begin(pos, CTRL_CHAR_CODE_UNITS);
+        }
+    }
+
+    /// `pos`에 필드의 끝 표지 자리를 연다.
+    pub(crate) fn open_field_end(&mut self, pos: u32) {
+        self.shift_format_positions(pos, CTRL_CHAR_CODE_UNITS);
+        if let Some(tracking) = &mut self.tracking {
+            tracking.insert_field_end(pos, CTRL_CHAR_CODE_UNITS);
         }
     }
 
@@ -739,6 +747,20 @@ mod tests {
         }
     }
 
+    /// HWPX에서는 구역 머리 앞의 제목 차례 표시를 두 정의 뒤에 쓴다. 표시가 맨 앞에 온 HWP를 한컴 2024가 HWPX로 저장한
+    /// 차례다.
+    fn marks_behind_head(line: &str) -> String {
+        let mut slots: Vec<&str> = line.split_whitespace().collect();
+        let mark = |slot: &&str| slot.starts_with("0:T");
+        let head = (slots.iter())
+            .take_while(|slot| mark(slot) || ["0:S", "0:D"].contains(slot))
+            .count();
+        if slots[..head].contains(&"0:S") {
+            slots[..head].sort_by_key(mark);
+        }
+        slots.iter().map(|slot| format!("{slot} ")).collect()
+    }
+
     fn orders(doc: &Document, faults: &mut Vec<(usize, StreamFault)>) -> Vec<String> {
         fn add(list: &[Paragraph], out: &mut Vec<String>, faults: &mut Vec<(usize, StreamFault)>) {
             crate::document_core::hyperlink::walk_paragraphs(list, &mut |p| {
@@ -789,7 +811,7 @@ mod tests {
             read.fetch_add(1, Ordering::Relaxed);
             let mut out = Vec::new();
             let mut faults = Vec::new();
-            let want = orders(&doc, &mut faults);
+            let source = orders(&doc, &mut faults);
             if !faults.is_empty() {
                 let shown = &faults[..faults.len().min(4)];
                 out.push(format!("SOURCE {name}: {} {shown:?}", faults.len()));
@@ -821,6 +843,11 @@ mod tests {
                         out.push(format!("FAIL {kind} {name}: {e}"));
                         continue;
                     }
+                };
+                let want = if kind == "HWPX" {
+                    source.iter().map(|line| marks_behind_head(line)).collect()
+                } else {
+                    source.clone()
                 };
                 if got.len() != want.len() {
                     out.push(format!("COUNT {kind} {name}: {} {}", want.len(), got.len()));

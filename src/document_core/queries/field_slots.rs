@@ -234,7 +234,7 @@ pub(crate) fn wrap_field_slots(
     let para = &mut list[end.0];
     // 이 문단에서 연 필드는 모두 안쪽이라 먼저 닫는다.
     let pos = para.closing_pos(0, close.raw);
-    para.open_stream(pos, 8);
+    para.open_field_end(pos);
     let at = para
         .orphan_field_ends
         .partition_point(|other| other.pos < pos);

@@ -785,3 +785,171 @@ fn a_link_around_recorded_text_follows_that_text() {
         }
     }
 }
+
+/// 고른 글 끝의 각주는 메모가 거기서 시작하거나 끝나도 함께 지워진다. 거절하면 메모와 각주가 모두 돌아온다.
+#[test]
+fn deleting_text_up_to_a_memo_takes_the_note_at_its_edge() {
+    for (memo, at, from, to, sides, left) in [
+        ((3, 5), 3, 1, 3, [Some(false), Some(true)], "가라마바"),
+        ((3, 5), 5, 5, 6, [Some(false), Some(true)], "가나다라마"),
+        ((1, 3), 3, 3, 5, [Some(false), Some(true)], "가나다바"),
+        ((1, 3), 1, 0, 1, [Some(false), Some(true)], "나다라마바"),
+    ] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다라마바").unwrap();
+        core.insert_memo_at(0, 0, memo.0, memo.1, "저자", "메모")
+            .unwrap();
+        core.insert_footnote_native(0, 0, at).unwrap();
+        let date = "2026-12-24T06:15:00Z";
+        core.record_text_edit_at(0, 0, &[], from, to, "", "박", date, true, sides)
+            .unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+            let count = |core: &DocumentCore, what: &str| {
+                (core.document().sections[0].paragraphs[0].controls.iter())
+                    .filter(|control| format!("{control:?}").starts_with(what))
+                    .count()
+            };
+            let case = format!("{memo:?} {at} {from}..{to}");
+            assert_eq!(
+                core.document().sections[0].paragraphs[0].text,
+                left,
+                "{case}"
+            );
+            assert_eq!(
+                (count(&core, "Footnote"), count(&core, "Field")),
+                (0, 1),
+                "{case}"
+            );
+            while track_change::change_records(&core.document().doc_info).count() > 0 {
+                core.decide_text_change(1, false).unwrap();
+            }
+            assert_eq!(
+                core.document().sections[0].paragraphs[0].text,
+                "가나다라마바",
+                "{case}"
+            );
+            assert_eq!(
+                (count(&core, "Footnote"), count(&core, "Field")),
+                (1, 1),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// 제목 차례 표시가 있는 문단에서도 기록한 글과 문단 끝을 거절할 수 있다. 표시는 제자리에 남는다.
+#[test]
+fn changes_beside_a_title_mark_can_be_rejected() {
+    const DATE: &str = "2026-12-24T06:15:00Z";
+    let build = |line: usize, mark: usize| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "앞").unwrap();
+        core.split_paragraph_native(0, 0, 1, None).unwrap();
+        core.insert_text_native(0, 1, 0, "가나다").unwrap();
+        assert!(core.insert_title_mark_native(0, line, mark, false).unwrap());
+        core
+    };
+    let state = |core: &DocumentCore| -> Vec<_> {
+        (core.document().sections[0].paragraphs.iter())
+            .map(|p| {
+                let marks: Vec<usize> = p.title_marks.iter().map(|mark| mark.char_idx).collect();
+                (p.text.clone(), p.char_offsets.clone(), marks, p.char_count)
+            })
+            .collect()
+    };
+    let reject = |mut core: DocumentCore, original: &Vec<_>, case: &str| {
+        let files = [
+            ("HWP", core.export_hwp_native().unwrap()),
+            ("HWPX", core.export_hwpx_native().unwrap()),
+        ];
+        core.decide_text_change(1, false)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(&state(&core), original, "{case}");
+        for (format, bytes) in files {
+            let mut opened = DocumentCore::from_bytes(&bytes).unwrap();
+            opened
+                .decide_text_change(1, false)
+                .unwrap_or_else(|error| panic!("{case} {format}: {error}"));
+            assert_eq!(&state(&opened), original, "{case} {format}");
+        }
+    };
+    for mark in [0, 1, 3] {
+        for at in 0..=3 {
+            // 앱은 붙인 글을 겹쳐 두고 그 안쪽을 기록한 뒤 바깥 글자를 지운다.
+            let mut core = build(1, mark);
+            let original = state(&core);
+            core.insert_text_native(0, 1, at, "새새").unwrap();
+            core.record_text_edit(0, 1, &[], at + 1, at + 1, "새", "박", DATE, true)
+                .unwrap();
+            core.delete_text_native(0, 1, at + 2, 1).unwrap();
+            core.delete_text_native(0, 1, at, 1).unwrap();
+            assert_eq!(state(&core)[1].0.chars().count(), 4);
+            reject(core, &original, &format!("표시 {mark} 넣은 자리 {at}"));
+        }
+        for line in [0, 1] {
+            if line == 0 && mark > 1 {
+                continue;
+            }
+            let mut core = build(line, mark);
+            let original = state(&core);
+            core.record_boundary_before_merge(0, 0, &[], 1, "박", DATE)
+                .unwrap();
+            core.merge_paragraph_native(0, 1).unwrap();
+            assert_eq!(state(&core)[0].0, "앞가나다");
+            reject(core, &original, &format!("표시 {line}:{mark} 문단 끝"));
+            // 기록하지 않고 이어도 뒤 글이 표시의 자리를 덮지 않는다.
+            let mut core = build(line, mark);
+            core.merge_paragraph_native(0, 1).unwrap();
+            for bytes in [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ] {
+                let opened = DocumentCore::from_bytes(&bytes).unwrap();
+                assert_eq!(state(&opened), state(&core), "표시 {line}:{mark} 잇기");
+            }
+        }
+    }
+}
+
+/// 지운 글 바로 앞의 글을 링크로 감싸도 지운 글은 링크 밖에 남아 처리할 수 있다.
+#[test]
+fn a_link_up_to_deleted_text_leaves_that_text_outside() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    let target = HyperlinkTarget::body(0, 0);
+    // 지운 글(`다라`)은 2에 있다.
+    for (start, end) in [(0, 2), (1, 2), (2, 4), (0, 1), (3, 4)] {
+        for (accept, text) in [(false, "가나다라마바"), (true, "가나마바")] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.insert_text_native(0, 0, 0, "가나다라마바").unwrap();
+            let date = "2026-12-24T06:15:00Z";
+            core.record_text_edit(0, 0, &[], 2, 4, "", "박", date, true)
+                .unwrap();
+            core.insert_hyperlink_native(&target, start, end, "https://example.com")
+                .unwrap();
+            let links = |core: &DocumentCore| -> Vec<String> {
+                let links = core.hyperlinks_native(&target).unwrap();
+                links.into_iter().map(|link| link.text).collect()
+            };
+            let linked = links(&core);
+            let files = [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ];
+            let opened = files.map(|bytes| DocumentCore::from_bytes(&bytes).unwrap());
+            for mut core in opened.into_iter().chain([core]) {
+                core.decide_text_change(1, accept)
+                    .unwrap_or_else(|error| panic!("{start}..{end} {accept}: {error}"));
+                let shown = &core.document().sections[0].paragraphs[0].text;
+                assert_eq!(shown, text, "{start}..{end}");
+                assert_eq!(links(&core), linked, "{start}..{end}");
+            }
+        }
+    }
+}

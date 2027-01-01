@@ -1,4 +1,4 @@
-//! 링크·누름틀·책갈피의 시작·끝 표지를 지우는 편집.
+//! 링크·누름틀·책갈피·메모의 시작·끝 표지를 지우는 편집.
 //!
 //! 한글은 표지 하나가 지운 글 사이에 들면 필드를 걷고 남은 글을 본문에 둔다. 지운 글이 표지에 닿기만 하면 글을 모두
 //! 잃은 필드도 남긴다. 표지 자리에서 누른 백스페이스·Delete는 글자 대신 필드만 걷는다.
@@ -20,7 +20,8 @@ type LinkFormat = (usize, usize, CharShapeMods);
 /// 표지 하나를 잃으면 걷는 필드인가. 다른 필드는 한글에서 확인하지 않았다.
 pub(super) fn goes_with_mark(control: Option<&Control>) -> bool {
     matches!(control, Some(Control::Field(field))
-        if matches!(field.field_type, FieldType::Hyperlink | FieldType::ClickHere | FieldType::Bookmark))
+        if field.is_memo()
+            || matches!(field.field_type, FieldType::Hyperlink | FieldType::ClickHere | FieldType::Bookmark))
 }
 
 /// 문단의 `[start, end)`에서 지우는 첫 자리부터 마지막 자리까지의 저장 범위. `edges`는 범위의 시작과 끝이 이 문단에
@@ -149,7 +150,7 @@ fn lift_crossed_fields(
 pub struct FieldEdge {
     pub control_index: usize,
     pub field_id: u32,
-    /// `hyperlink`·`clickHere`·`bookmark`
+    /// `hyperlink`·`clickHere`·`bookmark`·`memo`
     pub kind: &'static str,
     /// 캐럿 옆에 있는 것이 시작 표지인가.
     pub begin: bool,
@@ -226,6 +227,7 @@ impl DocumentCore {
             FieldType::Hyperlink => "hyperlink",
             FieldType::ClickHere => "clickHere",
             FieldType::Bookmark => "bookmark",
+            _ if field.is_memo() => "memo",
             _ => return Ok(None),
         };
         Ok(Some(FieldEdge {

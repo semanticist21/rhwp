@@ -3502,7 +3502,8 @@ impl Paragraph {
         // 텍스트 없이 컨트롤만 있는 문단(예: 그림 복사 클립보드)도 병합 대상 (#1323)
         let blank = other.text.is_empty()
             && other.controls.is_empty()
-            && other.orphan_field_ends.is_empty();
+            && other.orphan_field_ends.is_empty()
+            && other.title_marks.is_empty();
         if blank && self.tracking.is_none() && other.tracking.is_none() {
             let chars = self.text.chars().count();
             self.marks.join(chars, &other.marks, 0);

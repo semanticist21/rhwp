@@ -326,6 +326,7 @@ fn join_next(paragraphs: &mut Vec<Paragraph>, index: usize, deleted: bool) -> Re
     let p = &mut paragraphs[index];
     let empty = p.text.is_empty()
         && p.controls.is_empty()
+        && p.title_marks.is_empty()
         && p.tracking
             .iter()
             .flat_map(|t| &t.items)
