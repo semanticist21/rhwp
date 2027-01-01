@@ -479,7 +479,7 @@ fn write_rectangle(
     path: &str,
 ) -> Result<(), HmlExportError> {
     writer.open("RECTANGLE", &rectangle_coordinates(rectangle));
-    write_shape_object(writer, &rectangle.common, "Figure", None);
+    write_shape_object(writer, &rectangle.common, "Figure");
     writer.open("DRAWINGOBJECT", &[]);
     write_shape_component(writer, rectangle);
     write_line_shape(writer, rectangle);
@@ -521,12 +521,7 @@ fn rectangle_coordinates(rectangle: &RectangleShape) -> Vec<(&'static str, Strin
         .collect()
 }
 
-fn write_shape_object(
-    writer: &mut XmlWriter,
-    common: &CommonObjAttr,
-    numbering_type: &str,
-    outside_margin: Option<crate::model::Padding>,
-) {
+fn write_shape_object(writer: &mut XmlWriter, common: &CommonObjAttr, numbering_type: &str) {
     writer.open(
         "SHAPEOBJECT",
         &[
@@ -542,19 +537,20 @@ fn write_shape_object(
         ],
     );
     writer.empty("POSITION", &position_attributes(common));
-    // [#9031] 바깥 여백은 HML reader 가 `SHAPEOBJECT/OUTSIDEMARGIN` 으로 읽는다.
-    if let Some(margin) = outside_margin.filter(|m| [m.left, m.right, m.top, m.bottom] != [0; 4]) {
-        writer.empty(
-            "OUTSIDEMARGIN",
-            &padding_attributes(margin.left, margin.right, margin.top, margin.bottom),
-        );
-    }
+    // [#9031] 바깥 여백은 0이어도 쓴다. 요소가 없으면 한컴 2024는 표에 141을 넣는다.
+    let margin = common.margin;
+    writer.empty(
+        "OUTSIDEMARGIN",
+        &padding_attributes(margin.left, margin.right, margin.top, margin.bottom),
+    );
     writer.close("SHAPEOBJECT");
 }
 
+/// 한컴 2024는 `RENDERINGINFO` 가 없는 사각형을 만나면 본문 전체를 버린다. 회전·뒤집기가 있는
+/// 사각형은 저장 전 검사가 막으므로 행렬은 `현재 크기 / 원래 크기` 배율뿐이다.
 fn write_shape_component(writer: &mut XmlWriter, rectangle: &RectangleShape) {
     let shape = &rectangle.drawing.shape_attr;
-    writer.empty(
+    writer.open(
         "SHAPECOMPONENT",
         &[
             ("XPos", shape.offset_x.to_string()),
@@ -565,6 +561,38 @@ fn write_shape_component(writer: &mut XmlWriter, rectangle: &RectangleShape) {
             ("CurHeight", shape.current_height.to_string()),
         ],
     );
+    writer.empty(
+        "ROTATIONINFO",
+        &[
+            ("Angle", "0".into()),
+            ("CenterX", (shape.current_width / 2).to_string()),
+            ("CenterY", (shape.current_height / 2).to_string()),
+        ],
+    );
+    let scale = |current: u32, original: u32| match original {
+        0 => 1.0,
+        _ => f64::from(current) / f64::from(original),
+    };
+    let matrices = [
+        ("TRANSMATRIX", 1.0, 1.0),
+        (
+            "SCAMATRIX",
+            scale(shape.current_width, shape.original_width),
+            scale(shape.current_height, shape.original_height),
+        ),
+        ("ROTMATRIX", 1.0, 1.0),
+    ];
+    writer.open("RENDERINGINFO", &[]);
+    for (name, x, y) in matrices {
+        let elements = ["E1", "E2", "E3", "E4", "E5", "E6"]
+            .into_iter()
+            .zip([x, 0.0, 0.0, 0.0, y, 0.0])
+            .map(|(key, value)| (key, format!("{value:.5}")))
+            .collect::<Vec<_>>();
+        writer.empty(name, &elements);
+    }
+    writer.close("RENDERINGINFO");
+    writer.close("SHAPECOMPONENT");
 }
 
 fn write_line_shape(writer: &mut XmlWriter, rectangle: &RectangleShape) {
@@ -609,7 +637,7 @@ fn write_table(writer: &mut XmlWriter, table: &Table, path: &str) -> Result<(), 
             ("BorderFill", table.border_fill_id.to_string()),
         ],
     );
-    write_shape_object(writer, &table.common, "Table", Some(table.common.margin));
+    write_shape_object(writer, &table.common, "Table");
     writer.empty(
         "INSIDEMARGIN",
         &padding_attributes(

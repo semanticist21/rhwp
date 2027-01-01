@@ -357,6 +357,7 @@ fn into_rectangle(source: HmlRectangle, default_para_shape_id: u16) -> Result<Co
         horz_rel_to: source.horz_rel_to,
         horz_align: source.horz_align,
         text_wrap: source.text_wrap,
+        margin: source.outer_margin,
         ..Default::default()
     };
     let drawing = DrawingObjAttr {

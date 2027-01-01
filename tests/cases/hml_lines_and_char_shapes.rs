@@ -294,3 +294,47 @@ fn values_without_a_mapping_warn_and_block_saving() {
         .iter()
         .any(|warning| warning.xml_path.ends_with("/FILLBRUSH/GRADATION")));
 }
+
+/// 한컴 2024는 `RENDERINGINFO` 가 없는 사각형을 만나면 본문을 모두 버린다. 기대 행렬은 한컴이
+/// 같은 크기의 사각형에 쓴 값이다.
+#[test]
+fn rectangle_writes_the_matrices_and_margin_hancom_reads() {
+    let core = open(
+        "",
+        r#"<RECTANGLE X0="0" X1="11235" X2="11235" X3="0" Y0="0" Y1="0" Y2="4345" Y3="4345"><SHAPEOBJECT><SIZE Width="8504" Height="5669"/><OUTSIDEMARGIN Left="1" Right="2" Top="3" Bottom="4"/></SHAPEOBJECT><DRAWINGOBJECT><SHAPECOMPONENT OriWidth="11235" OriHeight="4345" CurWidth="8504" CurHeight="5669" HorzFlip="false" VertFlip="false"><ROTATIONINFO Angle="0" CenterX="4252" CenterY="2834"/></SHAPECOMPONENT><LINESHAPE Style="Solid" Width="33"/></DRAWINGOBJECT></RECTANGLE>"#,
+    );
+    assert_round_trip(&core);
+    let saved = String::from_utf8(core.export_hml_native().unwrap()).unwrap();
+    for expected in [
+        r#"<ROTATIONINFO Angle="0" CenterX="4252" CenterY="2834"/>"#,
+        r#"<SCAMATRIX E1="0.75692" E2="0.00000" E3="0.00000" E4="0.00000" E5="1.30472" E6="0.00000"/>"#,
+        r#"<OUTSIDEMARGIN Left="1" Right="2" Top="3" Bottom="4"/>"#,
+    ] {
+        assert!(saved.contains(expected), "{expected}\n{saved}");
+    }
+}
+
+#[test]
+fn rotated_or_flipped_rectangle_warns_and_blocks_saving() {
+    let rotated = rectangle(r#"<LINESHAPE Style="Solid" Width="33"/>"#).replace(
+        r#"CurHeight="900"/>"#,
+        r#"CurHeight="900" HorzFlip="true"><ROTATIONINFO Angle="30"/></SHAPECOMPONENT>"#,
+    );
+    let core = open("", &rotated);
+    assert_eq!(
+        unsupported_attributes(&core),
+        ["SHAPECOMPONENT", "ROTATIONINFO"]
+    );
+    assert!(core.export_hml_native().is_err());
+}
+
+/// 바깥 여백 0도 쓴다. 요소가 없으면 한컴 2024는 표에 141을 넣는다.
+#[test]
+fn zero_table_margin_is_written() {
+    let core = open(
+        "",
+        r#"<TABLE ColCount="1" RowCount="1"><SHAPEOBJECT><OUTSIDEMARGIN Left="0" Right="0" Top="0" Bottom="0"/></SHAPEOBJECT><ROW><CELL ColAddr="0" RowAddr="0" ColSpan="1" RowSpan="1" Width="900" Height="900"><PARALIST><P><TEXT><CHAR>칸</CHAR></TEXT></P></PARALIST></CELL></ROW></TABLE>"#,
+    );
+    let saved = String::from_utf8(core.export_hml_native().unwrap()).unwrap();
+    assert!(saved.contains(r#"<OUTSIDEMARGIN Left="0" Right="0" Top="0" Bottom="0"/>"#));
+}

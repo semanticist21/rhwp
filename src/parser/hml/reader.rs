@@ -264,6 +264,7 @@ pub(crate) struct HmlRectangle {
     pub shape_attr: ShapeComponentAttr,
     pub border_line: ShapeBorderLine,
     pub fill: Fill,
+    pub outer_margin: Padding,
     pub text_margin: Padding,
     pub text_box: Vec<HmlParagraph>,
     pub caption: Option<HmlCaption>,
@@ -680,6 +681,9 @@ impl<'a> ReadState<'a> {
             }
             "UNDERLINE" | "STRIKEOUT" | "OUTLINE" | "SHADOW" if self.parent_is("CHARSHAPE") => {
                 self.capture_char_decoration(name, element)
+            }
+            "ROTATIONINFO" if self.nearest_object().is_some() => {
+                self.warn_unless_default(element, &[("Angle", "0")])
             }
             // 한컴은 그림자가 없는 개체에도 `Type="0"` 을 쓴다.
             "SHADOW" if self.parent_is("DRAWINGOBJECT") => {
@@ -1580,6 +1584,7 @@ impl<'a> ReadState<'a> {
             }
             return Ok(());
         }
+        self.warn_unless_default(element, &[("HorzFlip", "false"), ("VertFlip", "false")])?;
         if let Some(rectangle) = self.rectangles.last_mut() {
             rectangle.shape_attr.offset_x = parse_attribute(element, b"XPos")?.unwrap_or(0);
             rectangle.shape_attr.offset_y = parse_attribute(element, b"YPos")?.unwrap_or(0);
@@ -1742,7 +1747,12 @@ impl<'a> ReadState<'a> {
                     table.outer_margin = margin;
                 }
             }
-            _ => {}
+            Some(NearestObject::Rectangle) => {
+                if let Some(rectangle) = self.rectangles.last_mut() {
+                    rectangle.outer_margin = margin;
+                }
+            }
+            None => {}
         }
         Ok(())
     }

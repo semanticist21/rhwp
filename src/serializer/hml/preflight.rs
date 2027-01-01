@@ -666,7 +666,7 @@ fn validate_rectangle(rectangle: &RectangleShape, path: &str, blockers: &mut Vec
         "zero object size is replaced from original shape size by the HML reader",
         blockers,
     );
-    validate_common(&rectangle.common, 0x2472_6563, path, false, blockers);
+    validate_common(&rectangle.common, 0x2472_6563, path, true, blockers);
     validate_shape_attr(&rectangle.drawing.shape_attr, path, blockers);
     validate_shape_line(&rectangle.drawing.border_line, path, blockers);
     validate_shape_fill(&rectangle.drawing.fill, path, blockers);
@@ -694,7 +694,7 @@ fn validate_common(
     let omitted = common.ctrl_id != ctrl_id
         || common.attr != 0
         || common.z_order != 0
-        // [#9031] 표만 `SHAPEOBJECT/OUTSIDEMARGIN` 을 방출한다.
+        // [#9031] 표와 사각형만 `SHAPEOBJECT/OUTSIDEMARGIN` 을 방출한다.
         || (!margin_mappable && padding_nonzero(common.margin))
         || common.instance_id != 0
         || common.prevent_page_break != 0
