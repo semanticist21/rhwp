@@ -73,3 +73,95 @@ fn inline_picture_beside_an_inline_header_table_is_drawn() {
         }
     }
 }
+
+/// 떠 있는 그림은 글줄이나 표에 끼지 않으므로 표가 없는 문단에서와 같은 자리에 그린다.
+#[test]
+fn floating_picture_beside_a_header_table_is_drawn_where_it_would_be_without_the_table() {
+    let png = include_bytes!("../fixtures/float_anchor_line/dot.png");
+    for (header, kind) in [(true, "header"), (false, "footer")] {
+        // 표 없음, 글자처럼 둔 표, 떠 있는 표.
+        let places = [None, Some(true), Some(false)].map(|table| {
+            let mut doc = DocumentCore::new_empty();
+            doc.create_blank_document_native().unwrap();
+            let owner: Value =
+                serde_json::from_str(&doc.create_header_footer_native(0, header, 0).unwrap())
+                    .unwrap();
+            let host = owner["paraIndex"].as_u64().unwrap() as usize;
+            let hf = owner["controlIndex"].as_u64().unwrap() as usize;
+            let path = [(hf, 0, 0)];
+            if let Some(inline) = table {
+                doc.create_table_in_cell_by_path_native(
+                    0,
+                    host,
+                    &path,
+                    0,
+                    1,
+                    1,
+                    Some(&[6000]),
+                    None,
+                    true,
+                )
+                .unwrap();
+                if !inline {
+                    doc.set_table_properties_by_path_native(
+                        0,
+                        host,
+                        &[(hf, 0, 0), (0, 0, 0)],
+                        r#"{"treatAsChar":false,"textWrap":"InFrontOfText"}"#,
+                    )
+                    .unwrap();
+                }
+            }
+            doc.insert_picture_in_cell_native(
+                0, host, 0, &path, png, 2400, 2400, 1, 1, "png", "", None, None,
+            )
+            .unwrap();
+            let paragraph = match &doc.document().sections[0].paragraphs[host].controls[hf] {
+                Control::Header(h) => &h.paragraphs[0],
+                Control::Footer(f) => &f.paragraphs[0],
+                _ => unreachable!(),
+            };
+            let picture = (paragraph.controls.iter())
+                .position(|c| matches!(c, Control::Picture(_)))
+                .unwrap();
+            assert_eq!(
+                (paragraph.controls.iter())
+                    .filter_map(|c| match c {
+                        Control::Table(t) => Some(t.common.treat_as_char),
+                        _ => None,
+                    })
+                    .next(),
+                table,
+                "{kind}: 시험 전제"
+            );
+            doc.set_header_footer_picture_properties_native(
+                0,
+                host,
+                hf,
+                0,
+                picture,
+                r#"{"treatAsChar":false,"textWrap":"BehindText","vertRelTo":"Para","horzRelTo":"Para","vertOffset":700,"horzOffset":9000}"#,
+            )
+            .unwrap();
+            let find = |doc: &DocumentCore| {
+                let images = drawn(doc, kind, "image");
+                assert_eq!(images.len(), 1, "{kind} {table:?}: {images:?}");
+                assert_eq!(images[0]["controlIdx"], picture);
+                (
+                    images[0]["x"].as_f64().unwrap(),
+                    images[0]["y"].as_f64().unwrap(),
+                )
+            };
+            let place = find(&doc);
+            for bytes in [
+                doc.export_hwp_native().unwrap(),
+                doc.export_hwpx_native().unwrap(),
+            ] {
+                assert_eq!(find(&DocumentCore::from_bytes(&bytes).unwrap()), place);
+            }
+            place
+        });
+        assert_eq!(places[1], places[0], "{kind}: 글자처럼 둔 표");
+        assert_eq!(places[2], places[0], "{kind}: 떠 있는 표");
+    }
+}

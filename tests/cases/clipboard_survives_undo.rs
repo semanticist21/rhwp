@@ -116,13 +116,8 @@ fn a_picture_copied_before_its_insert_was_undone_still_shows() {
     let made = doc
         .insert_picture_native(0, 0, 0, &[], PNG, 2400, 2400, 32, 32, "png", "", None, None)
         .unwrap();
-    doc.copy_control_native(
-        0,
-        value(&made, "paraIdx"),
-        &[],
-        value(&made, "controlIdx"),
-    )
-    .unwrap();
+    doc.copy_control_native(0, value(&made, "paraIdx"), &[], value(&made, "controlIdx"))
+        .unwrap();
     doc.restore_snapshot_native(before).unwrap();
     assert!(doc.document().bin_data_content.is_empty());
     let pasted = doc.paste_control_native(0, 0, 0).unwrap();

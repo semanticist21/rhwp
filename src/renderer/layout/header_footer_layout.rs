@@ -430,6 +430,24 @@ impl LayoutEngine {
             + stored_mixed_footer_leading;
         let frame = self.header_footer_frame(area, is_header);
         self.header_footer_object_frame.set(Some(frame));
+        // `Paper`/`Page` 기준은 header/footer 틀을 원점으로
+        // 다시 해석하므로 para_y의 저장 grid 선행을 읽지 않는다.
+        // 완전한 BOTTOM HWP5 grid로 확인한 경우에만 그 틀 원점도
+        // 첫 줄 leading만큼 이동한다. `Para`/`Column` 그림은 이미
+        // y_offset을 쓰므로 여기서 area를 움직이면 두 번 더해진다.
+        let picture_area = |pic: &crate::model::image::Picture| {
+            if !is_header
+                && stored_mixed_footer_leading > 0.0
+                && matches!(pic.common.vert_rel_to, VertRelTo::Paper | VertRelTo::Page)
+            {
+                LayoutRect {
+                    y: area.y + stored_mixed_footer_leading,
+                    ..*area
+                }
+            } else {
+                *area
+            }
+        };
         // 저장 줄이 차지하는 아래끝. 공백뿐인 줄은 그릴 글리프가 없어도 줄 상자를 가지므로
         // 그린 개체의 bbox 만으로는 꼬리말 내용 높이를 알 수 없다(세로 정렬 기준).
         let mut occupied_bottom = f64::MIN;
@@ -685,24 +703,6 @@ impl LayoutEngine {
                             styles,
                         );
                     } else {
-                        // `Paper`/`Page` 기준은 header/footer 틀을 원점으로
-                        // 다시 해석하므로 para_y의 저장 grid 선행을 읽지 않는다.
-                        // 완전한 BOTTOM HWP5 grid로 확인한 경우에만 그 틀 원점도
-                        // 첫 줄 leading만큼 이동한다. `Para`/`Column` 그림은 이미
-                        // y_offset을 쓰므로 여기서 area를 움직이면 두 번 더해진다.
-                        let picture_area = if !is_header
-                            && stored_mixed_footer_leading > 0.0
-                            && matches!(
-                                pic.common.vert_rel_to,
-                                VertRelTo::Paper | VertRelTo::Page
-                            ) {
-                            LayoutRect {
-                                y: area.y + stored_mixed_footer_leading,
-                                ..*area
-                            }
-                        } else {
-                            *area
-                        };
                                 let band_picture;
                                 let (pic, picture_y) = match stored_band {
                                     Some(_) => {
@@ -724,7 +724,7 @@ impl LayoutEngine {
                             tree,
                             area_node,
                             pic,
-                            &picture_area,
+                            &picture_area(pic),
                             picture_y,
                             bin_data_content,
                             outer_section_index,
@@ -892,9 +892,9 @@ impl LayoutEngine {
                     None, // 머리말/꼬리말 컨텍스트 — wrap zone 무관
                 );
             }
-            // 표나 그림이 있는 머리말·꼬리말 문단의 도형도 한 번씩 그린다.
+            // 표나 그림이 있는 머리말·꼬리말 문단의 도형과, 표가 있는 문단의 떠 있는 그림도 한 번씩 그린다.
             // 표 전진 뒤의 커서를 새 앵커로 쓰지 않고 원래 문단 원점을 소비한다.
-            if has_shape && (has_table || has_picture) {
+            if (has_shape && has_picture) || (has_table && (has_shape || has_picture)) {
                 if let Some(shapes) = placed_shapes {
                     area_node.children.append(shapes);
                     continue;
@@ -902,88 +902,111 @@ impl LayoutEngine {
                 // 종이 기준 개체와 같은 칠 순서(배치 평면, z-order, 문서 순서)로 그린다.
                 // 청주시 택시총량제 보고서 머리말: 장 번호 글상자(z 232)가 `chapter`
                 // 글상자(z 231) 위에 칠해진다.
-                let mut shape_indices: Vec<usize> = para
+                // 표가 없는 문단의 그림은 위의 그림 갈래가 이미 그렸다.
+                let mut objects: Vec<_> = para
                     .controls
                     .iter()
                     .enumerate()
                     .filter_map(|(ci, control)| match control {
-                        Control::Shape(_) => Some(ci),
+                        Control::Shape(shape) => Some((ci, control, shape.common())),
+                        Control::Picture(pic) if has_table && !pic.common.treat_as_char => {
+                            Some((ci, control, &pic.common))
+                        }
                         _ => None,
                     })
                     .collect();
-                shape_indices.sort_by_key(|&ci| match &para.controls[ci] {
-                    Control::Shape(shape) => (
-                        Self::render_layer_plane(Some(shape.common().text_wrap)),
-                        shape.common().z_order,
-                    ),
-                    _ => (0, 0),
+                objects.sort_by_key(|(_, _, common)| {
+                    (
+                        Self::render_layer_plane(Some(common.text_wrap)),
+                        common.z_order,
+                    )
                 });
-                for ci in shape_indices {
-                    if let Control::Shape(shape) = &para.controls[ci] {
-                        // 문단 기준 세로 오프셋은 앵커 줄이 놓인 자리에서 잰다(#8435·#9396).
-                        // 자리차지 표가 그 줄을 밀었으면 그 거리를 오프셋에 접어 문단 원점에서
-                        // 잰다. '쪽 영역 안으로 제한'인 개체의 음수 클램프는 접은 값에 걸려
-                        // 문단 위끝 아래에 머문다(exam_science 짝수 머리말 −3685 + 줄 3685 = 0).
-                        let common = shape.common();
-                        // 쪽·종이 기준과 아래 정렬은 별도 기준 원점 및 오프셋 부호를 쓴다.
-                        let folded = (!common.treat_as_char
-                            && common.vert_rel_to == VertRelTo::Para
-                            && matches!(common.vert_align, VertAlign::Top | VertAlign::Inside))
-                        .then(|| header_footer_anchor_line_offset_hu(para, ci))
-                        .flatten()
-                        .filter(|hu| *hu != 0)
-                        .and_then(|hu| signed_hwpunit(common.vertical_offset).checked_add(hu))
-                        .map(|offset| {
-                            let mut paragraphs = hf_paragraphs.to_vec();
-                            if let Some(Control::Shape(shape)) = paragraphs[i].controls.get_mut(ci)
-                            {
-                                shape.common_mut().vertical_offset = offset as u32;
+                for (ci, control, common) in objects {
+                    // 문단 기준 세로 오프셋은 앵커 줄이 놓인 자리에서 잰다(#8435·#9396).
+                    // 자리차지 표가 그 줄을 밀었으면 그 거리를 오프셋에 접어 문단 원점에서
+                    // 잰다. '쪽 영역 안으로 제한'인 개체의 음수 클램프는 접은 값에 걸려
+                    // 문단 위끝 아래에 머문다(exam_science 짝수 머리말 −3685 + 줄 3685 = 0).
+                    // 쪽·종이 기준과 아래 정렬은 별도 기준 원점 및 오프셋 부호를 쓴다.
+                    let folded = (!common.treat_as_char
+                        && common.vert_rel_to == VertRelTo::Para
+                        && matches!(common.vert_align, VertAlign::Top | VertAlign::Inside))
+                    .then(|| header_footer_anchor_line_offset_hu(para, ci))
+                    .flatten()
+                    .filter(|hu| *hu != 0)
+                    .and_then(|hu| signed_hwpunit(common.vertical_offset).checked_add(hu));
+                    let shape = match control {
+                        Control::Shape(shape) => shape,
+                        Control::Picture(pic) => {
+                            let mut pic = pic.clone();
+                            if let Some(offset) = folded {
+                                pic.common.vertical_offset = offset as u32;
                             }
-                            paragraphs
-                        });
-                        let section = if shape.common().treat_as_char {
-                            // 그림을 담은 글줄은 캐럿과 캡션을 위해 문단 번호를 뒤집어 쓴다.
-                            // 도형은 머리말·꼬리말 전용 구역과 실제 문단 번호로 같은 좌표를 읽는다.
-                            // 글줄에 참여하는 표와 함께 놓인 도형은 표의 실제 구역·문단 번호를 쓴다.
-                            let Some((x, y)) = tree
-                                .get_inline_shape_position(0, usize::MAX - i, ci, None)
-                                .or_else(|| {
-                                    tree.get_inline_shape_position(
-                                        outer_section_index.unwrap_or(0),
-                                        i,
-                                        ci,
-                                        None,
-                                    )
-                                })
-                            else {
-                                continue;
-                            };
-                            tree.set_inline_shape_position(hf_shape_section, i, ci, None, x, y);
-                            hf_shape_section
-                        } else {
-                            0
+                            self.layout_header_footer_picture(
+                                tree,
+                                area_node,
+                                &pic,
+                                &picture_area(&pic),
+                                paragraph_origin_y,
+                                bin_data_content,
+                                outer_section_index,
+                                i,
+                                ci,
+                                outer_hf_ref.clone(),
+                                styles,
+                            );
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let folded = folded.map(|offset| {
+                        let mut paragraphs = hf_paragraphs.to_vec();
+                        if let Some(Control::Shape(shape)) = paragraphs[i].controls.get_mut(ci) {
+                            shape.common_mut().vertical_offset = offset as u32;
+                        }
+                        paragraphs
+                    });
+                    let section = if shape.common().treat_as_char {
+                        // 그림을 담은 글줄은 캐럿과 캡션을 위해 문단 번호를 뒤집어 쓴다.
+                        // 도형은 머리말·꼬리말 전용 구역과 실제 문단 번호로 같은 좌표를 읽는다.
+                        // 글줄에 참여하는 표와 함께 놓인 도형은 표의 실제 구역·문단 번호를 쓴다.
+                        let Some((x, y)) = tree
+                            .get_inline_shape_position(0, usize::MAX - i, ci, None)
+                            .or_else(|| {
+                                tree.get_inline_shape_position(
+                                    outer_section_index.unwrap_or(0),
+                                    i,
+                                    ci,
+                                    None,
+                                )
+                            })
+                        else {
+                            continue;
                         };
+                        tree.set_inline_shape_position(hf_shape_section, i, ci, None, x, y);
+                        hf_shape_section
+                    } else {
+                        0
+                    };
 
-                        self.layout_shape(
-                            tree,
-                            area_node,
-                            folded.as_deref().unwrap_or(hf_paragraphs),
-                            i,
-                            ci,
-                            section,
-                            styles,
-                            area,
-                            &frame,
-                            &frame,
-                            paragraph_origin_y,
-                            Alignment::Left,
-                            bin_data_content,
-                            &std::collections::HashMap::new(),
-                            // '쪽 영역 안으로 제한'이 꺼진 개체는 음수 오프셋대로 올라간다.
-                            is_header && shape.common().flow_with_text,
-                            None,
-                        );
-                    }
+                    self.layout_shape(
+                        tree,
+                        area_node,
+                        folded.as_deref().unwrap_or(hf_paragraphs),
+                        i,
+                        ci,
+                        section,
+                        styles,
+                        area,
+                        &frame,
+                        &frame,
+                        paragraph_origin_y,
+                        Alignment::Left,
+                        bin_data_content,
+                        &std::collections::HashMap::new(),
+                        // '쪽 영역 안으로 제한'이 꺼진 개체는 음수 오프셋대로 올라간다.
+                        is_header && shape.common().flow_with_text,
+                        None,
+                    );
                 }
             }
             // 글자처럼 취급하지 않은 머리말·꼬리말 수식은 도형처럼 머리말·꼬리말 틀 안 개체 위치에 띄운다.

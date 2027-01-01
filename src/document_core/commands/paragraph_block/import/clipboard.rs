@@ -162,7 +162,8 @@ fn loses_resources(old: &Document, new: &Document, paragraphs: &[Paragraph]) -> 
     let image = |doc: &Document, id: u16| {
         let content = &doc.bin_data_content;
         let slot = usize::from(id).checked_sub(1).and_then(|i| content.get(i));
-        slot.or_else(|| content.iter().find(|c| c.id == id)).cloned()
+        slot.or_else(|| content.iter().find(|c| c.id == id))
+            .cloned()
     };
     let stored = |doc: &Document, id: u32| {
         let mut content = doc.bin_data_content.iter();
@@ -198,18 +199,20 @@ fn loses_resources(old: &Document, new: &Document, paragraphs: &[Paragraph]) -> 
         Resource::Border(id) => differs(&a.border_fills, &b.border_fills, usize::from(id) - 1),
         Resource::Number(id) => differs(&a.numberings, &b.numberings, usize::from(id) - 1),
         Resource::Bullet(id) => differs(&a.bullets, &b.bullets, usize::from(id) - 1),
-        Resource::Font(language, id) => match (a.font_faces.get(language), b.font_faces.get(language))
-        {
-            (Some(a), Some(b)) => differs(a, b, id.into()),
-            (a, b) => a.is_some() != b.is_some(),
-        },
+        Resource::Font(language, id) => {
+            match (a.font_faces.get(language), b.font_faces.get(language)) {
+                (Some(a), Some(b)) => differs(a, b, id.into()),
+                (a, b) => a.is_some() != b.is_some(),
+            }
+        }
         Resource::Image(id) | Resource::Storage(id) => changed(image(old, id), image(new, id)),
     });
     // 차트·OLE 저장소는 `detached_resources`가 세지 않는다(`import_ole_storage`가 따로 싣는다).
     let mut lost = listed;
     let _ = walk_ref(paragraphs, &crate::storage::Unbounded, |node| {
         if let RefNode::Shape(ShapeObject::Ole(ole)) = node {
-            let parts = std::iter::successors(Some(&**ole), |ole| ole.chart_switch_fallback.as_deref());
+            let parts =
+                std::iter::successors(Some(&**ole), |ole| ole.chart_switch_fallback.as_deref());
             for id in parts.map(|ole| ole.bin_data_id) {
                 lost |= changed(stored(old, id), stored(new, id));
             }
