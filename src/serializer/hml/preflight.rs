@@ -194,8 +194,10 @@ fn validate_section(
         let omitted = names::line_type_name(shape.separator_line_type).is_none()
             || shape.separator_line_width > 15
             || shape.separator_length < -4
-            || shape.separator_above_margin_hu()
-                != shape.separator_margin_top + shape.separator_margin_bottom
+            // 구분선 위 여백은 한 값만 쓴다. HWP5 는 아래 칸에, HWPX 는 위 칸에 둔다.
+            || i32::from(shape.separator_above_margin_hu())
+                != i32::from(shape.separator_margin_top)
+                    + i32::from(shape.separator_margin_bottom)
             || shape.attr & !0x3fff != 0;
         push_if(
             omitted,
