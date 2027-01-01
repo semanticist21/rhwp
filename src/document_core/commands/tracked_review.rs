@@ -570,7 +570,7 @@ impl DocumentCore {
         sides: [Option<bool>; 2],
     ) -> Result<(), HwpError> {
         self.record_text_span(
-            section, para, path, start, end, new_text, author, date, typing, sides, None,
+            section, para, path, start, end, new_text, author, date, typing, sides,
         )?;
         Ok(())
     }
@@ -601,8 +601,43 @@ impl DocumentCore {
         Ok(())
     }
 
-    /// `span`이 있으면 글자 자리 대신 그 저장 축 범위를 지운다. 함께 적은 참이면 마지막 삭제 기록의 다른 조각이다. 지운 글을
-    /// 기록했는지 돌려준다.
+    /// 기록할 수 있는 편집이면 그 문단을 돌려준다.
+    #[allow(clippy::too_many_arguments)]
+    fn recordable_paragraph(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        start: usize,
+        end: usize,
+        new_text: &str,
+        author: &str,
+        date: &str,
+        erases: bool,
+    ) -> Result<Paragraph, HwpError> {
+        self.check_reviewer(section, para, path, author, date)?;
+        if new_text.chars().any(|c| c.is_control() && c != '\t') || (!erases && new_text.is_empty())
+        {
+            return Err(unsupported());
+        }
+        let p = self.code_paragraph_mut(section, para, path)?.clone();
+        if end > p.text.chars().count() || start > end {
+            return Err(unsupported());
+        }
+        let (at, until) = (axis(&p, start), axis(&p, end));
+        // 제목 차례 표시와 영역 태그는 표지가 놓일 쪽을 정할 수 없어 걸친 편집을 받지 않는다.
+        if p.title_marks
+            .iter()
+            .any(|m| (start..=end).contains(&m.char_idx))
+            || p.range_tags.iter().any(|r| at <= r.end && r.start <= until)
+        {
+            return Err(unsupported());
+        }
+        Ok(p)
+    }
+
+    /// 글자 자리의 범위를 바꾸고 지운 글을 기록했는지 돌려준다. 여러 기록으로 나뉘는 범위는 조각마다
+    /// [`Self::record_piece`]를 부른다. 두 일을 한 함수에 두면 되부를 때마다 큰 스택 틀이 쌓인다.
     #[allow(clippy::too_many_arguments)]
     fn record_text_span(
         &mut self,
@@ -616,36 +651,15 @@ impl DocumentCore {
         date: &str,
         typing: bool,
         sides: [Option<bool>; 2],
-        span: Option<((u32, u32), bool)>,
     ) -> Result<bool, HwpError> {
-        let joins = span.is_some_and(|(_, joins)| joins);
-        let span = span.map(|(span, _)| span);
-        let erases = start < end || span.is_some() || sides == [Some(false), Some(true)];
-        self.check_reviewer(section, para, path, author, date)?;
+        let erases = start < end || sides == [Some(false), Some(true)];
+        let p = self.recordable_paragraph(
+            section, para, path, start, end, new_text, author, date, erases,
+        )?;
         let author = author.trim();
-        if new_text.chars().any(|c| c.is_control() && c != '\t') || (!erases && new_text.is_empty())
-        {
-            return Err(unsupported());
-        }
-        let mut p = self.code_paragraph_mut(section, para, path)?.clone();
-        if end > p.text.chars().count() || start > end {
-            return Err(unsupported());
-        }
-        let at = axis(&p, start);
-        let until = axis(&p, end);
-        // 제목 차례 표시와 영역 태그는 표지가 놓일 쪽을 정할 수 없어 걸친 편집을 받지 않는다.
-        if p.title_marks
-            .iter()
-            .any(|m| (start..=end).contains(&m.char_idx))
-            || p.range_tags.iter().any(|r| at <= r.end && r.start <= until)
-        {
-            return Err(unsupported());
-        }
-        // 탭은 글자 하나지만 문단 좌표로는 8유닛이다.
-        let length: u32 = new_text.chars().map(Paragraph::char_stream_len).sum();
         // 지우는 글 사이에 표지가 든 필드는 표지까지 함께 지우고, 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서 나눈다.
         // 나눈 조각은 뒤부터 지운다.
-        if erases && span.is_none() {
+        if erases {
             let info = &self.document.doc_info;
             let (from, to) = stream_span(&p, start, end, sides).ok_or_else(unsupported)?;
             let links = if typing {
@@ -662,7 +676,6 @@ impl DocumentCore {
                     }
                     self.record_text_span(
                         section, para, path, start, end, new_text, author, date, typing, sides,
-                        None,
                     )
                 })();
                 if edited.is_err() {
@@ -701,7 +714,7 @@ impl DocumentCore {
                     // 한 번에 지운 조각들은 한 기록이어야 함께 수락하고 거절한다.
                     let mut joins = false;
                     for (start, end, piece) in pieces.into_iter().rev() {
-                        joins |= self.record_text_span(
+                        joins |= self.record_piece(
                             section,
                             para,
                             path,
@@ -731,6 +744,37 @@ impl DocumentCore {
                 return edited;
             }
         }
+        self.record_piece(
+            section, para, path, start, end, new_text, author, date, typing, sides, None,
+        )
+    }
+
+    /// `span`이 있으면 글자 자리 대신 그 저장 축 범위를 지운다. 함께 적은 참이면 마지막 삭제 기록의 다른 조각이다. 지운 글을
+    /// 기록했는지 돌려준다.
+    #[allow(clippy::too_many_arguments)]
+    fn record_piece(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        start: usize,
+        end: usize,
+        new_text: &str,
+        author: &str,
+        date: &str,
+        typing: bool,
+        sides: [Option<bool>; 2],
+        span: Option<((u32, u32), bool)>,
+    ) -> Result<bool, HwpError> {
+        let erases = start < end || span.is_some() || sides == [Some(false), Some(true)];
+        let joins = span.is_some_and(|(_, joins)| joins);
+        let span = span.map(|(span, _)| span);
+        let mut p = self.recordable_paragraph(
+            section, para, path, start, end, new_text, author, date, erases,
+        )?;
+        let author = author.trim();
+        // 탭은 글자 하나지만 문단 좌표로는 8유닛이다.
+        let length: u32 = new_text.chars().map(Paragraph::char_stream_len).sum();
         // 자기가 넣은 글은 그 삽입에서 덜어 낸다. 고른 글만 사라지고 범위 밖의 개체와 표지는 삽입에 그대로 남는다.
         if typing && (start < end || span.is_some()) {
             let info = &self.document.doc_info;

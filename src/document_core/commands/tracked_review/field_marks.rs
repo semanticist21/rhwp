@@ -126,7 +126,7 @@ impl DocumentCore {
             for at in marks.into_iter().rev() {
                 let index = p.char_offsets.partition_point(|&offset| offset < at);
                 let span = Some(((at, at + WIDTH), joins));
-                joins = self.record_text_span(
+                joins = self.record_piece(
                     section, para, path, index, index, "", author, date, false, [None; 2], span,
                 )?;
             }
