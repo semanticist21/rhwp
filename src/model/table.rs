@@ -209,6 +209,9 @@ pub struct Table {
     /// 불러온 때의 [`Table::height_frame`]. 편집한 표와 새 표는 None이다. 저장되지 않는다.
     #[serde(skip)]
     pub loaded_frame: Option<u64>,
+    /// 파일에 적혀 있던 표 높이. 편집이 표 높이를 다시 정해도 남는다. 새 표는 0이다. 저장되지 않는다.
+    #[serde(skip)]
+    pub loaded_height: HwpUnit,
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어
@@ -831,8 +834,9 @@ impl Table {
         hash.finish()
     }
 
-    /// 불러온 표의 높이 지문을 적어 둔다.
+    /// 불러온 표의 높이와 그 지문을 적어 둔다.
     pub(crate) fn capture_loaded_frame(&mut self) {
+        self.loaded_height = self.common.height;
         self.loaded_frame = Some(self.height_frame());
     }
 

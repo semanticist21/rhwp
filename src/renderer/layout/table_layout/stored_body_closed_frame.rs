@@ -203,6 +203,11 @@ impl LayoutEngine {
         body_height: f64,
     ) -> Option<f64> {
         let profile = self.profile.get();
+        // 안쪽 표를 편집하면 표 높이는 전체 행의 높이로 바뀐다. 원본 종료선은 파일에 적힌 높이가 안다.
+        let height = match table.loaded_height {
+            0 => table.common.height,
+            height => height,
+        };
         let [line] = host.line_segs.as_slice() else {
             return None;
         };
@@ -226,8 +231,8 @@ impl LayoutEngine {
             || !table.common.flow_with_text
             || table.common.allow_overlap
             || table.common.vert_align != VertAlign::Top
-            || table.common.height == 0
-            || table.common.height > i32::MAX as u32
+            || height == 0
+            || height > i32::MAX as u32
             || table.row_count <= 1
             || table.layout_page_break() != crate::model::table::TablePageBreak::RowBreak
             || table.caption.is_some()
@@ -250,7 +255,7 @@ impl LayoutEngine {
         let stored_bottom = i64::from(line.vertical_pos)
             + i64::from(table.common.vertical_offset as i32)
             + i64::from(table.outer_margin_top)
-            + i64::from(table.common.height);
+            + i64::from(height);
         let outer_bottom = body_height
             - crate::renderer::hwpunit_to_px(i32::from(table.outer_margin_bottom), self.dpi);
         let outer_bottom_hu = (outer_bottom * 7200.0 / self.dpi).round() as i64;
@@ -292,7 +297,7 @@ impl LayoutEngine {
                         && peer.common.flow_with_text
                         && !peer.common.allow_overlap)
             });
-        let declared_frame = i64::from(table.common.height)
+        let declared_frame = i64::from(height)
             + i64::from(table.outer_margin_top)
             + i64::from(table.outer_margin_bottom)
             + i64::from(
