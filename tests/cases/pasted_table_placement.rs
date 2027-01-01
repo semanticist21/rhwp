@@ -755,9 +755,9 @@ fn editing_a_cell_of_a_long_table_keeps_its_rows_on_their_pages() {
 #[test]
 fn table_pasted_into_a_saved_document_pushes_what_no_longer_fits_to_the_next_page() {
     for (name, para) in [
-        ("issue_1133.hwpx", 3),
-        ("issue_1133.hwpx", 10),
-        ("156631374_taxi_press.hwpx", 9),
+        ("hwpx/issue_1133.hwpx", 3),
+        ("hwpx/issue_1133.hwpx", 10),
+        ("task2243/156631374_taxi_press.hwpx", 9),
     ] {
         let path = format!("samples/{name}");
         let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
