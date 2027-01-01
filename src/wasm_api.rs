@@ -6187,6 +6187,7 @@ impl HwpDocument {
     ///
     /// `cell_path_json`: `[{"controlIndex":0,"cellIndex":0,"cellParaIndex":9},...]`
     /// 마지막 항목이 조절할 표를 가리킨다. 깊이 1 이면 평면 API 와 같은 경로로 처리한다.
+    /// `json`은 `resizeTableCells`와 같다(`"exact":true`도 받는다).
     #[wasm_bindgen(js_name = resizeTableCellsByPath)]
     pub fn resize_table_cells_by_path(
         &mut self,

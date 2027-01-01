@@ -32,12 +32,9 @@ impl LinkSpan {
     /// `list`의 `para` 문단에서 링크가 덮은 글자 범위.
     pub(crate) fn part(&self, list: &[Paragraph], para: usize) -> Option<(usize, usize)> {
         let len = list.get(para)?.text.chars().count();
-        self.covers(para).then(|| {
-            (
-                if para == self.first { self.start } else { 0 },
-                if para == self.last { self.end } else { len },
-            )
-        })
+        let start = if para == self.first { self.start } else { 0 };
+        let end = if para == self.last { self.end } else { len };
+        self.covers(para).then_some((start, end))
     }
 
     pub(crate) fn field<'a>(&self, list: &'a [Paragraph]) -> Option<&'a Field> {
