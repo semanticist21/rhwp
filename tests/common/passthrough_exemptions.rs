@@ -5,6 +5,24 @@
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
+        "commands/section_ops.rs",
+        "merge_section_native",
+        Exempt::DelegatesTo("merge_section_list"),
+        "구역을 옮기는 공통 경로(append_section_to_previous)가 합친 구역의 raw_stream을 비운다.",
+    ),
+    (
+        "commands/section_ops.rs",
+        "merge_sections_native",
+        Exempt::DelegatesTo("merge_section_list"),
+        "구역을 옮기는 공통 경로(append_section_to_previous)가 합친 구역의 raw_stream을 비운다.",
+    ),
+    (
+        "hyperlink_spans.rs",
+        "insert_spanning_hyperlink_native",
+        Exempt::DelegatesTo("wrap_field"),
+        "링크를 필드 감싸기 공통 helper에 맡긴다. 그 helper가 감싼 뒤 bookmark_edited로 구역 raw_stream을 비우고 다시 조판한다.",
+    ),
+    (
         "commands/object_ops/picture.rs",
         "clear_picture_effects_native",
         Exempt::DelegatesTo("after_picture_image_edit"),
@@ -1467,7 +1485,7 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "queries/bookmark_query.rs",
         "unwrap_table_of_contents_native",
-        Exempt::DelegatesTo("bookmark_edited"),
+        Exempt::DelegatesTo("unwrap_field"),
         "차례 필드를 푼 뒤 주소 공통 후처리에 맡긴다. 그 helper가 구역 raw_stream을 비우고 다시 조판한다.",
     ),
     (
