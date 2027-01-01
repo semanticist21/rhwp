@@ -382,3 +382,111 @@ fn a_cell_split_over_pages_counts_its_drawn_pieces() {
         );
     }
 }
+
+/// 머리말 표는 쪽마다 통째로 다시 그린다. 쪽 수만큼 더하면 네 쪽 문서에서 셀 높이가 네 배가 된다.
+#[test]
+fn a_header_table_is_not_summed_over_its_pages() {
+    let heights = |pages: usize| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let made: serde_json::Value =
+            serde_json::from_str(&core.create_header_footer_native(0, true, 0).unwrap()).unwrap();
+        let para = made["paraIndex"].as_u64().unwrap() as usize;
+        let control = made["controlIndex"].as_u64().unwrap() as usize;
+        core.create_table_in_cell_by_path_native(
+            0,
+            para,
+            &[(control, 0, 0)],
+            0,
+            3,
+            2,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        let header = core.document().sections[0].paragraphs[para].controls[control]
+            .header_footer_paragraphs()
+            .unwrap();
+        let (host, table) = (header.iter().enumerate())
+            .find_map(|(index, paragraph)| {
+                let is_table = |c: &Control| matches!(c, Control::Table(_));
+                Some((index, paragraph.controls.iter().position(is_table)?))
+            })
+            .unwrap();
+        for _ in 1..pages {
+            let last = core.document().sections[0].paragraphs.len() - 1;
+            core.insert_page_break_native(0, last, 0).unwrap();
+        }
+        assert_eq!(core.page_count() as usize, pages);
+        let path = [(control, 0, host), (table, 0, 0)];
+        for line in 0..2 {
+            core.insert_text_in_cell_by_path(0, para, &path, 0, "글")
+                .unwrap();
+            core.split_paragraph_in_cell_by_path(0, para, &[path[0], (table, 0, line)], 1, None)
+                .unwrap();
+        }
+        core.equalize_table_cell_sizes_by_path(0, para, &path, (0, 0, 2, 1), CellSizeAxis::Height)
+            .unwrap();
+        let header = core.document().sections[0].paragraphs[para].controls[control]
+            .header_footer_paragraphs()
+            .unwrap();
+        let Control::Table(table) = &header[host].controls[table] else {
+            unreachable!()
+        };
+        (table.cells.iter().map(|cell| cell.height)).collect::<Vec<_>>()
+    };
+    let once = heights(1);
+    assert!(once.iter().all(|&height| height > 3000), "{once:?}");
+    assert_eq!(heights(4), once);
+}
+
+/// 여러 쪽에 되풀이되는 제목 줄도 나뉜 셀이 아니다.
+#[test]
+fn a_repeated_title_row_is_not_summed_over_its_pages() {
+    let heights = |rows: u16| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let created: serde_json::Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, rows, 2).unwrap()).unwrap();
+        let para = created["paraIdx"].as_u64().unwrap() as usize;
+        let control = created["controlIdx"].as_u64().unwrap() as usize;
+        for cell in 0..2 {
+            core.set_cell_properties_native(0, para, control, cell, r#"{"isHeader":true}"#)
+                .unwrap();
+        }
+        core.set_table_properties_native(0, para, control, r#"{"repeatHeader":true}"#)
+            .unwrap();
+        for line in 0..3 {
+            core.insert_text_in_cell_native(0, para, control, 0, line, 0, "글")
+                .unwrap();
+            if line < 2 {
+                core.split_paragraph_in_cell_native(0, para, control, 0, line, 1, None)
+                    .unwrap();
+            }
+        }
+        assert_eq!(core.page_count() > 1, rows > 10);
+        core.equalize_table_cell_sizes_native(0, para, control, (0, 0, 0, 0), CellSizeAxis::Height)
+            .unwrap();
+        table_at(&core, para).cells[0].height
+    };
+    assert_eq!(heights(200), heights(3));
+}
+
+/// 한 줄로 저장했지만 셀 너비로는 세 줄인 글도 그린 높이로 잰다. 셀만 떼어 잴 때 표 너비를 그대로 두면 한 줄로 재서,
+/// 네 줄이 3640·3640·7722·3640으로 어긋났다. 표 전체로 잰 셋째 줄은 7722다.
+#[test]
+fn text_stored_on_too_few_lines_counts_the_drawn_lines() {
+    let mut core = open("samples/docs1094/73498.hwp");
+    let path = [(0, 0, 0), (0, 0, 0)];
+    core.equalize_table_cell_sizes_by_path(0, 65, &path, (0, 0, 3, 2), CellSizeAxis::Height)
+        .unwrap();
+    let Control::Table(frame) = &core.document().sections[0].paragraphs[65].controls[0] else {
+        unreachable!()
+    };
+    let Control::Table(table) = &frame.cells[0].paragraphs[0].controls[0] else {
+        unreachable!()
+    };
+    let heights: Vec<_> = table.cells.iter().map(|cell| cell.height).collect();
+    assert_eq!(heights, [7722; 12]);
+}
