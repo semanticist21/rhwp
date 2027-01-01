@@ -117,7 +117,9 @@ fn the_caret_leaves_a_table_to_the_paragraphs_of_its_container() {
         assert_eq!(step(&cell, 0, 1), (steps(&second), 0), "{name}");
         assert_eq!(step(&second, 0, -1), (steps(&cell), 0), "{name}");
         assert_eq!(step(&second, 0, 1), (steps(&second), 3), "{name}");
-        assert_eq!(step(&second, 3, -1), (steps(&second), 0), "{name}");
+        // 각주 문단은 내어쓰기라 둘째 줄이 첫 줄의 둘째 글자 앞쯤에서 시작한다.
+        let above = usize::from(name == "각주");
+        assert_eq!(step(&second, 3, -1), (steps(&second), above), "{name}");
         assert_eq!(step(&cell, 1, -1), (steps(&cell), 1), "{name}");
         let host = cell[..cell.len() - 1].to_vec();
         let (last, outer) = host.split_last().unwrap();

@@ -31,24 +31,39 @@ fn a_border_edit_of_a_nested_table_tells_whether_drawings_changed() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/pdf_cell_borders/pdf-nested-dash.hwp"
     );
-    let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
-    core.convert_to_editable_native().unwrap();
-    let pieces = |core: &DocumentCore| nested(core).2.cells[0].paragraphs[0].controls.len();
-    let before = pieces(&core);
-    for (json, changed) in [
-        (r##"{"fillType":"solid","fillColor":"#ffff00"}"##, false),
-        (
-            r##"{"borderTop":{"type":1,"width":3,"color":"#ff0000"}}"##,
-            true,
-        ),
-    ] {
-        let (para, path, _) = nested(&core);
+    let mut original = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    original.convert_to_editable_native().unwrap();
+    let pieces = |core: &DocumentCore| -> usize {
+        let paragraphs = nested(core).2.cells.iter().flat_map(|c| &c.paragraphs);
+        paragraphs.map(|p| p.controls.len()).sum()
+    };
+    let document = original.document().clone();
+    let edit = |cell: usize, json: &str| {
+        let mut core = DocumentCore::new_empty();
+        core.set_document(document.clone());
+        let before = pieces(&core);
+        let (para, mut path, _) = nested(&core);
+        path[1].1 = cell;
+        // 소유가 확정되지 않은 바깥 변은 거절한다. 표는 그대로다.
         let result = core
-            .set_cell_properties_by_cell_path_native(0, para, &path, 0, json)
-            .unwrap();
+            .set_cell_properties_by_cell_path_native(0, para, &path, cell, json)
+            .ok()?;
         let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(result["borderPaintChanged"], changed, "{json}");
         assert!(result["borderPaintUndoId"].is_null());
-        assert_eq!(pieces(&core) != before, changed, "{json}");
+        let changed = result["borderPaintChanged"].as_bool().unwrap();
+        Some((changed, pieces(&core) != before))
+    };
+    let mut removed = 0;
+    for cell in 0..nested(&original).2.cells.len() {
+        let fill = r##"{"fillType":"solid","fillColor":"#ffff00"}"##;
+        assert_eq!(edit(cell, fill), Some((false, false)), "{cell}");
+        for side in ["borderLeft", "borderRight", "borderTop", "borderBottom"] {
+            let line = format!(r##"{{"{side}":{{"type":1,"width":3,"color":"#ff0000"}}}}"##);
+            if let Some((changed, fewer)) = edit(cell, &line) {
+                assert!(changed || !fewer, "{cell} {side}");
+                removed += usize::from(changed && fewer);
+            }
+        }
     }
+    assert!(removed > 0, "그림을 걷은 변이 없다");
 }

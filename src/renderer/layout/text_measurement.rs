@@ -4134,12 +4134,15 @@ pub(crate) fn vertical_char_advance(c: char, style: &TextStyle, text_direction: 
     } else {
         style.font_size
     };
-    if matches!(c, '.' | ',' | '。' | '、' | '，' | '．') {
+    // 본문의 “ ” … ·는 글꼴의 폭과 상관없이 한 글자만큼 나아간다(한컴 12.30).
+    if matches!(c, '.' | ',' | '。' | '、' | '，' | '．')
+        || (body && matches!(c, '“' | '”' | '…' | '·'))
+    {
         return font_size;
     }
     let rotated = is_vertical_rotate_char(c) || (text_direction == 1 && !is_cjk_char(c));
     let symbol = c != ' ' && !is_cjk_char(c) && !c.is_ascii_graphic();
-    // 본문의 “ ” … · 같은 기호는 반 칸이 아니라 글꼴의 폭만큼 나아간다(한컴 12.30은 한 글자 폭이다).
+    // 본문의 그 밖의 기호는 재지 않아 가로 폭을 그대로 쓴다.
     if ((rotated || c == ':') && c.is_ascii_graphic()) || (body && symbol) {
         let mut glyph = style.clone();
         glyph.letter_spacing = 0.0;
