@@ -10317,13 +10317,32 @@ fn pasted_table_box(para: &Paragraph) -> i32 {
     tables.fold(0, i32::saturating_add)
 }
 
-/// 글줄 없이 붙여 띄운 표만 든 문단은 저장 자리가 없다. 잇는 동안만 높이 없는 줄로 그 자리를 둔다. 표 높이는
-/// 줄이 있는 문단처럼 [`paragraph_flow_end`]가 더한다.
+/// 글줄 없이 붙여 띄운 표만 든 문단에 잇는 동안만 둘 빈 줄. 한컴은 표가 이 줄보다 낮으면 줄 아래에서 다음 글을 잇는다.
+fn unlined_host_line(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> LineSeg {
+    let mut empty = Paragraph {
+        para_shape_id: para.para_shape_id,
+        char_shapes: para.char_shapes.clone(),
+        ..Default::default()
+    };
+    let style = styles.para_styles.get(usize::from(para.para_shape_id));
+    let area = ParagraphBox::content_for_style(hwpunit_to_px(40_000, dpi), style, dpi);
+    reflow_line_segs(&mut empty, area, styles, dpi);
+    let line = empty.line_segs.pop().unwrap_or_default();
+    LineSeg {
+        vertical_pos: 0,
+        // 저장 줄처럼 잇는다.
+        tag: line.tag & !LineSeg::TAG_IMPLEMENTATION_PROPERTY,
+        ..line
+    }
+}
+
+/// 글줄 없이 붙여 띄운 표만 든 문단은 저장 자리가 없다. 잇는 동안만 빈 줄로 그 자리를 둔다. 표 높이는 줄이 있는
+/// 문단처럼 [`paragraph_flow_end`]가 더한다.
 pub(crate) fn recalculate_section_vpos_with_start(
     paragraphs: &mut [Paragraph],
     start_para: usize,
     ignore_reset_range: Option<std::ops::Range<usize>>,
-    start: SectionReflowStart,
+    mut start: SectionReflowStart,
     styles: &ResolvedStyleSet,
     dpi: f64,
     is_hwp3_variant: bool,
@@ -10342,39 +10361,54 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let fresh =
         |index: usize| (ignore_reset_range.as_ref()).is_some_and(|range| range.contains(&index));
     for &host in &unlined {
+        let line = unlined_host_line(&paragraphs[host], styles, dpi);
+        paragraphs[host].line_segs.push(line);
+    }
+    // 표 아래 글의 저장 자리에서 거꾸로 잰, 편집 전 표 문단의 끝. 새로 넣은 문단은 그때 없었다.
+    let old_end = |paragraphs: &[Paragraph], host: usize| {
+        let (mut above, mut used) = (host, 0);
+        for index in (host + 1..paragraphs.len()).filter(|&index| !fresh(index)) {
+            used += gap(&paragraphs[above], &paragraphs[index]);
+            let line = paragraphs[index].line_segs.first();
+            if let (Some(line), Err(_)) = (line, unlined.binary_search(&index)) {
+                return Some(line.vertical_pos - used).filter(|&end| end >= 0);
+            }
+            // 표 만들기로 넣은 표처럼 높이를 모르는 문단이 끼면 재지 못한다.
+            used += paragraph_flow_end(&paragraphs[index])?;
+            above = index;
+        }
+        None
+    };
+    // 부르는 쪽은 글을 고친 뒤의 문단으로 옛 끝을 잰다. 표와 줄이 나란한지는 글이 있는지에 달려, 표가 든 문단은 그 값이
+    // 편집 전 끝과 다르다.
+    let holds_table = (paragraphs.get(start_para)).is_some_and(|para| pasted_table_box(para) > 0);
+    if holds_table && !fresh(start_para) && start.previous.end.is_some() {
+        start.previous.end = old_end(paragraphs, start_para).or(start.previous.end);
+    }
+    for &host in &unlined {
         // 편집 전 자리를 앞 문단의 끝에서 잰다. 앞 문단이 이번에 바뀌었으면 아래 글에서 거꾸로 잰다.
         let above = (0..host)
             .rev()
             .find(|&index| !paragraphs[index].line_segs.is_empty());
-        let changed = above.filter(|&above| above == start_para || fresh(above));
-        let from_below = changed.and_then(|_| {
-            let mut used = pasted_table_box(&paragraphs[host]);
-            for index in host + 1..paragraphs.len() {
-                used += gap(&paragraphs[index - 1], &paragraphs[index]);
-                match paragraphs[index].line_segs.first() {
-                    Some(line) => return Some(line.vertical_pos - used),
-                    None => used += pasted_table_box(&paragraphs[index]),
-                }
-            }
-            None
-        });
-        let end = match changed {
-            Some(_) => start.previous.end.filter(|_| !fresh(start_para)),
-            None => above.and_then(|above| paragraph_flow_end(&paragraphs[above])),
+        let changed = above.is_some_and(|above| above == start_para || fresh(above));
+        let height = paragraph_flow_end(&paragraphs[host]).unwrap_or(0);
+        let from_below = (old_end(paragraphs, host).filter(|_| changed))
+            .map(|end| end - height)
+            .filter(|&top| top >= 0);
+        let end = if changed {
+            start.previous.end.filter(|_| !fresh(start_para))
+        } else {
+            above.and_then(|above| paragraph_flow_end(&paragraphs[above]))
         };
-        let top = from_below.filter(|&top| top >= 0).unwrap_or_else(|| {
+        paragraphs[host].line_segs[0].vertical_pos = from_below.unwrap_or_else(|| {
             let above = above.filter(|_| end.is_some());
             above.map_or(0, |above| gap(&paragraphs[above], &paragraphs[host])) + end.unwrap_or(0)
-        });
-        paragraphs[host].line_segs.push(LineSeg {
-            vertical_pos: top,
-            ..Default::default()
         });
     }
     recalculate_lined_section_vpos(
         paragraphs,
         start_para,
-        ignore_reset_range,
+        ignore_reset_range.clone(),
         start,
         styles,
         dpi,

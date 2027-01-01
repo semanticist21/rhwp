@@ -214,7 +214,12 @@ impl DocumentCore {
             let fitted = fitted.unwrap_or(0.0);
             self.settle_structure_height(section_idx, para_idx, control_idx);
             changed |= fitted != 0.0;
-            current += fitted;
+            // 붙여 띄운 표는 표 높이로 늘리지 않고 행으로 잰다.
+            if !is_pasted_float(
+                &self.document.sections[section_idx].paragraphs[para_idx].controls[control_idx],
+            ) {
+                current += fitted;
+            }
             if (current - previous).abs() <= rounding {
                 continue;
             }
