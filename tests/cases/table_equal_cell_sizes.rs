@@ -472,3 +472,21 @@ fn a_repeated_title_row_is_not_summed_over_its_pages() {
     };
     assert_eq!(heights(200), heights(3));
 }
+
+/// 한 줄로 저장했지만 셀 너비로는 세 줄인 글도 그린 높이로 잰다. 셀만 떼어 잴 때 표 너비를 그대로 두면 한 줄로 재서,
+/// 네 줄이 3640·3640·7722·3640으로 어긋났다. 표 전체로 잰 셋째 줄은 7722다.
+#[test]
+fn text_stored_on_too_few_lines_counts_the_drawn_lines() {
+    let mut core = open("samples/docs1094/73498.hwp");
+    let path = [(0, 0, 0), (0, 0, 0)];
+    core.equalize_table_cell_sizes_by_path(0, 65, &path, (0, 0, 3, 2), CellSizeAxis::Height)
+        .unwrap();
+    let Control::Table(frame) = &core.document().sections[0].paragraphs[65].controls[0] else {
+        unreachable!()
+    };
+    let Control::Table(table) = &frame.cells[0].paragraphs[0].controls[0] else {
+        unreachable!()
+    };
+    let heights: Vec<_> = table.cells.iter().map(|cell| cell.height).collect();
+    assert_eq!(heights, [7722; 12]);
+}

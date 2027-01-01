@@ -4555,9 +4555,16 @@ impl DocumentCore {
         probe.zones.clear();
         (probe.row_count, probe.col_count) = (1, 1);
         probe.common.height = 0;
-        let mut floor = |cell: &crate::model::table::Cell| {
+        // 표 너비를 그대로 두면 한 칸짜리 사본의 셀이 그 너비까지 넓어져, 줄을 다시 나눠야 하는 글이 더 적은
+        // 줄로 잰다. 셀은 원래 표에서 글을 나누는 너비로 둔다.
+        probe.common.width = 0;
+        let widths = table.paragraph_frame_owner_widths();
+        let mut floor = |index: usize, cell: &crate::model::table::Cell| {
             let mut one = cell.clone();
             (one.row, one.col, one.row_span, one.col_span, one.height) = (0, 0, 1, 1, 0);
+            if let Some(&width) = widths.get(index).filter(|&&width| width > 0) {
+                one.width = width as u32;
+            }
             probe.cells = vec![one];
             probe.rebuild_row_sizes();
             probe.rebuild_grid();
@@ -4570,7 +4577,7 @@ impl DocumentCore {
         (table.cells.iter().enumerate())
             .map(|(index, cell)| {
                 if measured(index, cell) {
-                    floor(cell)
+                    floor(index, cell)
                 } else {
                     0
                 }
