@@ -410,16 +410,22 @@ impl Settle<'_> {
     }
 
     /// 문단마다 줄 자리를 0에서 다시 센 칸(PDF에서 가져온 표 등)의 줄을 이어 놓는다. 나누지 않는 칸에서는 0이 다음 쪽의
-    /// 시작이 아니라 정하지 않은 자리라, 그대로 두면 내용이 겹쳐 높이가 모자란다.
+    /// 시작이 아니라 정하지 않은 자리라, 그대로 두면 내용이 겹쳐 높이가 모자란다. 이어 놓아도 칸 높이에 드는 칸은 원본을 둔다.
     fn place_lines(&self, table: &mut Table) {
-        for cell in &mut table.cells {
-            let paragraphs = &mut cell.paragraphs;
-            let unplaced = (paragraphs.iter().skip(1))
+        for index in 0..table.cells.len() {
+            let cell = &table.cells[index];
+            let unplaced = (cell.paragraphs.iter().skip(1))
                 .filter_map(|para| para.line_segs.first())
                 .any(|line| line.vertical_pos == 0);
-            if cell.text_direction == 0 && unplaced {
-                let end = paragraphs.len();
-                apply_cell_vpos_ladder(paragraphs, 1, end, self.styles, self.dpi, self.hwp3);
+            if cell.text_direction != 0 || !unplaced {
+                continue;
+            }
+            let mut placed = cell.clone();
+            let end = placed.paragraphs.len();
+            let paragraphs = &mut placed.paragraphs;
+            apply_cell_vpos_ladder(paragraphs, 1, end, self.styles, self.dpi, self.hwp3);
+            if cell_height(table, &placed) > i64::from(placed.height) {
+                table.cells[index] = placed;
             }
         }
     }

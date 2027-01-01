@@ -2551,6 +2551,7 @@ impl HeightMeasurer {
     /// ([`crate::renderer::float_placement::cell_object_detached_from_cell_flow`]).
     fn cell_wrap_object_visual_bottom(&self, common: &CommonObjAttr) -> f64 {
         if common.treat_as_char
+            || crate::renderer::cell_object_box::draws_cell_border(common)
             || crate::renderer::float_placement::cell_object_detached_from_cell_flow(common)
         {
             return 0.0;

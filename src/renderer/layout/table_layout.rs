@@ -3954,6 +3954,7 @@ impl LayoutEngine {
     /// ([`crate::renderer::float_placement::cell_object_detached_from_cell_flow`]).
     fn cell_wrap_object_visual_bottom(&self, common: &CommonObjAttr) -> f64 {
         if common.treat_as_char
+            || crate::renderer::cell_object_box::draws_cell_border(common)
             || crate::renderer::float_placement::cell_object_detached_from_cell_flow(common)
         {
             return 0.0;
@@ -18483,6 +18484,9 @@ content_cell_y + pad_top + match cell.vertical_align {
                         .iter()
                         .any(|frame| (frame.0, frame.1) <= (para_idx, line_idx)))
         };
+        // 글줄로 나눈 한 행짜리 안쪽 표의 위아래 안 여백. 조각마다 따로 닫느라 유닛에는 없지만, 아래 줄의 저장 자리에는
+        // 들어 있다. (표를 품은 문단, 여백)
+        let split_child_padding = std::cell::RefCell::new(Vec::<(usize, f64)>::new());
         let stored_unit_start_px = |units: &[CellUnit],
                                     vertical_pos: i32,
                                     first_unit: bool,
@@ -18490,6 +18494,12 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     para_idx: usize,
                                     line_idx: usize|
          -> f64 {
+            let child_padding = |from: usize| -> f64 {
+                (split_child_padding.borrow().iter())
+                    .filter(|(host, _)| (from..para_idx).contains(host))
+                    .map(|(_, padding)| padding)
+                    .sum()
+            };
             let Some(&(frame_para, frame_line, origin)) =
                 stored_vpos_frames
                     .iter()
@@ -18498,7 +18508,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                         (*frame_para, *frame_line) <= (para_idx, line_idx)
                     })
             else {
-                return saved_unit_start_px(vertical_pos, first_unit, leading_in_unit);
+                return saved_unit_start_px(vertical_pos, first_unit, leading_in_unit)
+                    - child_padding(0);
             };
             let frame_base: f64 = units
                 .iter()
@@ -18516,6 +18527,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             // 되감기가 조각을 일찍 끊는다(1382000 33쪽 59 → 57).
             const FRAME_SNAP_FP_EPSILON_PX: f64 = 1e-6;
             frame_base + hwpunit_to_px((vertical_pos - origin).max(0), self.dpi)
+                - child_padding(frame_para)
                 - if hosts_table { 0.0 } else { leading_in_unit }
                 - FRAME_SNAP_FP_EPSILON_PX
         };
@@ -20910,6 +20922,14 @@ content_cell_y + pad_top + match cell.vertical_align {
                             || self.native_child_has_stored_frame_boundary(nt, styles)
                             || source_frames.is_some())
                     {
+                        if source_frames.is_none() {
+                            let padding = (nt.cells.iter())
+                                .map(|cell| cell.effective_vertical_padding_hu(&nt.padding))
+                                .max()
+                                .unwrap_or(0);
+                            let padding = hwpunit_to_px(padding, self.dpi);
+                            split_child_padding.borrow_mut().push((pi, padding));
+                        }
                         // 확인된 프레임 투영은 쪽마다 바깥 여백까지 이미 소유한다.
                         let om_top = if source_frames.is_some() {
                             0.0
