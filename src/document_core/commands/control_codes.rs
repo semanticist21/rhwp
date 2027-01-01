@@ -1007,12 +1007,10 @@ impl DocumentCore {
                 self.delete_master_page_native(section, apply_to)?;
             }
         }
-        // 구역 합치기는 뒤 구역의 문단 번호를 바꾸므로 맨 뒤에, 뒤 구역부터 한다.
+        // 구역 합치기는 뒤 구역의 문단 번호를 바꾸므로 맨 뒤에 한다.
         merges.sort_unstable();
         merges.dedup();
-        for section in merges.into_iter().rev() {
-            self.merge_section_native(section)?;
-        }
+        self.merge_section_list(&merges)?;
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         Ok(targets.len())

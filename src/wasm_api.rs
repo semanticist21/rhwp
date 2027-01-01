@@ -4746,6 +4746,16 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// `first`부터 `last`까지의 구역을 한 번에 `first` 앞 구역에 합친다. `mergeSection`을 거듭 부른 것과 같지만
+    /// 문서를 한 번만 다시 조판한다.
+    ///
+    /// 반환: `{"ok":true,"section":<앞 구역>}`
+    #[wasm_bindgen(js_name = mergeSections)]
+    pub fn merge_sections(&mut self, first: u32, last: u32) -> Result<String, JsValue> {
+        self.merge_sections_native(first as usize, last as usize)
+            .map_err(|e| e.into())
+    }
+
     /// 쪽 범위에 전부 들어온 구역을 그 설정과 함께 제거한다.
     #[wasm_bindgen(js_name = removePageSection)]
     pub fn remove_page_section_api(&mut self, section_idx: u32) -> Result<(), JsValue> {
