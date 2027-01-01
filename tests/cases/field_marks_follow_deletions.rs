@@ -108,8 +108,7 @@ fn fill(doc: &mut HwpDocument, kind: Kind, path: Path) {
             if path.is_empty() {
                 doc.insert_memo_at(0, 0, 2, 4, "Me", "memo").unwrap();
             } else {
-                doc.insert_memo_by_path(0, 0, path, 2, 4, "Me", "memo")
-                    .unwrap();
+                DocumentCore::insert_memo_by_path(doc, 0, 0, path, 2, 4, "Me", "memo").unwrap();
             }
         }
     }
