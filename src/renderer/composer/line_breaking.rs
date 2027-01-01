@@ -10317,8 +10317,8 @@ fn pasted_table_box(para: &Paragraph) -> i32 {
     tables.fold(0, i32::saturating_add)
 }
 
-/// 붙여 띄운 표의 높이는 문단 줄에 없고 조판이 더한다. 그대로 이으면 표 아래 글이 표 위 자리를 얻어, 조판이 그 자리를
-/// 한컴이 적은 쪽 자리로 읽고 넘친 줄을 그 쪽에 둔다. 잇는 동안만 표 상자를 그 문단의 마지막 줄로 둔다.
+/// 글줄 없이 붙여 띄운 표만 든 문단은 저장 자리가 없다. 잇는 동안만 높이 없는 줄로 그 자리를 둔다. 표 높이는
+/// 줄이 있는 문단처럼 [`paragraph_flow_end`]가 더한다.
 pub(crate) fn recalculate_section_vpos_with_start(
     paragraphs: &mut [Paragraph],
     start_para: usize,
@@ -10328,9 +10328,9 @@ pub(crate) fn recalculate_section_vpos_with_start(
     dpi: f64,
     is_hwp3_variant: bool,
 ) {
-    let tables: Vec<(usize, i32)> = (paragraphs.iter().enumerate())
-        .map(|(index, para)| (index, pasted_table_box(para)))
-        .filter(|&(_, height)| height > 0)
+    let unlined: Vec<usize> = (paragraphs.iter().enumerate())
+        .filter(|(_, para)| para.line_segs.is_empty() && pasted_table_box(para) > 0)
+        .map(|(index, _)| index)
         .collect();
     let spacing = |para: &Paragraph, side: fn(&ResolvedParaStyle) -> f64| {
         let style = styles.para_styles.get(usize::from(para.para_shape_id));
@@ -10341,45 +10341,33 @@ pub(crate) fn recalculate_section_vpos_with_start(
     };
     let fresh =
         |index: usize| (ignore_reset_range.as_ref()).is_some_and(|range| range.contains(&index));
-    for &(host, height) in &tables {
-        let top = if let Some(first) = paragraphs[host].line_segs.first() {
-            // 글이 없는 줄에는 표가 그 자리에 놓인다.
-            if paragraphs[host].text.is_empty() {
-                first.vertical_pos
-            } else {
-                paragraph_flow_end(&paragraphs[host]).unwrap_or(0)
-            }
-        } else {
-            // 줄이 없는 문단은 편집 전 자리를 앞 문단의 끝에서 잰다. 앞 문단이 이번에 바뀌었으면 아래 글에서 거꾸로 잰다.
-            let above = (0..host)
-                .rev()
-                .find(|&index| !paragraphs[index].line_segs.is_empty());
-            let changed = above.filter(|&above| above == start_para || fresh(above));
-            let from_below = changed.and_then(|_| {
-                let mut used = height;
-                for index in host + 1..paragraphs.len() {
-                    used += gap(&paragraphs[index - 1], &paragraphs[index]);
-                    match paragraphs[index].line_segs.first() {
-                        Some(line) => return Some(line.vertical_pos - used),
-                        None => used += pasted_table_box(&paragraphs[index]),
-                    }
+    for &host in &unlined {
+        // 편집 전 자리를 앞 문단의 끝에서 잰다. 앞 문단이 이번에 바뀌었으면 아래 글에서 거꾸로 잰다.
+        let above = (0..host)
+            .rev()
+            .find(|&index| !paragraphs[index].line_segs.is_empty());
+        let changed = above.filter(|&above| above == start_para || fresh(above));
+        let from_below = changed.and_then(|_| {
+            let mut used = pasted_table_box(&paragraphs[host]);
+            for index in host + 1..paragraphs.len() {
+                used += gap(&paragraphs[index - 1], &paragraphs[index]);
+                match paragraphs[index].line_segs.first() {
+                    Some(line) => return Some(line.vertical_pos - used),
+                    None => used += pasted_table_box(&paragraphs[index]),
                 }
-                None
-            });
-            let end = match changed {
-                Some(_) => start.previous.end.filter(|_| !fresh(start_para)),
-                None => above.and_then(|above| paragraph_flow_end(&paragraphs[above])),
-            };
-            from_below.filter(|&top| top >= 0).unwrap_or_else(|| {
-                let above = above.filter(|_| end.is_some());
-                above.map_or(0, |above| gap(&paragraphs[above], &paragraphs[host]))
-                    + end.unwrap_or(0)
-            })
+            }
+            None
+        });
+        let end = match changed {
+            Some(_) => start.previous.end.filter(|_| !fresh(start_para)),
+            None => above.and_then(|above| paragraph_flow_end(&paragraphs[above])),
         };
+        let top = from_below.filter(|&top| top >= 0).unwrap_or_else(|| {
+            let above = above.filter(|_| end.is_some());
+            above.map_or(0, |above| gap(&paragraphs[above], &paragraphs[host])) + end.unwrap_or(0)
+        });
         paragraphs[host].line_segs.push(LineSeg {
             vertical_pos: top,
-            line_height: height,
-            text_height: height,
             ..Default::default()
         });
     }
@@ -10392,7 +10380,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
         dpi,
         is_hwp3_variant,
     );
-    for (host, _) in tables {
+    for host in unlined {
         paragraphs[host].line_segs.pop();
     }
 }
@@ -10875,10 +10863,20 @@ pub(crate) fn paragraph_flow_state(para: &Paragraph) -> ParagraphFlowState {
     }
 }
 
+///
+/// 붙여 띄운 표의 높이는 줄에 없으므로 여기서 더한다. 한컴은 글 없는 문단의 줄을 표와 나란히 두어 둘 중 아래쪽에서
+/// 다음 글을 잇는다(`n-after-paste`: 표 상자 2582 → 2582, `s6-sp0-tac0-before`: 표 상자 1564, 줄 1600 → 1600).
 pub(crate) fn paragraph_flow_end(para: &Paragraph) -> Option<i32> {
-    para.line_segs
-        .last()
-        .map(|ls| line_flow_end(ls, para.controls.is_empty()))
+    let line_end = line_flow_end(para.line_segs.last()?, para.controls.is_empty());
+    let table = pasted_table_box(para);
+    if table == 0 {
+        return Some(line_end);
+    }
+    if !para.text.is_empty() {
+        return Some(line_end.saturating_add(table));
+    }
+    let top = para.line_segs.first()?.vertical_pos;
+    Some(line_end.max(top.saturating_add(table)))
 }
 
 /// 줄의 흐름 끝은 저장 위치에 로드와 편집에서 공통으로 쓰는 전진량을 더한다.

@@ -711,6 +711,10 @@ impl DocumentCore {
                     // 첫 파싱 문단을 병합하고 문단 모양만 그 문단을 따른다.
                     host.merge_from(&parsed_paras[0]);
                     host.para_shape_id = parsed_paras[0].para_shape_id;
+                    // 이 문단의 빈 줄도 띄운 표의 자리를 정하지 않는다. 남기면 아래 표가 줄 간격만큼 더 내려간다.
+                    if holds_only_pasted_float(host) {
+                        host.line_segs.clear();
+                    }
                 }
                 let idx = para_idx + 1;
                 for i in 1..clip_count {

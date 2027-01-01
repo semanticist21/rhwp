@@ -752,32 +752,61 @@ impl DocumentCore {
                 };
                 let mut tops = HashMap::new();
                 body_line_tops(&tree.root, section_idx, &mut tops);
-                let places = (column.items[table.unwrap_or(0)..].iter()).filter_map(|item| {
+                // (줄, 적힌 자리, 적을 자리). 표 바로 아래 줄은 그린 자리에, 그 뒤 줄은 같은 만큼 옮겨 적는다.
+                let mut places: Vec<((usize, usize), i32, Option<i32>)> = Vec::new();
+                let mut moved: Option<i32> = None;
+                for item in &column.items[table.unwrap_or(0)..] {
                     let at = (
                         item.para_index(),
                         item_start(item).map_or(0, |start| start.1),
                     );
-                    let para = paragraphs.get(at.0)?;
-                    let line = para.line_segs.get(at.1)?;
+                    let Some(para) = paragraphs.get(at.0) else {
+                        continue;
+                    };
                     // 표가 든 문단의 줄은 표 자리를 정한다. 표와 함께 놓인 글의 자리를 적으면 표가 그만큼 더 내려간다.
-                    let holds_table = para.controls.iter().any(is_pasted_float);
-                    let top = tops.get(&at).filter(|_| !holds_table)? - page.layout.body_area.y;
-                    Some((
-                        at,
-                        line.vertical_pos,
-                        px_to_rounded_hu(top, self.dpi) as i32,
-                    ))
-                });
-                let places: Vec<_> = places.collect();
+                    if para.controls.iter().any(is_pasted_float) {
+                        moved = None;
+                        places.retain(|(_, _, place)| place.is_some());
+                        continue;
+                    }
+                    let Some(line) = para.line_segs.get(at.1) else {
+                        continue;
+                    };
+                    let drawn = (tops.get(&at)).map(|top| {
+                        px_to_rounded_hu(top - page.layout.body_area.y, self.dpi) as i32
+                    });
+                    let follows = moved.map(|moved| line.vertical_pos.saturating_add(moved));
+                    // 글자처럼 취급한 표만 든 줄은 그린 줄이 없거나 표의 바깥 여백만큼 어긋난다.
+                    let place = match (follows, drawn) {
+                        (Some(follows), Some(drawn))
+                            if follows.abs_diff(drawn) > px_to_hwpunit(1.0, self.dpi) as u32 =>
+                        {
+                            Some(drawn)
+                        }
+                        (Some(follows), _) => Some(follows),
+                        (None, drawn) => drawn,
+                    };
+                    if let (None, Some(place)) = (moved, place) {
+                        // 쪽 맨 앞에 그런 줄이 있으면 뒤 줄과 함께 옮긴다.
+                        let moved = place - line.vertical_pos;
+                        for (_, stored, unplaced) in places.iter_mut().rev() {
+                            if unplaced.is_some() {
+                                break;
+                            }
+                            *unplaced = Some(stored.saturating_add(moved));
+                        }
+                    }
+                    moved = place.map(|place| place - line.vertical_pos);
+                    places.push((at, line.vertical_pos, place));
+                }
                 pushed = table.is_some()
-                    || places.first().is_some_and(|(_, stored, drawn)| {
-                        i64::from(stored.abs_diff(*drawn)) > ROUNDING_HU
+                    || places.first().is_some_and(|(_, stored, place)| {
+                        place.is_some_and(|place| i64::from(stored.abs_diff(place)) > ROUNDING_HU)
                     });
                 if pushed {
-                    starts.extend(
-                        (places.into_iter())
-                            .map(|(at, _, drawn)| (section_idx, at, EdgePlace::Drawn(drawn))),
-                    );
+                    starts.extend(places.into_iter().filter_map(|(at, _, place)| {
+                        Some((section_idx, at, EdgePlace::Drawn(place?)))
+                    }));
                 }
             }
         }
@@ -962,7 +991,9 @@ impl DocumentCore {
                 (previous_px, measured_px),
             );
         }
-        if !table.common.treat_as_char || table.common.height == 0 {
+        // 붙여 띄운 표의 높이는 줄에 담기지 않는다. 표 높이를 다시 정하고 아래 줄만 옮긴다.
+        let floats = is_pasted_float(&para.controls[control_idx]);
+        if !(table.common.treat_as_char || floats) || table.common.height == 0 {
             return false;
         }
         // 위·아래 캡션은 표 아래·위에 캡션 높이와 간격만큼 줄을 더 차지한다. 표가 자라도 캡션
@@ -990,7 +1021,8 @@ impl DocumentCore {
         let content = px_to_rounded_hu(measured_px, self.dpi) - caption_hu;
         // 한 번에 묶은 편집에서 문단을 나누면 줄을 먼저 다시 짜, 줄이 이미 새 행 높이를 담는다.
         let margins = i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom);
-        let line_fits = (i64::from(table.common.height) - content).abs() > ROUNDING_HU
+        let line_fits = !floats
+            && (i64::from(table.common.height) - content).abs() > ROUNDING_HU
             && control_line_seg_index(para, control_idx)
                 .and_then(|row| para.line_segs.get(row))
                 .is_some_and(|seg| {
@@ -998,7 +1030,7 @@ impl DocumentCore {
                     seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
                         && (line_table - content).abs() <= ROUNDING_HU
                 });
-        if line_fits || para_has_no_stored_line_segs(para) {
+        if line_fits || floats || para_has_no_stored_line_segs(para) {
             let Ok(content @ 1..) = u32::try_from(content) else {
                 return false;
             };

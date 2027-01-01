@@ -253,7 +253,7 @@ impl FollowingLines {
     }
 }
 
-// 글자처럼 취급 표는 셀 편집 후 sync_tac_host_rows가 호스트 줄의 높이와
+// 글자처럼 취급한 표와 붙여 띄운 표는 셀 편집 후 sync_tac_host_rows가 호스트 줄의 높이와
 // 뒤 문단의 원본 좌표도 함께 바꾼다. 표 전체나 다른 셀 내용은 보관하지 않는다.
 struct InlineFrame {
     heights: Vec<(usize, u32, Option<[u8; 4]>)>,
@@ -274,7 +274,7 @@ impl InlineFrame {
             .iter()
             .enumerate()
             .filter_map(|(index, c)| match c {
-                Control::Table(t) if t.common.treat_as_char => Some((
+                Control::Table(t) if t.common.treat_as_char || t.pasted_float => Some((
                     index,
                     t.common.height,
                     t.raw_ctrl_data.get(HEIGHT).and_then(|b| b.try_into().ok()),
@@ -300,7 +300,7 @@ impl InlineFrame {
         self.rows.len() == body.len()
             && self.heights.iter().all(|(index, _, bytes)| {
                 matches!(body[0].controls.get(*index), Some(Control::Table(t))
-                    if t.common.treat_as_char && t.raw_ctrl_data.get(HEIGHT).is_some() == bytes.is_some())
+                    if (t.common.treat_as_char || t.pasted_float) && t.raw_ctrl_data.get(HEIGHT).is_some() == bytes.is_some())
             })
     }
 
