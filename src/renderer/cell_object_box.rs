@@ -1,5 +1,6 @@
 //! 칸에 놓은 개체의 자리를 정하는 한컴 규칙. 칸 높이와 칸 글의 줄이 같은 자리를 읽는다.
 
+use crate::model::border_paint::is_cell_frame_attributes;
 use crate::model::control::Control;
 use crate::model::shape::{Caption, CommonObjAttr, HorzAlign, TextWrap, VertAlign, VertRelTo};
 use crate::renderer::composer::{captioned_shape_height_px, shape_caption_for_layout};
@@ -41,6 +42,10 @@ impl ObjectBox {
             _ => offset,
         };
         let top = match common.vert_align {
+            // 셀에 붙은 그리기는 음수 오프셋으로 안 여백을 상쇄해 칸 경계에 놓인다(`para_overlay_vertical_offset_hu`).
+            VertAlign::Top if is_cell_frame_attributes(common) => {
+                i64::from(common.vertical_offset as i32)
+            }
             VertAlign::Top => i64::from(common.vertical_offset as i32).max(0),
             _ => 0,
         };
@@ -90,9 +95,10 @@ impl ObjectBox {
     }
 }
 
-/// 칸 테두리를 대신하는 그림(PDF에서 가져온 표)인가. 칸 높이를 따라 늘어나므로 내용으로 세면 행과 그림이 서로를 키운다.
+/// 칸 테두리를 대신하는 그림(PDF에서 가져온 표)인가. 칸 높이를 따라 늘어나므로 내용으로 세면 행이 줄지 못한다. 다른 표에
+/// 붙여 테두리 노릇을 잃은 그림은 크기가 그대로라 내용이다.
 pub(crate) fn draws_cell_border(common: &CommonObjAttr) -> bool {
-    common.cell_border_paint.is_some() || common.cell_frame_paint
+    common.cell_border_paint.is_some()
 }
 
 /// 개체의 바깥 여백(왼쪽, 오른쪽, 위, 아래). 표는 제 자리에 적는다.
