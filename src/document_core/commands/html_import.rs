@@ -911,7 +911,7 @@ impl DocumentCore {
     }
 
     /// 각주·미주에 붙일 문단. 한/글 12.30처럼 다른 문서에서 복사한 그림도 주석에 넣는다. 글자처럼 둔 그림은
-    /// 글자처럼, 떠 있는 그림은 떠 있는 채 문단 세로·단 가로 기준 자리 0에 둔다. 표 같은 다른 개체가 든
+    /// 글자처럼, 떠 있는 그림은 떠 있는 채 둔다. 표 같은 다른 개체가 든
     /// HTML은 문서를 그대로 두고 거절한다.
     fn parse_html_to_note_paragraphs(&mut self, html: &str) -> Result<Vec<Paragraph>, HwpError> {
         let doc_info = self.document.doc_info.clone();
@@ -930,7 +930,7 @@ impl DocumentCore {
                 "주석에는 글과 그림만 붙일 수 있습니다".into(),
             ));
         }
-        super::clipboard::place_floats_for_note(&mut parsed_paras);
+        super::clipboard::place_floats_in_area(&mut parsed_paras, true);
         Ok(parsed_paras)
     }
 
@@ -960,7 +960,7 @@ impl DocumentCore {
         );
         let mut parsed_paras = self.parse_html_to_paragraphs(html, width)?;
         // 셀 안에 떠 있는 개체는 주석처럼 그 셀 문단 세로·단 가로 기준 자리 0에 둔다.
-        super::clipboard::place_floats_for_note(&mut parsed_paras);
+        super::clipboard::place_floats_in_area(&mut parsed_paras, false);
         if parsed_paras.is_empty() {
             return Ok("{\"ok\":false,\"error\":\"empty html\"}".to_string());
         }
@@ -1080,7 +1080,7 @@ impl DocumentCore {
                 path[path.len() - 1].1,
             );
             let mut parsed = self.parse_html_to_paragraphs(html, width)?;
-            super::clipboard::place_floats_for_note(&mut parsed);
+            super::clipboard::place_floats_in_area(&mut parsed, false);
             parsed
         };
         if parsed_paras.is_empty() {

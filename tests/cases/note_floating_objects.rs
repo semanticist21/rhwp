@@ -427,3 +427,77 @@ fn table_html_is_refused_in_note() {
         .is_err());
     assert_eq!(doc.export_hwpx_native().unwrap(), before);
 }
+
+/// 한/글 12.30은 떠 있는 도형을 주석에 붙일 때 문단 세로·단 가로 기준의 자리를 지킨다(2835/1417로 놓은 도형은
+/// 각주에서도 2835/1417). 종이 기준이면 그림처럼 자리 0에 둔다.
+#[test]
+fn floating_shape_pasted_into_note_keeps_its_paragraph_offset() {
+    for (endnote, paper) in [(false, false), (true, false), (false, true)] {
+        let mut doc = blank();
+        let made: Value = serde_json::from_str(
+            &doc.create_shape_control(
+                r#"{"sectionIdx":0,"paraIdx":0,"charOffset":0,"width":6000,"height":2000,"shapeType":"rectangle","treatAsChar":false,"textWrap":"InFrontOfText"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let para = made["paraIdx"].as_u64().unwrap() as u32;
+        let control = made["controlIdx"].as_u64().unwrap() as u32;
+        let (horz, vert) = if paper {
+            ("Paper", "Paper")
+        } else {
+            ("Column", "Para")
+        };
+        doc.set_shape_properties(
+            0,
+            para,
+            control,
+            &format!(
+                r#"{{"horzRelTo":"{horz}","vertRelTo":"{vert}","horzOffset":2835,"vertOffset":1417,"restrictInPage":true}}"#
+            ),
+        )
+        .unwrap();
+        doc.copy_control(0, para, "", control).unwrap();
+        let host = doc.document().sections[0].paragraphs.len() - 1;
+        let note = if endnote {
+            doc.insert_endnote_native(0, host, 0).unwrap();
+            let controls = &doc.document().sections[0].paragraphs[host].controls;
+            let at = (controls.iter()).position(|c| matches!(c, Control::Endnote(_)));
+            vec![(at.unwrap(), 0, 0)]
+        } else {
+            add_footnote(&mut doc, host)
+        };
+        let pasted = doc
+            .paste_internal_in_cell_by_path(0, host as u32, &path_json(&note), 0)
+            .unwrap();
+        assert!(pasted.contains("\"ok\":true"), "{pasted}");
+        for doc in [
+            HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap(),
+            HwpDocument::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap(),
+        ] {
+            let paragraphs = match &doc.document().sections[0].paragraphs[host].controls[note[0].0]
+            {
+                Control::Footnote(n) => &n.paragraphs,
+                Control::Endnote(n) => &n.paragraphs,
+                other => panic!("주석이 아니다: {other:?}"),
+            };
+            let common = (paragraphs.iter().flat_map(|p| &p.controls))
+                .find_map(|c| match c {
+                    Control::Shape(shape) => Some(shape.common()),
+                    _ => None,
+                })
+                .expect("붙인 도형");
+            assert!(!common.treat_as_char && common.flow_with_text);
+            assert_eq!(common.vert_rel_to, VertRelTo::Para);
+            assert_eq!(common.horz_rel_to, HorzRelTo::Column);
+            let place = (common.horizontal_offset, common.vertical_offset);
+            assert_eq!(place, if paper { (0, 0) } else { (2835, 1417) });
+            assert!(
+                (0..doc.page_count()).any(|page| controls(&doc, page).iter().any(|c| {
+                    c["cellPath"][0]["controlIndex"] == note[0].0 && c["type"] != "image"
+                })),
+                "붙인 도형이 쪽 개체 목록에 없다"
+            );
+        }
+    }
+}

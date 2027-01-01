@@ -2273,7 +2273,7 @@ impl DocumentCore {
         self.prepare_nested_paste(section_idx, parent_para_idx, path, &mut clip_paras)?;
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
         if self.path_terminates_at_note(section_idx, parent_para_idx, path) {
-            place_floats_for_note(&mut clip_paras);
+            place_floats_in_area(&mut clip_paras, true);
         }
 
         let cell_para_idx = path[path.len() - 1].2;
@@ -3871,9 +3871,11 @@ impl DocumentCore {
     // === 클립보드 HTML 붙여넣기 ===
 }
 
-/// 한컴 12.30은 각주·미주에 붙인 떠 있는 그림·도형을 떠 있는 채로, 문단 세로·단 가로 기준 자리 0에
-/// 둔다(본문과 함께 움직임). 글자처럼 취급한 개체와 배치(글 앞·뒤·어울림 등)는 그대로 둔다.
-pub(super) fn place_floats_for_note(paragraphs: &mut [Paragraph]) {
+/// 한컴 12.30은 각주·미주에 붙인 떠 있는 그림·도형을 떠 있는 채로 문단 세로·단 가로 기준에 둔다(본문과 함께
+/// 움직임). 문단·단 기준으로 놓았던 자리는 지키고, 종이·쪽 기준이었으면 자리 0에 둔다. 글자처럼 취급한 개체와
+/// 배치(글 앞·뒤·어울림 등)는 그대로 둔다. `keep_place`가 거짓이면 늘 자리 0에 둔다. 표 칸은 좁아서 지킨 자리가
+/// 칸 밖일 수 있다.
+pub(super) fn place_floats_in_area(paragraphs: &mut [Paragraph], keep_place: bool) {
     use crate::model::shape::{HorzAlign, HorzRelTo, VertAlign, VertRelTo};
     for paragraph in paragraphs {
         for control in &mut paragraph.controls {
@@ -3885,12 +3887,17 @@ pub(super) fn place_floats_for_note(paragraphs: &mut [Paragraph]) {
             if common.treat_as_char {
                 continue;
             }
-            common.vert_rel_to = VertRelTo::Para;
-            common.horz_rel_to = HorzRelTo::Column;
-            common.vert_align = VertAlign::Top;
-            common.horz_align = HorzAlign::Left;
-            common.vertical_offset = 0;
-            common.horizontal_offset = 0;
+            // 본문 영역으로 제한하지 않던 개체의 세로 자리도 주석에서는 쓸 수 없다.
+            if !(keep_place && common.vert_rel_to == VertRelTo::Para && common.flow_with_text) {
+                common.vert_rel_to = VertRelTo::Para;
+                common.vert_align = VertAlign::Top;
+                common.vertical_offset = 0;
+            }
+            if !(keep_place && matches!(common.horz_rel_to, HorzRelTo::Column | HorzRelTo::Para)) {
+                common.horz_rel_to = HorzRelTo::Column;
+                common.horz_align = HorzAlign::Left;
+                common.horizontal_offset = 0;
+            }
             common.flow_with_text = true;
             common.attr |= 1 << 13;
         }
