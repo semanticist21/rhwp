@@ -120,3 +120,128 @@ fn non_finite_results_are_rejected_before_writing_a_cell() {
         }
     }
 }
+
+/// 첫 표의 계산식 결과를 셀과 문단 차례로 `|`로 잇는다.
+fn results(core: &DocumentCore, (para, control): (usize, usize)) -> String {
+    let Control::Table(table) = &core.document().sections[0].paragraphs[para].controls[control]
+    else {
+        unreachable!()
+    };
+    let paragraphs = table.cells.iter().flat_map(|cell| &cell.paragraphs);
+    let texts = paragraphs.filter_map(|p| {
+        let range = p
+            .field_ranges
+            .iter()
+            .find(|range| matches!(p.controls.get(range.control_idx), Some(Control::Field(_))))?;
+        let length = range.end_char_idx - range.start_char_idx;
+        let text = p.text.chars().skip(range.start_char_idx).take(length);
+        Some(text.collect::<String>())
+    });
+    texts.collect::<Vec<_>>().join("|")
+}
+
+fn first_table(core: &DocumentCore) -> (usize, usize) {
+    let paragraphs = core.document().sections[0].paragraphs.iter().enumerate();
+    paragraphs
+        .filter_map(|(para, p)| {
+            let table = |control: &Control| matches!(control, Control::Table(_));
+            Some((para, p.controls.iter().position(table)?))
+        })
+        .next()
+        .expect("표")
+}
+
+/// 한글 2024(13.0.0.4132)에서 소수로 채운 표의 D1에 식을 넣고 셀을 합치거나 행을 지운 값(`edits.tsv`). 행을 지우면 바로,
+/// 합치면 다시 계산할 때 값이 바뀐다. 이름이 h인 줄은 서로 참조하는 식이라 한글이 편집하고 저장한 파일을 연다.
+#[test]
+fn formulas_whose_cells_are_gone_follow_hancom() {
+    const PRIMES: [u8; 18] = [
+        2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61,
+    ];
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/table_formula_hancom2024"
+    );
+    let facts = std::fs::read_to_string(format!("{folder}/edits.tsv")).unwrap();
+    let mut wrong = Vec::new();
+    let mut cases = 0;
+    for line in facts.lines().skip(1) {
+        cases += 1;
+        let columns: Vec<&str> = line.split('\t').collect();
+        let [name, formula, rows, content, result, edits, live, recalculated] = columns[..] else {
+            panic!("{line}");
+        };
+        let mut check = |step: &str, got: String, want: &str| {
+            if got != want {
+                wrong.push(format!("{name} {formula} {step}: {got}, 한글 {want}"));
+            }
+        };
+        let mut documents = Vec::new();
+        if name.starts_with('h') {
+            for extension in ["hwp", "hwpx"] {
+                let bytes = std::fs::read(format!("{folder}/{name}-live.{extension}")).unwrap();
+                documents.push((extension, DocumentCore::from_bytes(&bytes).unwrap()));
+            }
+        } else {
+            let rows: usize = rows.parse().unwrap();
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.create_table_native(0, 0, 0, rows as u16, 4).unwrap();
+            let (para, control) = first_table(&core);
+            for (index, value) in PRIMES[..rows * 3].iter().enumerate() {
+                let text = match content.strip_prefix("A2=") {
+                    Some(text) if index == 3 => text.to_string(),
+                    _ => value.to_string(),
+                };
+                if !text.is_empty() {
+                    let cell = index / 3 * 4 + index % 3;
+                    core.insert_text_in_cell_native(0, para, control, cell, 0, 0, &text)
+                        .unwrap();
+                }
+            }
+            core.set_table_cell_formula(0, para, control, 3, formula, "%g,")
+                .unwrap();
+            // 한글 2024의 IF는 조건에 셀 주소만 쓰면 편집하기 전부터 오류다. 우리는 0이 아닌 값을 참으로 읽는다.
+            let differs = formula.starts_with("=IF(");
+            if !differs {
+                check("넣은 값", results(&core, (para, control)), result);
+            }
+            for edit in edits.split("; ").filter(|edit| *edit != "-") {
+                let (kind, numbers) = edit.split_once(' ').unwrap();
+                let n: Vec<u16> = numbers.split(' ').map(|n| n.parse().unwrap()).collect();
+                if kind == "delete" {
+                    core.delete_table_row_native(0, para, control, n[0])
+                } else {
+                    core.merge_table_cells_native(0, para, control, n[0], n[1], n[2], n[3])
+                }
+                .unwrap();
+            }
+            if !differs || edits.starts_with("delete") {
+                check("편집 직후", results(&core, (para, control)), live);
+            }
+            for (extension, bytes) in [
+                ("hwp", core.export_hwp_native()),
+                ("hwpx", core.export_hwpx_native()),
+            ] {
+                let reopened = DocumentCore::from_bytes(&bytes.unwrap()).unwrap();
+                documents.push((extension, reopened));
+            }
+            documents.push(("편집한 문서", core));
+        }
+        for (step, mut core) in documents {
+            let at = first_table(&core);
+            if name.starts_with('h') {
+                check(step, results(&core, at), live);
+            }
+            core.recalculate_table_formulas(0, at.0, at.1, true)
+                .unwrap();
+            check(
+                &format!("{step} 다시 계산"),
+                results(&core, at),
+                recalculated,
+            );
+        }
+    }
+    assert_eq!(cases, 78);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

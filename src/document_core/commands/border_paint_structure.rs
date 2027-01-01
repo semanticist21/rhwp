@@ -1460,7 +1460,7 @@ impl DocumentCore {
         reflow: Reflow,
     ) -> Result<Paragraph, HwpError> {
         match path {
-            None => self.reflow_painted_cells(si, pi, ti, reflow),
+            None => self.reflow_body_cells(si, pi, ti, reflow),
             Some(path) => {
                 let cells = Self::reflow_targets(self.resolve_table_by_path(si, pi, path)?, reflow);
                 self.reflow_cells_by_path(si, pi, path, &cells);
@@ -1496,17 +1496,18 @@ impl DocumentCore {
         Ok(parent)
     }
 
-    /// 본문 표에서 칸 테두리 그림을 맞추기 전에 바뀐 칸을 호출자와 같은 규칙으로 다시 짠다.
-    fn reflow_painted_cells(&mut self, si: usize, pi: usize, ti: usize, reflow: Reflow) {
+    /// 본문 표에서 `reflow`가 고른 칸을 다시 짠다. 칸 테두리 그림은 이 뒤에 맞춘다.
+    pub(super) fn reflow_body_cells(&mut self, si: usize, pi: usize, ti: usize, reflow: Reflow) {
         let cells = match self.document.sections[si].paragraphs[pi].controls.get(ti) {
             Some(Control::Table(table)) => Self::reflow_targets(table, reflow),
             _ => return,
         };
         match reflow {
-            Reflow::Lines(_) => {}
-            Reflow::Stale => self.reflow_stale_cells_after_split(si, pi, ti),
+            Reflow::Lines(StructureEdit::DeleteColumn(_)) | Reflow::Stale => {
+                self.reflow_stale_cells_after_split(si, pi, ti)
+            }
             Reflow::All => self.reflow_table_cell_paragraphs(si, pi, ti, &cells),
-            Reflow::Cell(..) => {
+            Reflow::Lines(_) | Reflow::Cell(..) => {
                 for &(cell, count) in &cells {
                     for para in 0..count {
                         self.reflow_cell_paragraph(si, pi, ti, cell, para);

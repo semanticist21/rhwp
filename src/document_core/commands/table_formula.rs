@@ -3,10 +3,10 @@
 //! 한/글 12.30은 계산 결과를 일반 글이 아니라 셀의 FORMULA 필드로 남긴다. 표의 아무 셀이나
 //! 고치면 커서가 그 셀에 있는 채로 그 표의 계산식을 모두 다시 계산했다(어느 식도 참조하지 않는
 //! 셀에 한 글자를 치자 모든 결과가 바뀌었다). 뒤 셀의 계산식을 앞 셀이 참조해도(A9 `=B10+0`,
-//! B10 `=A10*2`) 바뀐 값을 썼다. 한/글 도움말은 손으로 고친 결과를 그 식이 쓰는 셀이 바뀔 때까지
-//! 다시 계산하지 않는다고 한다(`table/calculation/calculation.htm` 계산식 다시 계산).
+//! B10 `=A10*2`) 바뀐 값을 썼다. 한글 2024는 새 값이 필드에 저장된 마지막 결과와 다를 때만
+//! 셀 글을 바꿔, 손으로 고친 결과는 식의 값이 달라질 때까지 남는다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::super::DocumentCore;
 use super::table_ops::parse_cell_number;
@@ -17,7 +17,8 @@ use crate::document_core::queries::field_query::{
 use crate::document_core::table_calc::{
     evaluate_formula_in_table, format_formula_result, formula_after_row_removal, formula_command,
     formula_references, is_invalid_result_error, normalize_formula, split_formula_command,
-    tokenize, DirectionKind, TableContext, Token, FORMULA_FIELD_PROP, INVALID_RESULT_TEXT,
+    stored_formula_references, tokenize, DirectionKind, References, TableContext, Token,
+    FORMULA_FIELD_PROP, INVALID_RESULT_TEXT,
 };
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType, Parameter, ParameterList};
@@ -41,7 +42,7 @@ struct TableFormula {
     /// 지금 셀에 보이는 결과 글
     text: String,
     /// 식이 참조하는 0-based (열, 행). 읽을 수 없는 식이면 `None`.
-    refs: Option<Vec<(usize, usize)>>,
+    refs: Option<References>,
 }
 
 /// 표의 셀 값과 계산식 셀. 계산식 평가가 셀을 읽는 창구다.
@@ -101,6 +102,10 @@ impl<'a> TableCells<'a> {
         }
     }
 
+    fn exists(&self, col: usize, row: usize) -> bool {
+        self.by_position.contains_key(&(row, col))
+    }
+
     fn same_direction(&self, col: usize, row: usize, dir: DirectionKind) -> bool {
         self.directions
             .get(&(row, col))
@@ -120,6 +125,10 @@ impl<'a> TableCells<'a> {
 /// 표의 계산식 필드를 한/글이 다시 계산하는 차례(행, 열)로 모은다.
 fn table_formulas(table: &Table) -> Vec<TableFormula> {
     let mut formulas = Vec::new();
+    let starts: HashSet<(usize, usize)> = (table.cells.iter())
+        .map(|cell| (cell.col as usize, cell.row as usize))
+        .collect();
+    let exists = |col: usize, row: usize| starts.contains(&(col, row));
     for (cell_idx, cell) in table.cells.iter().enumerate() {
         let mut add = |para_idx: usize,
                        control: usize,
@@ -141,7 +150,7 @@ fn table_formulas(table: &Table) -> Vec<TableFormula> {
                 current_col: cell.col as usize,
             };
             formulas.push(TableFormula {
-                refs: formula_references(formula, &ctx).ok(),
+                refs: stored_formula_references(formula, &ctx, &exists).ok(),
                 cell: cell_idx,
                 para: para_idx,
                 start,
@@ -199,17 +208,21 @@ fn covers(table: &Table, cell: usize, (col, row): (usize, usize)) -> bool {
 }
 
 /// 서로 참조하는 계산식(순환)에 든 계산식 번호. 자기 셀만 참조하는 식은 따로 본다. 한/글 12.30은
-/// 서로 참조하는 식(A1 `=B1+1`, B1 `=A1+1`)의 결과를 그대로 두었다.
+/// 서로 참조하는 식(A1 `=B1+1`, B1 `=A1+1`)의 결과를 그대로 두었다. 없는 셀을 가리켜 오류인 식은 순환을 잇지 않는다
+/// (한글 2024: D1 `=D2+1`의 D2가 덮이면 D1은 오류, 덮은 셀의 `=D1+1`은 1). 범위 안의 덮인 자리도 읽지 않으므로 덮은 셀의
+/// 식을 참조하지 않는다.
 // ponytail: 계산식마다 너비 우선 탐색이라 O(n·(n+e))다. 표 하나의 계산식 수에서는 충분하고, 커지면 SCC로 바꾼다.
-fn cyclic_formulas(table: &Table, formulas: &[TableFormula]) -> Vec<bool> {
+fn cyclic_formulas(formulas: &[TableFormula]) -> Vec<bool> {
     let edges: Vec<Vec<usize>> = formulas
         .iter()
         .map(|f| {
-            let refs = f.refs.as_deref().unwrap_or_default();
+            let refs = match &f.refs {
+                Some(refs) if !refs.missing => refs.cells.as_slice(),
+                _ => &[],
+            };
             (0..formulas.len())
                 .filter(|&j| {
-                    formulas[j].cell != f.cell
-                        && refs.iter().any(|&r| covers(table, formulas[j].cell, r))
+                    formulas[j].cell != f.cell && refs.contains(&(formulas[j].col, formulas[j].row))
                 })
                 .collect()
         })
@@ -228,6 +241,23 @@ fn cyclic_formulas(table: &Table, formulas: &[TableFormula]) -> Vec<bool> {
             }
             false
         })
+        .collect()
+}
+
+/// 자기 셀을 참조하는 식인가. 한/글 12.30은 이런 식(A2 `=A2+1`)에 "잘못된 계산식"을 썼다.
+fn refers_to_itself(table: &Table, formula: &TableFormula) -> bool {
+    (formula.refs.iter())
+        .flat_map(|refs| &refs.cells)
+        .any(|&r| covers(table, formula.cell, r))
+}
+
+/// 자기 셀이나 서로 참조하여 값을 내지 않는 계산식의 (셀, 문단, 컨트롤) 번호.
+pub(crate) fn formulas_referring_back(table: &Table) -> HashSet<(usize, usize, usize)> {
+    let formulas = table_formulas(table);
+    let cyclic = cyclic_formulas(&formulas);
+    (formulas.iter().zip(cyclic))
+        .filter(|(formula, cyclic)| *cyclic || refers_to_itself(table, formula))
+        .map(|(formula, _)| (formula.cell, formula.para, formula.control))
         .collect()
 }
 
@@ -277,17 +307,27 @@ pub(super) fn set_formula_command(
 }
 
 /// 셀이 시작하지 않는 행을 지운 표의 계산식이 지우기 전과 같은 셀을 가리키게 한다. `above`는 경계 번호마다 그 위에
-/// 남은 행의 수, `rows`는 셀마다 지우기 전의 행이다. 결과 글은 그대로 둔다.
-pub(crate) fn follow_removed_rows(table: &mut Table, rows: &[u16], above: &[u16]) {
+/// 남은 행의 수, `rows`는 셀마다 지우기 전의 행, `referring_back`은 지우기 전에 구한 `formulas_referring_back`이다.
+/// 결과 글은 그대로 둔다.
+pub(crate) fn follow_removed_rows(
+    table: &mut Table,
+    rows: &[u16],
+    above: &[u16],
+    referring_back: &HashSet<(usize, usize, usize)>,
+) {
     let col_count = usize::from(table.col_count);
-    for (cell, &row) in table.cells.iter_mut().zip(rows) {
+    for (index, (cell, &row)) in table.cells.iter_mut().zip(rows).enumerate() {
         let ctx = TableContext {
             row_count: above.len() - 1,
             col_count,
             current_row: usize::from(row),
             current_col: usize::from(cell.col),
         };
-        for control in cell.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        let controls = (cell.paragraphs.iter_mut().enumerate()).flat_map(|(para, paragraph)| {
+            let controls = paragraph.controls.iter_mut().enumerate();
+            controls.map(move |(control, field)| ((index, para, control), field))
+        });
+        for (at, control) in controls {
             let Control::Field(field) = control else {
                 continue;
             };
@@ -297,7 +337,8 @@ pub(crate) fn follow_removed_rows(table: &mut Table, rows: &[u16], above: &[u16]
             let Some((formula, format, last)) = split_formula_command(&field.command) else {
                 continue;
             };
-            if let Some(moved) = formula_after_row_removal(formula, &ctx, above) {
+            let refers_back = referring_back.contains(&at);
+            if let Some(moved) = formula_after_row_removal(formula, &ctx, above, refers_back) {
                 let (format, last) = (format.to_string(), last.to_string());
                 set_formula_command(field, &moved, &format, &last);
             }
@@ -479,6 +520,7 @@ impl DocumentCore {
             &cells.context(row, col),
             &|c, r| cells.value(c, r, &formulas, &results),
             &|c, r, dir| cells.same_direction(c, r, dir),
+            &|c, r| cells.exists(c, r),
         )
     }
 
@@ -695,9 +737,12 @@ impl DocumentCore {
             result_format: String::new(),
             last_result: String::new(),
             text: String::new(),
-            refs: Some(refs.clone()),
+            refs: Some(References {
+                cells: refs.clone(),
+                missing: false,
+            }),
         });
-        if cyclic_formulas(table, &graph).last() == Some(&true) {
+        if cyclic_formulas(&graph).last() == Some(&true) {
             return Err(HwpError::RenderError(
                 "계산식 오류: 서로 참조하는 계산식입니다".into(),
             ));
@@ -908,14 +953,8 @@ impl DocumentCore {
                 }
             }
         }
-        // 이 셀을 쓰는 계산식은 손으로 고친 결과까지 다시 계산한다. 쪽은 끝에 한 번 나눈다.
-        self.recalculate_table_formulas_by_path(
-            section_idx,
-            parent_para_idx,
-            path,
-            Some(cell_idx),
-            false,
-        )?;
+        // 이 셀을 쓰는 계산식도 다시 계산한다. 쪽은 끝에 한 번 나눈다.
+        self.recalculate_table_formulas_by_path(section_idx, parent_para_idx, path, false)?;
         self.paginate_formula_edit();
 
         let cells: Vec<_> = refs
@@ -1058,8 +1097,8 @@ impl DocumentCore {
 
     /// 표의 계산식 필드를 다시 계산한다. 한/글처럼 표의 셀을 고칠 때마다 부른다.
     ///
-    /// `edited_cell`은 고친 셀이다. 손으로 고친 결과(셀 글이 마지막 결과와 다름)는 그 식이 이
-    /// 셀을 쓸 때만 다시 계산하고, `None`이면 모두 다시 계산한다. 읽을 수 없는 식과 서로 참조하는
+    /// 한글 2024처럼 새 값이 필드에 저장된 마지막 결과와 다를 때만 셀 글을 바꾼다. 그래서 손으로 고친 결과는 식의 값이
+    /// 달라질 때까지 남고, 그 셀을 읽는 다른 식은 보이는 글을 쓴다. 읽을 수 없는 식과 서로 참조하는
     /// 식은 마지막 결과를 둔다. 셀 쪽 나눔은 미루며 `paginate`면 끝에 쪽을 나눈다. 결과:
     /// `{"ok":true,"changed":[셀 번호…],"cellFlowChanged":bool}`.
     pub fn recalculate_table_formulas(
@@ -1067,14 +1106,12 @@ impl DocumentCore {
         section_idx: usize,
         parent_para_idx: usize,
         control_idx: usize,
-        edited_cell: Option<usize>,
         paginate: bool,
     ) -> Result<String, HwpError> {
         self.recalculate_table_formulas_by_path(
             section_idx,
             parent_para_idx,
             &[(control_idx, 0, 0)],
-            edited_cell,
             paginate,
         )
     }
@@ -1086,7 +1123,6 @@ impl DocumentCore {
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
-        edited_cell: Option<usize>,
         paginate: bool,
     ) -> Result<String, HwpError> {
         let table = self.formula_table(section_idx, parent_para_idx, path)?;
@@ -1094,46 +1130,32 @@ impl DocumentCore {
         if formulas.is_empty() {
             return Ok(r#"{"ok":true,"changed":[],"cellFlowChanged":false}"#.to_string());
         }
-        let cyclic = cyclic_formulas(table, &formulas);
-        // 한/글 12.30은 자기 셀을 참조하는 식(A2 `=A2+1`)에 "잘못된 계산식"을 썼다.
-        let self_ref: Vec<bool> = formulas
-            .iter()
-            .map(|f| {
-                f.refs
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|&r| covers(table, f.cell, r))
-            })
-            .collect();
-        let active: Vec<bool> = formulas
-            .iter()
-            .zip(&cyclic)
-            .zip(&self_ref)
-            .map(|((f, &cycle), &self_ref)| {
-                let Some(refs) = f.refs.as_deref() else {
-                    return false;
-                };
-                self_ref
-                    || !cycle
-                        && (f.text == f.last_result
-                            || edited_cell.is_none_or(|edited| {
-                                refs.iter().any(|&r| covers(table, edited, r))
-                            }))
-            })
-            .collect();
+        let cyclic = cyclic_formulas(&formulas);
         let cells = TableCells::new(table, &formulas);
-        let mut results: Vec<String> = formulas.iter().map(|f| f.text.clone()).collect();
+        // 값을 낼 수 없어 "잘못된 계산식"을 쓸 식.
+        let invalid: Vec<bool> = formulas
+            .iter()
+            .map(|f| f.refs.as_ref().is_some_and(|refs| refs.missing) || refers_to_itself(table, f))
+            .collect();
+        // 새로 계산한 글. 오류로 정해진 식은 먼저 적어, 그 셀을 읽는 앞쪽 식도 새 글로 계산한다.
+        let mut computed: Vec<Option<String>> = (formulas.iter().zip(&invalid))
+            .map(|(f, &invalid)| {
+                (invalid && f.refs.is_some()).then(|| INVALID_RESULT_TEXT.to_string())
+            })
+            .collect();
+        let shown = |formula: &TableFormula, new: &Option<String>| match new {
+            Some(new) if *new != formula.last_result => new.clone(),
+            _ => formula.text.clone(),
+        };
+        let mut results: Vec<String> = (formulas.iter().zip(&computed))
+            .map(|(formula, new)| shown(formula, new))
+            .collect();
         // 앞 셀이 뒤 셀의 계산식을 참조해도 바뀐 값을 쓰도록 바뀌지 않을 때까지 되풀이한다. 순환은
-        // 위에서 뺐으므로 참조 깊이만큼 돈다.
+        // 뺐으므로 참조 깊이만큼 돈다.
         for _ in 0..=formulas.len() {
             let mut changed = false;
             for (i, formula) in formulas.iter().enumerate() {
-                if !active[i] {
-                    continue;
-                }
-                if self_ref[i] {
-                    results[i] = INVALID_RESULT_TEXT.to_string();
+                if invalid[i] || cyclic[i] || formula.refs.is_none() {
                     continue;
                 }
                 let evaluated = evaluate_formula_in_table(
@@ -1141,10 +1163,13 @@ impl DocumentCore {
                     &cells.context(formula.row, formula.col),
                     &|c, r| cells.value(c, r, &formulas, &results),
                     &|c, r, dir| cells.same_direction(c, r, dir),
+                    &|c, r| cells.exists(c, r),
                 );
                 let Ok((_, text)) = result_text(evaluated, &formula.result_format) else {
                     continue;
                 };
+                computed[i] = Some(text);
+                let text = shown(formula, &computed[i]);
                 if results[i] != text {
                     results[i] = text;
                     changed = true;
@@ -1158,16 +1183,10 @@ impl DocumentCore {
         let mut changed_cells = Vec::new();
         let mut flow_changed = false;
         // 같은 셀에 다른 계산식도 있으면 뒤 문단부터 합쳐 앞 문단의 주소를 지킨다.
-        for ((formula, text), _) in formulas
-            .iter()
-            .zip(&results)
-            .zip(&active)
-            .filter(|(_, &active)| active)
-            .rev()
-        {
-            if *text == formula.text && *text == formula.last_result {
+        for (formula, text) in formulas.iter().zip(&computed).rev() {
+            let Some(text) = text.as_ref().filter(|text| **text != formula.last_result) else {
                 continue;
-            }
+            };
             if let Some(span) = formula.span {
                 if *text == formula.text {
                     continue;

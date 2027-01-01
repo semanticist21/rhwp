@@ -247,10 +247,11 @@ impl MarkIndex {
     }
 
     /// 문서에 두 번 있는 표지 묶음 수. 복사본의 표지를 지우지 않은 곳이 있으면 0이 아니다.
-    fn repeats(&self) -> usize {
+    /// 글자 묶음, 문단 끝, 개체의 차례다.
+    fn repeats(&self) -> [usize; 3] {
         let ends = self.ends_by_mark.windows(2).filter(|p| p[0].0 == p[1].0);
         let objects = self.objects.windows(2).filter(|p| p[0].0 == p[1].0);
-        self.repeated.len() + ends.count() + objects.count()
+        [self.repeated.len(), ends.count(), objects.count()]
     }
 
     fn contains(&self, mark: u64) -> bool {
@@ -756,10 +757,25 @@ impl DocumentCore {
                 captured.map_or(Value::Null, |captured| resolver.resolve(captured))
             })
             .collect();
-        if repeated > 0 {
-            self.record_diagnostic(format!("position-marks-repeated marks={repeated}"));
-        }
+        self.note_repeated_marks(repeated);
         Ok(Value::from(places).to_string())
+    }
+
+    /// 겹친 표지가 있으면 진단으로 남기고 참을 준다.
+    fn note_repeated_marks(&self, [chars, ends, objects]: [usize; 3]) -> bool {
+        let repeated = chars + ends + objects > 0;
+        if repeated {
+            self.record_diagnostic(format!(
+                "position-marks-repeated chars={chars} ends={ends} objects={objects}"
+            ));
+        }
+        repeated
+    }
+
+    /// 내용을 복사하는 편집 바로 뒤에 겹친 표지를 찾는다. 자리를 맡길 때까지 미루면 어느 편집이 겹치게 했는지 알 수 없다.
+    /// 표지를 새로 매기지 않고 읽기만 한다.
+    pub fn check_repeated_marks_native(&self) -> bool {
+        self.note_repeated_marks(MarkIndex::new(&self.document).0.repeats())
     }
 
     /// 편집하지 않고 끝나 쓰지 않을 맡긴 자리를 놓는다.
