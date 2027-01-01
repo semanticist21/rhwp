@@ -66,6 +66,7 @@ mod tac_host_end;
 pub(crate) use plain_cell_flow::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
 pub(crate) use stored_zero_origin::SavedZeroOriginWitness;
 pub(super) mod unit_diagnostics;
+pub(super) mod unwrapped_table;
 mod wrapper_cell_viewport;
 pub(super) use stored_nested_host_flow::StoredNestedHostFlow;
 
@@ -449,7 +450,8 @@ use crate::model::shape::{
 ///
 /// 화면에서 펼친 래퍼도 논리 주소의 한 단계다. 래퍼 자신의 주소(`enclosing`, 없으면
 /// 본문 `table_meta`)에서 `drawn`까지 래퍼마다 유일한 셀 `(0, 0)`과 그 문단의 첫 표
-/// 컨트롤 단계를 잇는다. 배치 분기와 `TableNode` 좌표는 계속 래퍼의 문맥을 쓴다.
+/// 컨트롤 단계를 잇는다. 배치 분기와 배치 중의 `TableNode` 주소는 래퍼의 문맥을 쓰고,
+/// 쪽을 다 짠 뒤 `unwrapped_table`이 `TableNode`에 자기 주소를 단다.
 pub(super) fn unwrapped_table_cell_ctx(
     enclosing: Option<&CellContext>,
     table_meta: Option<(usize, usize)>,
@@ -3133,7 +3135,7 @@ impl LayoutEngine {
         let height: i64 = row_heights.into_iter().flatten().sum();
         table.common.height > 0
             && height + i64::from(table.cell_spacing) * i64::from(table.row_count.saturating_sub(1))
-                > i64::from(table.common.height)
+                > table.rows_frame_height_hu()
     }
 
     /// 저장 표 개체 높이가 앞 `k`개 행 상자의 합과 같으면 그 `k`를 반환한다.
@@ -3162,7 +3164,7 @@ impl LayoutEngine {
                 }
             }
         }
-        let declared = i64::from(table.common.height);
+        let declared = table.rows_frame_height_hu();
         let spacing = i64::from(table.cell_spacing);
         let mut prefix = 0i64;
         for (index, row_height) in row_heights.iter().enumerate().take(rows - 1) {
@@ -4725,6 +4727,8 @@ impl LayoutEngine {
                         );
 
                         let first_child = col_node.children.len();
+                        let drawn_depth =
+                            enclosing_cell_ctx.as_ref().map_or(0, |ctx| ctx.path.len());
                         let in_wrapper = self.in_table_wrapper.replace(true);
                         let y_end = self.layout_table_with_wrapper_margin(
                             tree,
@@ -4766,9 +4770,9 @@ impl LayoutEngine {
                         // 펼침은 셀의 물리 경계를 지우지 않는다. 흐름에 참여하는 자식은
                         // 부모 셀의 영역을 소비하고, 제한 없는 자식은 기존 원점을 유지한다.
                         // 쪽 조각은 별도의 컷이 클리핑 영역을 소유한다.
-                        if nested_split.is_none()
-                            && (nested.common.treat_as_char || nested.common.flow_with_text)
-                        {
+                        let has_viewport = nested_split.is_none()
+                            && (nested.common.treat_as_char || nested.common.flow_with_text);
+                        if has_viewport {
                             wrapper_cell_viewport::retain(
                                 tree,
                                 col_node,
@@ -4782,6 +4786,19 @@ impl LayoutEngine {
                                 ),
                             );
                         }
+                        unwrapped_table::mark(
+                            &mut col_node.children[first_child..],
+                            table,
+                            table_meta,
+                            drawn_depth,
+                            BoundingBox::new(
+                                outer_x_for_box,
+                                outer_y,
+                                outer_w_for_box,
+                                wrapper_frame.border_height(child_height),
+                            ),
+                            has_viewport,
+                        );
                         if let Some(bs_borders) = outer_border_meta {
                             let outer_h_actual = wrapper_frame.border_height(child_height);
                             if outer_h_actual > 0.0 {
@@ -6182,7 +6199,7 @@ impl LayoutEngine {
             + i64::from(previous.line_height)
             + i64::from(padding.top)
             + i64::from(padding.bottom);
-        let declared_frame = i64::from(table.common.height);
+        let declared_frame = table.rows_frame_height_hu();
         if (frame_end - declared_frame).abs() <= 2 {
             return true;
         }
@@ -23361,7 +23378,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             if !previous_unit.empty_spacer
                 || !next_unit.empty_spacer
                 || table.common.height == 0
-                || (i64::from(table.common.height) - frame_end).abs() > 2
+                || (table.rows_frame_height_hu() - frame_end).abs() > 2
             {
                 return None;
             }
@@ -23410,7 +23427,9 @@ content_cell_y + pad_top + match cell.vertical_align {
                 .map(|row| self.row_cut_content_height(table, row, &[], &[], styles))
                 .sum::<f64>()
                 + hwpunit_to_px(table.cell_spacing as i32, self.dpi) * f64::from(cell.row);
-            if (before + prefix - hwpunit_to_px(table.common.height as i32, self.dpi)).abs() > 0.5
+            if (before + prefix - hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi))
+                .abs()
+                > 0.5
                 || table
                     .cells
                     .iter()
@@ -24537,7 +24556,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     + i64::from(padding.bottom);
                                 if table.common.height == 0
                                     || cell.row == 0
-                                    || visible_end > i64::from(table.common.height)
+                                    || visible_end > table.rows_frame_height_hu()
                                 {
                                     return 0.0;
                                 }
@@ -24916,7 +24935,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             return trim;
         }
 
-        let declared_box = hwpunit_to_px(signed_hwpunit(table.common.height), self.dpi);
+        let declared_box = hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi);
         if declared_box <= 0.0 {
             return 0.0;
         }
@@ -25982,7 +26001,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                         || para.line_segs.iter().any(|line| line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0))
                     || units.iter().any(|unit| unit.page_frame_reset_before)
                     || before + units.iter().map(|unit| unit.height).sum::<f64>() + top + bottom
-                        > hwpunit_to_px(table.common.height as i32, self.dpi)
+                        > hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi)
             }))
             || table.cells.iter().any(|cell| cell.dirty_flag || cell.paragraphs.iter().any(|p|
                 p.stored_text_partition_is_dirty() || p.cell_format_vpos_dirty))
@@ -26032,7 +26051,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             .map(|height| i64::from(*height))
             .sum::<i64>()
             + spacing * row as i64;
-        let declared = i64::from(table.common.height);
+        let declared = table.rows_frame_height_hu();
         let total: i64 = rows.iter().map(|height| i64::from(*height)).sum::<i64>()
             + spacing * rows.len().saturating_sub(1) as i64;
         if declared >= total || declared <= before || declared >= before + i64::from(rows[row]) {
@@ -27719,7 +27738,7 @@ content_cell_y + pad_top + match cell.vertical_align {
         );
         let spacing = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
         let first = rows[..cut.end_row].iter().sum::<f64>() + spacing * (cut.end_row - 1) as f64;
-        let minimum = hwpunit_to_px(table.common.height as i32, self.dpi);
+        let minimum = hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi);
         let total = rows.iter().sum::<f64>() + spacing * rows.len().saturating_sub(1) as f64;
         if minimum <= first || minimum >= total {
             return None;

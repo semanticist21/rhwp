@@ -997,14 +997,7 @@ impl DocumentCore {
     ) -> usize {
         let insert_idx =
             crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
-        // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.
-        paragraph.align_ctrl_data_records();
-        paragraph.controls.insert(insert_idx, control);
-        paragraph.ctrl_data_records.insert(insert_idx, None);
-        paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-        paragraph.char_count += 8;
-        paragraph.control_mask |= 1u32 << 11;
-        paragraph.has_para_text = true;
+        paragraph.insert_control(insert_idx, char_offset, control);
         insert_idx
     }
 }

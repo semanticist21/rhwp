@@ -4917,6 +4917,12 @@ impl DocumentCore {
         control_idx: usize,
         cells: &[(usize, usize)],
     ) {
+        if cells.is_empty() {
+            return;
+        }
+        // 줄이 새 폭으로 나뉘었으므로 저장한 표 높이와 쪽 나눔 자리는 옛 줄의 것이다. 그 높이에 맞춰 행을 줄이면
+        // 늘어난 마지막 줄이 칸에서 잘린다. 본문 표가 아니면 표시할 것이 없다.
+        let _ = self.mark_table_text_reflowed_after_edit(section_idx, parent_para_idx, control_idx);
         self.reflow_table_cell_paragraphs_impl(
             section_idx,
             parent_para_idx,

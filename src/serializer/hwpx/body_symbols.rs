@@ -54,9 +54,7 @@ impl BodySymbolExpansion {
         }
         para.text = para.text.chars().map(|c| body_symbol(c, true)).collect();
         para.char_count = self.project(para.char_count);
-        for offset in &mut para.char_offsets {
-            *offset = self.project(*offset);
-        }
+        para.each_stream_pos(|pos| *pos = self.project(*pos));
         for shape in &mut para.char_shapes {
             shape.start_pos = self.project(shape.start_pos);
         }

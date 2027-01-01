@@ -129,6 +129,13 @@ impl OriginalFormat {
         }
         *self = out;
     }
+    /// 나눴던 링크를 다시 이은 길이 `len`에 맞춘다. 뒤쪽 `right` 글자 앞에서 늘거나 준 만큼 고친다.
+    pub fn mend(&mut self, len: usize, right: usize) {
+        let old: usize = self.runs.iter().map(|r| r.len).sum();
+        if right <= old.min(len) {
+            self.replace(old.min(len) - right, old - right, len.saturating_sub(old));
+        }
+    }
     pub fn repeat_first(&mut self, count: usize) {
         if let Some(r) = self.runs.first().cloned() {
             self.runs = vec![Run { len: count, ..r }];

@@ -8,14 +8,12 @@
 //! `FIELD_BEGIN → FIELD_END → 개체` 가 되어 누름틀이 비고, 한글 2022 는 빈 누름틀 자리에
 //! 안내문("이곳을 마우스로 누르고 내용을 입력하세요.")을 본문으로 렌더한다.
 //!
-//! 파서는 이 경우를 위해 `FieldRange::inner_slot_count`(필드 안 컨트롤 슬롯 수)를 채워
-//! 두는데, HWPX 직렬화기(`serializer/hwpx/section.rs`)만 이를 읽고 HWP5 직렬화기는 읽지
-//! 않았다. 수정은 후행 `FIELD_END` 를 `control_idx + inner_slot_count` 뒤에서 닫아 개체를
-//! 필드 안에 남긴다 — HWPX 축과 동형이다.
+//! 파서는 끝 표지의 스트림 위치(`FieldRange::end_pos`)를 남기고 두 직렬화기는 그 위치에서 필드를
+//! 닫는다.
 //!
 //! 계약: HWPX → HWP5 저장 후 재파싱하면, 표를 감싼 누름틀의 `FieldRange` 가 그 표 컨트롤
-//! 슬롯을 자기 범위 안에 품어야 한다(`inner_slot_count >= 1`). 버그 상태에서는 표가 필드
-//! 밖으로 밀려 `inner_slot_count == 0` 이 된다.
+//! 슬롯을 자기 범위 안에 품어야 한다(`controls_within`). 버그 상태에서는 표가 필드
+//! 밖으로 밀린다.
 //!
 //! 재현 표본은 `samples/issue5162_field_wraps_table.hwpx` — 표 하나를 `CLICK_HERE`
 //! 누름틀로 감싼 최소 문서다. 재현 절차는 `tools/issue5162_field_wraps_table.py`.
@@ -60,17 +58,14 @@ fn hwp5_field_wraps_its_table_slot() {
 
     // 그 표를 자기 슬롯 범위 안에 품는 FieldRange 가 있어야 한다.
     // 버그(FIELD_END 를 개체 앞에 방출)면 필드가 0길이로 비어 표가 범위 밖으로 밀린다.
-    let wraps = para
-        .field_ranges
-        .iter()
-        .any(|fr| fr.control_idx < table_idx && table_idx <= fr.control_idx + fr.inner_slot_count);
+    let wraps = (0..para.field_ranges.len()).any(|i| para.controls_within(i).contains(&table_idx));
 
     assert!(
         wraps,
         "표(ctrl[{table_idx}])를 감싼 누름틀이 없다 — field_ranges={:?} (FIELD_END 가 개체 앞에 찍혀 누름틀이 빈 #5162 회귀)",
         para.field_ranges
             .iter()
-            .map(|fr| (fr.control_idx, fr.start_char_idx, fr.end_char_idx, fr.inner_slot_count))
+            .map(|fr| (fr.control_idx, fr.start_char_idx, fr.end_char_idx, fr.end_pos))
             .collect::<Vec<_>>()
     );
 }

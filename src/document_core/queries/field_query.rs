@@ -4,9 +4,9 @@
 
 use crate::document_core::{DocumentCore, TABLE_CAPTION_CELL_SENTINEL};
 use crate::error::HwpError;
-use crate::model::control::{Control, Field, FieldType};
+use crate::model::control::{Control, Field, FieldType, CTRL_CHAR_CODE_UNITS};
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::{FieldRange, Paragraph};
+use crate::model::paragraph::{FieldRange, Paragraph, StreamFault, StreamSlot};
 use crate::parser::tags;
 
 pub(crate) fn bookmark_path(name: &str) -> String {
@@ -3058,7 +3058,8 @@ fn para_at_location<'a>(core: &'a DocumentCore, location: &FieldLocation) -> Opt
 
 fn field_range_bounds(core: &DocumentCore, fi: &FieldInfo) -> Option<(usize, usize, String)> {
     let para = para_at_location(core, &fi.location)?;
-    let Some(range) = para.field_ranges.get(fi.field_range_index) else {
+    let index = fi.field_range_index;
+    let Some(range) = para.field_ranges.get(index) else {
         // 다른 문단에서 닫히는 누름틀은 시작 자리부터 이 문단 끝까지다.
         if fi.field_range_index == usize::MAX {
             let start = *para.control_edit_positions().get(fi.control_index?)?;
@@ -3069,7 +3070,7 @@ fn field_range_bounds(core: &DocumentCore, fi: &FieldInfo) -> Option<(usize, usi
     // 개체만 품은 메모와 블록 책갈피는 지울 범위 안팎을 가르는 데 논리 자리가 필요하다.
     let logical = if fi.field.is_memo() || fi.field.field_type == FieldType::Bookmark {
         let (start, end) =
-            super::field_slots::field_range_points(para, fi.location.para_index, range);
+            super::field_slots::field_range_points(para, fi.location.para_index, index);
         format!(
             r#","startLogical":{},"endLogical":{}"#,
             start.logical, end.logical
@@ -3555,42 +3556,8 @@ pub(crate) fn insert_field_in_para(
     let gaps = raw_slot_gaps(para)?;
     // 새 BEGIN·END는 시작 글자 바로 앞, 그 갭의 끝에 놓인다. 거기서 시작하는 보호 필드보다는 앞이다.
     let (insert_pos, insert_idx) = super::field_slots::slot_before_protection(para, start, start)
-        .unwrap_or_else(|| (gaps[start].1, control_index_at_gap_end(para, &gaps, start)));
-
-    for range in &mut para.field_ranges {
-        if range.control_idx >= insert_idx {
-            range.control_idx += 1;
-        }
-    }
-
-    para.controls.insert(insert_idx, Control::Field(field));
-    if para.ctrl_data_records.len() < insert_idx {
-        para.ctrl_data_records.resize(insert_idx, None);
-    }
-    para.ctrl_data_records.insert(insert_idx, None);
-
-    let new_range = FieldRange {
-        start_char_idx: start,
-        end_char_idx: start,
-        control_idx: insert_idx,
-        ..Default::default()
-    };
-    let range_idx = para
-        .field_ranges
-        .iter()
-        .position(|range| {
-            range.start_char_idx > start
-                || (range.start_char_idx == start && range.control_idx > insert_idx)
-        })
-        .unwrap_or(para.field_ranges.len());
-    para.field_ranges.insert(range_idx, new_range);
-    for offset in &mut para.char_offsets[start..] {
-        *offset += 16;
-    }
-    para.shift_position_metadata_for_stream_insertion(insert_pos, 16);
-    // 문단 끝 표시 앞까지의 슬롯과 글자에 새 슬롯 16유닛, 끝 표시 1유닛을 더한다.
-    para.char_count = gaps[text_len].1 + 16 + 1;
-    para.invalidate_layout_inputs();
+        .unwrap_or_else(|| (gaps[start].1, para.controls_through(start)));
+    para.insert_field(insert_idx, insert_pos, insert_pos, field);
 
     Ok((start, insert_idx))
 }
@@ -3647,97 +3614,27 @@ pub(crate) fn remove_field_control_in_para(
             .ok_or_else(invalid_raw_slots)
     };
     // 지울 내용 안에 든 필드(겹친 누름틀·코드)도 함께 지운다. 안쪽 필드의 BEGIN은 바깥 BEGIN
-    // 뒤라 컨트롤 번호가 크다. 범위 끝 자리의 빈 필드는 END 순서를 알 수 없어 바깥 이웃으로 둔다.
+    // 뒤라 컨트롤 번호가 크고 END는 바깥 END 앞이다.
     loop {
         let outer = &para.field_ranges[range_of(para)?];
-        let (start, end) = (outer.start_char_idx, outer.end_char_idx);
         let Some(inner) = para
             .field_ranges
             .iter()
-            .find(|range| {
-                range.control_idx > control_idx
-                    && start <= range.start_char_idx
-                    && range.start_char_idx < end
-                    && range.end_char_idx <= end
-            })
+            .find(|range| range.control_idx > control_idx && range.end_pos < outer.end_pos)
             .map(|range| range.control_idx)
         else {
             break;
         };
         remove_field_control_in_para(para, inner)?;
     }
-    let gaps = raw_slot_gaps(para)?;
-    let range_idx = range_of(para)?;
-    let (start, end) = (
-        para.field_ranges[range_idx].start_char_idx,
-        para.field_ranges[range_idx].end_char_idx,
-    );
-    // 내용 글자를 지우면 BEGIN이 있는 시작 갭과 END가 있는 끝 갭이 하나로 합쳐진다. 갭 안의
-    // 순서는 원본이 남기지 않으므로 삽입과 같이 합친 갭의 끝에서 두 슬롯을 뺀다. 내용 안 자동
-    // 번호의 자리표는 번호 컨트롤째 지우므로 그 8유닛도 내용이다.
-    let chars: Vec<char> = para.text.chars().collect();
-    let content: u32 = (start..end)
-        .map(|idx| match chars[idx] {
-            ' ' if gaps[idx + 1].0 == para.char_offsets[idx] => 8,
-            '\t' => 8,
-            ch => ch.len_utf16() as u32,
-        })
-        .sum();
-    let merged = gaps[end].1 - gaps[start].0 - content;
-    let para_end = gaps[gaps.len() - 1].1 - content - 16;
-
-    para.field_ranges.remove(range_idx);
-    if end > start {
-        para.delete_text_at_removing_owned_controls(start, end - start);
+    raw_slot_gaps(para)?;
+    let range = &para.field_ranges[range_of(para)?];
+    let (start, end) = (range.start_char_idx, range.end_char_idx);
+    if !para.unwrap_field_control(control_idx) {
+        return Err(invalid_raw_slots());
     }
-    let slots = gaps[start].0 + merged - 16;
-    let shift = |position: &mut u32| {
-        if *position > slots {
-            *position = position.saturating_sub(16).max(slots);
-        }
-    };
-    for position in &mut para.char_offsets {
-        shift(position);
-    }
-    for shape in &mut para.char_shapes {
-        shift(&mut shape.start_pos);
-    }
-    for range in &mut para.range_tags {
-        shift(&mut range.start);
-        shift(&mut range.end);
-    }
-    for mark in &mut para.markpen_marks {
-        if let Some(position) = &mut mark.utf16_pos {
-            shift(position);
-        }
-    }
-    if let Some(tracking) = &mut para.tracking {
-        tracking.delete(slots, slots + 16);
-    }
-    para.char_count = para_end + 1;
-    // 슬롯 자리에서 시작하던 글자모양이 뒤 글자 경계와 겹치면 뒤 글자에 쓰이던 것을 남긴다.
-    let shapes = std::mem::take(&mut para.char_shapes);
-    for shape in shapes {
-        if para
-            .char_shapes
-            .last()
-            .is_some_and(|last| last.start_pos == shape.start_pos)
-        {
-            para.char_shapes.pop();
-        }
-        para.char_shapes.push(shape);
-    }
-    para.invalidate_layout_inputs();
-
-    para.controls.remove(control_idx);
-    if control_idx < para.ctrl_data_records.len() {
-        para.ctrl_data_records.remove(control_idx);
-    }
-    for range in &mut para.field_ranges {
-        if range.control_idx > control_idx {
-            range.control_idx -= 1;
-        }
-    }
+    // 내용 안 자동 번호의 자리표는 번호 컨트롤째 지운다.
+    para.delete_text_at_removing_owned_controls(start, end - start);
     para.forget_para_text_if_emptied();
     Ok(control_idx)
 }
@@ -3748,32 +3645,33 @@ fn invalid_raw_slots() -> HwpError {
 
 /// 글자 앞 갭마다 원시 `(시작, 끝)` 위치를 돌려준다. 마지막 갭은 문단 끝 표시 앞이다.
 ///
-/// 갭은 8유닛 슬롯(컨트롤·FIELD_END·제목 차례 표시·고아 FIELD_END)으로만 채워지고, 누름틀
-/// BEGIN은 시작 갭에, END는 끝 갭에 있어야 한다. 자동 번호(와 옛 저장본의 새 번호)의 자리표
-/// 공백은 그 자체가 8유닛 컨트롤 슬롯이라 그 뒤 글자 앞 갭에 든 슬롯으로 센다. 갭마다 거기까지의
-/// 슬롯 수가 이 배치와 맞지 않으면 위치를 추정하지 않고 오류를 낸다.
+/// 갭은 8유닛 자리(컨트롤·필드 끝·제목 차례 표시)로만 채워진다. 자동 번호의 자리표 공백은 그 자체가 8유닛이라
+/// 다음 갭은 그 뒤에서 시작한다. 자리가 글자와 맞지 않는 문단이면 위치를 추정하지 않고 오류를 낸다.
 pub(crate) fn raw_slot_gaps(para: &Paragraph) -> Result<Vec<(u32, u32)>, HwpError> {
-    // 자동 번호 자리표 글자 자리. 자리표 공백은 그 자체가 8유닛이라 다음 글자까지 8의 배수만큼 떨어지고,
-    // 일반 공백은 1 + 8k만큼 떨어진다. 마지막 글자는 다음 글자가 없어 남은 자동 번호 수로 가린다(합성
-    // 문단의 char_count는 믿지 않는다). 새 번호는 한컴처럼 0x15 슬롯이면 자리표가 없고, 옛 저장본의
-    // 0x12 슬롯이면 자리표가 있다.
-    let count = |kind: fn(&Control) -> bool| para.controls.iter().filter(|c| kind(c)).count();
-    let auto_numbers = count(|c| matches!(c, Control::AutoNumber(_)));
-    let new_numbers = count(|c| matches!(c, Control::NewNumber(_)));
-    let chars: Vec<char> = para.text.chars().collect();
-    let mut placeholders = std::collections::HashSet::new();
-    for (idx, pair) in para.char_offsets.windows(2).enumerate() {
-        let gap = pair[1].saturating_sub(pair[0]);
-        if chars.get(idx) == Some(&' ') && gap >= 8 && gap % 8 == 0 {
-            placeholders.insert(idx);
-        }
+    let mut faults = Vec::new();
+    let slots = para.stream_slots(&mut faults);
+    let last = para.char_offsets.last().copied().unwrap_or(0);
+    // 마지막 글자 뒤의 빈 자리는 char_count에서만 나온다. 합성 문단은 그 값이 어긋나 있기도 하다.
+    let misplaced = faults.iter().any(|fault| match *fault {
+        StreamFault::Overlap(_) => true,
+        StreamFault::Hole(at, _) => at < last,
+        StreamFault::NoRoom(_) => false,
+    });
+    let mut owned = vec![false; para.text.chars().count()];
+    for slot in slots.iter().filter(|slot| slot.owns_char) {
+        owned[slot.char_idx] = true;
     }
-    if placeholders.len() < auto_numbers && chars.last() == Some(&' ') {
-        placeholders.insert(chars.len() - 1);
-    }
-    if !(auto_numbers..=auto_numbers + new_numbers).contains(&placeholders.len())
+    let numbers = slots.iter().any(|e| {
+        let StreamSlot::Control(ci) = e.slot else {
+            return false;
+        };
+        !e.owns_char && matches!(para.controls[ci], Control::AutoNumber(_))
+    });
+    if misplaced
+        || numbers
+        || para.stream_disagreement().is_some()
         || para.text.contains('\u{fffc}')
-        || para.char_offsets.len() != chars.len()
+        || para.char_offsets.len() != para.text.chars().count()
         // 옛 HWP3 하이퍼링크는 글자 축이 원시 슬롯과 맞지 않는 합성 문단에만 있다.
         || para
             .controls
@@ -3783,200 +3681,18 @@ pub(crate) fn raw_slot_gaps(para: &Paragraph) -> Result<Vec<(u32, u32)>, HwpErro
         return Err(invalid_raw_slots());
     }
     let mut gaps = Vec::with_capacity(para.char_offsets.len() + 1);
-    let mut end = 0u32;
-    let mut inner = 0;
-    for (idx, (&offset, &ch)) in para.char_offsets.iter().zip(&chars).enumerate() {
-        let units = offset
-            .checked_sub(end)
-            .filter(|units| units % 8 == 0)
-            .ok_or_else(invalid_raw_slots)?;
-        inner += (units / 8) as usize;
-        gaps.push((end, offset));
-        // 자동 번호 자리표는 다음 갭의 첫 슬롯이다.
-        end = if placeholders.contains(&idx) {
-            offset
-        } else {
-            offset + if ch == '\t' { 8 } else { ch.len_utf16() as u32 }
-        };
-    }
-    // 문단 끝 갭에는 남은 슬롯이 온다. 합성 문단은 char_count가 어긋나 있기도 해서 쓰지 않는다.
-    let ranges = &para.field_ranges;
-    let tail = (para.controls.len() + ranges.len() + hidden_slots_through(para, chars.len()))
-        .checked_sub(inner)
-        .ok_or_else(invalid_raw_slots)?;
-    gaps.push((end, end + 8 * tail as u32));
-    let mut slots = 0;
-    let mut placed = 0;
-    for (gap, &(start, end)) in gaps.iter().enumerate() {
-        slots += ((end - start) / 8) as usize;
-        // 여기까지 온 슬롯에서 끝난 누름틀의 END와 숨은 슬롯을 뺀 컨트롤 수는 줄지 않고, 시작한
-        // 누름틀의 BEGIN을 모두 포함하며, 아직 시작하지 않은 누름틀의 BEGIN은 포함하지 않아야 한다.
-        let begun = ranges
-            .iter()
-            .filter(|range| range.start_char_idx <= gap)
-            .map(|range| range.control_idx + 1)
-            .max()
-            .unwrap_or(0);
-        let before_next = ranges
-            .iter()
-            .filter(|range| range.start_char_idx > gap)
-            .map(|range| range.control_idx)
-            .min()
-            .unwrap_or(para.controls.len());
-        placed = slots
-            .checked_sub(non_control_slots_through(para, gap))
-            .filter(|&controls| controls >= placed && (begun..=before_next).contains(&controls))
-            .ok_or_else(invalid_raw_slots)?;
-    }
-    Ok(gaps)
-}
-
-/// 글자 `gap` 앞 갭까지 놓인 숨은 슬롯(제목 차례 표시·고아 FIELD_END) 수. 컨트롤도 필드 범위도 아니다.
-fn hidden_slots_through(para: &Paragraph, gap: usize) -> usize {
-    para.title_marks
-        .iter()
-        .filter(|mark| mark.char_idx <= gap)
-        .count()
-        + para
-            .orphan_field_ends
-            .iter()
-            .filter(|end| end.char_idx <= gap)
-            .count()
-}
-
-/// 글자 `gap` 앞 갭까지 놓인 컨트롤 아닌 슬롯(끝난 필드의 END와 숨은 슬롯) 수.
-fn non_control_slots_through(para: &Paragraph, gap: usize) -> usize {
-    para.field_ranges
-        .iter()
-        .filter(|range| range.end_char_idx <= gap)
-        .count()
-        + hidden_slots_through(para, gap)
-}
-
-/// [`raw_slot_gaps`]의 `gap` 갭 끝에 새 컨트롤을 넣을 때의 컨트롤 번호. 거기까지의 슬롯에서 컨트롤
-/// 아닌 슬롯을 뺀 수다.
-pub(crate) fn control_index_at_gap_end(para: &Paragraph, gaps: &[(u32, u32)], gap: usize) -> usize {
-    gaps[..=gap]
-        .iter()
-        .map(|&(gap_start, gap_end)| ((gap_end - gap_start) / 8) as usize)
-        .sum::<usize>()
-        - non_control_slots_through(para, gap)
-}
-
-/// 글을 넣은 뒤에도 삽입 전 FIELD_END의 실제 슬롯을 제외한 개체 자리를 읽는다.
-pub(crate) fn insert_text_with_control_positions(
-    para: &mut Paragraph,
-    char_offset: usize,
-    text: &str,
-    after_inline_control: bool,
-) -> Vec<usize> {
-    if para.field_ranges.is_empty() {
-        para.insert_text_at_caret(char_offset, text, after_inline_control);
-        return Vec::new();
-    }
-    if text.is_empty() {
-        return para.control_edit_positions();
-    }
-    let offset = char_offset.min(para.text.chars().count());
-    let inserted = text.chars().count();
-    let ends: Vec<_> = para
-        .field_ranges
-        .iter()
-        .map(|range| {
-            let gap_end = para
-                .char_offsets
-                .get(range.end_char_idx)
-                .copied()
-                .unwrap_or_else(|| para.char_count.saturating_sub(1));
-            (range.end_char_idx, gap_end)
-        })
-        .collect();
-    para.insert_text_at_caret(char_offset, text, after_inline_control);
-    let insert_pos = para.char_offsets[offset];
-    para.control_text_positions_with_field_end_count(|index| {
-        ends.iter()
-            .filter(|&&(end, gap_end)| {
-                // 원시 삽입점이 END 갭 앞이면 슬롯도 새 글 뒤로 밀린다.
-                // 갭 뒤 입력은 FIELD_END를 그대로 두므로 새 범위로 갭을 읽지 않는다.
-                let moved = end
-                    + if end > offset || (end == offset && insert_pos < gap_end) {
-                        inserted
-                    } else {
-                        0
-                    };
-                moved == index
-            })
-            .count()
-    })
-}
-
-/// 필드 범위와 원래 컨트롤 위치로 문단의 원시 슬롯을 다시 만든다.
-pub(crate) fn rebuild_char_offsets(para: &mut Paragraph) {
-    let positions = para.control_edit_positions();
-    rebuild_char_offsets_at_positions(para, &positions);
-}
-
-/// 경계 입력의 필드 소속을 고치기 전에 확보한 개체 위치를 함께 보존한다.
-///
-/// FIELD_END는 컨트롤이 아니므로 바뀐 필드 범위로 원래 갭을 읽으면 뒤 개체의
-/// 자리를 가로챌 수 있다. 호출부가 범위 보정 전 위치를 넘기고 필드 슬롯만 다시 놓는다.
-pub(crate) fn rebuild_char_offsets_at_positions(para: &mut Paragraph, positions: &[usize]) {
-    let chars: Vec<char> = para.text.chars().collect();
-    let text_len = chars.len();
-    let mut slots = vec![0u32; text_len + 1];
-    let mut number_placeholders = vec![false; text_len];
-    for (control_idx, position) in positions.iter().enumerate() {
-        if !para
-            .field_ranges
-            .iter()
-            .any(|range| range.control_idx == control_idx)
-        {
-            let position = (*position).min(text_len);
-            let number = matches!(
-                para.controls.get(control_idx),
-                Some(Control::AutoNumber(_) | Control::NewNumber(_))
-            );
-            let raw_width = para.char_offsets.get(position).map(|&start| {
-                para.char_offsets
-                    .get(position + 1)
-                    .copied()
-                    .unwrap_or_else(|| para.char_count.saturating_sub(1))
-                    .saturating_sub(start)
-            });
-            // HWP 번호 공백은 그 자체가 슬롯이고, HWPX 새 번호는 별도 갭이다.
-            if number
-                && chars.get(position) == Some(&' ')
-                && raw_width.is_some_and(|width| width >= 8 && width.is_multiple_of(8))
-            {
-                number_placeholders[position] = true;
+    let mut start = 0;
+    for (idx, (&offset, ch)) in para.char_offsets.iter().zip(para.text.chars()).enumerate() {
+        gaps.push((start, offset));
+        start = offset
+            + if owned[idx] {
+                CTRL_CHAR_CODE_UNITS
             } else {
-                slots[position] += 1;
-            }
-        }
+                Paragraph::char_stream_len(ch)
+            };
     }
-    for range in &para.field_ranges {
-        slots[range.start_char_idx.min(text_len)] += 1;
-        slots[range.end_char_idx.min(text_len)] += 1;
-    }
-    for end in &para.orphan_field_ends {
-        slots[end.char_idx.min(text_len)] += 1;
-    }
-    for mark in &para.title_marks {
-        slots[mark.char_idx.min(text_len)] += 1;
-    }
-    let mut offset = 0;
-    let mut offsets = Vec::with_capacity(text_len);
-    for (index, ch) in chars.into_iter().enumerate() {
-        offset += slots[index] * 8;
-        offsets.push(offset);
-        offset += if number_placeholders[index] {
-            8
-        } else {
-            Paragraph::char_stream_len(ch)
-        };
-    }
-    para.char_count = offset + slots[text_len] * 8 + 1;
-    para.char_offsets = offsets;
+    gaps.push((start, para.stream_len()));
+    Ok(gaps)
 }
 
 /// 문자열을 JSON 이스케이프한다.
@@ -4041,9 +3757,10 @@ mod tests {
                 start_char_idx: 3,
                 end_char_idx: 5,
                 control_idx: 1,
+                end_pos: 21,
                 ..Default::default()
             }],
-            char_count: 21,
+            char_count: 30,
             char_offsets: vec![8, 9, 10, 19, 20],
             ..Default::default()
         }

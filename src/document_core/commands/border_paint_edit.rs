@@ -66,22 +66,9 @@ pub(super) fn without(p: &Paragraph, remove: &[usize], updates: &[(usize, u8, bo
     for &(i, mask, outside) in updates {
         keep_sides(&mut after.controls[i], mask, outside).expect("validated remaining source role");
     }
-    let mut positions = after.logical_control_positions();
     for &i in remove.iter().rev() {
-        after.controls.remove(i);
-        if i < after.ctrl_data_records.len() {
-            after.ctrl_data_records.remove(i);
-        }
-        if i < positions.len() {
-            positions.remove(i);
-        }
-        for f in &mut after.field_ranges {
-            if f.control_idx > i {
-                f.control_idx -= 1;
-            }
-        }
+        after.remove_control(i);
     }
-    after.rebuild_char_offsets(&positions);
     after
 }
 fn mask_of(sides: [bool; 4]) -> u8 {

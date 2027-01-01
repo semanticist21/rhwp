@@ -1331,8 +1331,8 @@ mod tests {
         let mut section = crate::model::document::Section::default();
         let mut para = crate::model::paragraph::Paragraph::default();
         para.text = "ACB".to_string();
-        para.char_offsets = vec![0, 9, 18];
-        para.char_count = 20;
+        para.char_offsets = vec![8, 17, 26];
+        para.char_count = 28;
         para.controls.push(Control::ColumnDef(ColumnDef::default()));
         para.controls.push(Control::Table(Box::default()));
         para.controls.push(Control::Equation(Box::new(Equation {
@@ -1714,6 +1714,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 1,
             control_idx: 2,
+            end_pos: 33,
             ..Default::default()
         }];
         section.paragraphs.push(p);

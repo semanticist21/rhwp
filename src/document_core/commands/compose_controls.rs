@@ -209,13 +209,7 @@ impl DocumentCore {
         let paragraph = self.compose_paragraph_mut(host)?;
         let insert_idx =
             crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
-        paragraph.align_ctrl_data_records();
-        paragraph.controls.insert(insert_idx, control);
-        paragraph.ctrl_data_records.insert(insert_idx, None);
-        paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-        paragraph.char_count += 8;
-        paragraph.control_mask |= 1u32 << 0x0017;
-        paragraph.has_para_text = true;
+        paragraph.insert_control(insert_idx, char_offset, control);
         paragraph.invalidate_stored_text_partition();
         if let ComposeHost::Body { sec, para } = host {
             self.shift_active_field_for_control_insert(sec, para, insert_idx);

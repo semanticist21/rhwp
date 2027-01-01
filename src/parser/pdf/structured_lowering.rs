@@ -2223,8 +2223,7 @@ fn prepend_cell_paint(
         .checked_add(paint.len())
         .ok_or("PDF cell control count overflow")?;
     let maximum = chars.max(4);
-    // logical_control_positions: two control indices and a char projection.
-    // rebuild_char_offsets: chars, old/new offsets, gap counts and shifts.
+    // An upper bound of the temporary arrays the common slot producer fills.
     // Four times the final length covers geometrically grown primitive buffers;
     // these are cumulative work reservations, not allocator/RSS measurements.
     allocation

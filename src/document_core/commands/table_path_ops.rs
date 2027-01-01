@@ -1182,7 +1182,18 @@ impl DocumentCore {
         };
         let needs = match axis {
             CellSizeAxis::Width => Vec::new(),
-            CellSizeAxis::Height => self.block_content_floors(table, block),
+            CellSizeAxis::Height => {
+                let mut needs = self.block_content_floors(table, block);
+                self.count_split_cells_by_pieces(
+                    section_idx,
+                    parent_para_idx,
+                    path,
+                    table,
+                    bounds.as_deref().unwrap_or_default(),
+                    &mut needs,
+                )?;
+                needs
+            }
         };
         let mut changed = table.clone();
         let Some((moved_to, _)) = changed

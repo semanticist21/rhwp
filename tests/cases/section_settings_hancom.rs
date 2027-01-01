@@ -189,6 +189,32 @@ fn hwp_page_start_bits_follow_hancom() {
     assert_eq!(page_numbers(&reopened), [1, 2, 3, 4]);
 }
 
+/// 한컴은 구역 정의 뒤의 내용을 글자 모양이 같아도 새 run에 쓴다. 단 정의가 앞에 온 구역도 같다.
+#[test]
+fn content_after_a_section_head_starts_a_new_run() {
+    use std::io::Read;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/hwpx/exam_social.hwpx");
+    let source = std::fs::read(path).unwrap();
+    let saved = (DocumentCore::from_bytes(&source).unwrap())
+        .export_hwpx_native()
+        .unwrap();
+    for bytes in [source, saved] {
+        let mut package = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        for section in ["Contents/section0.xml", "Contents/section1.xml"] {
+            let mut xml = String::new();
+            let mut part = package.by_name(section).unwrap();
+            part.read_to_string(&mut xml).unwrap();
+            let (before, after) = xml.split_once("</hp:secPr>").unwrap();
+            assert!(before.contains("<hp:colPr "), "{section}");
+            assert!(
+                after.starts_with(r#"</hp:run><hp:run charPrIDRef="3">"#),
+                "{section}: {:.80}",
+                after
+            );
+        }
+    }
+}
+
 /// 시험 문서의 첫 구역만 고친 HWPX 바이트.
 fn with_first_section(edit: impl Fn(&str) -> String) -> Vec<u8> {
     use std::io::{Read, Write};

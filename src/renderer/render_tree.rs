@@ -202,6 +202,12 @@ pub struct RenderNode {
     /// 표 배경의 축별 원본 참조가 본문 단인지 보존한다. 배치 좌표는 바꾸지 않는다.
     #[serde(skip)]
     pub(crate) print_table_column_axes: Option<[bool; 2]>,
+    /// 이 표를 그리며 펼친 투명 1×1 래퍼. 안쪽 래퍼부터 적는다. 배치하는 동안 표는 바깥 래퍼의 주소를 쓴다.
+    #[serde(skip)]
+    pub(crate) unwrapped: Vec<super::layout::UnwrappedTable>,
+    /// 펼친 래퍼 표와 그 칸. 주소와 상자만 있고 그리는 것이 없으며, 안쪽 표의 그리기 기준도 바꾸지 않는다.
+    #[serde(skip)]
+    pub(crate) transparent_wrapper: bool,
     /// 원본 Picture가 글자처럼 취급되는지 보존한다. wrap 값으로 추측하지 않는다.
     #[serde(skip)]
     pub(crate) source_inline_picture: bool,
@@ -289,6 +295,7 @@ impl RenderNode {
             cell_shape_edit_source: self.cell_shape_edit_source.clone(),
             container_path: self.container_path.clone(),
             equation_owner: self.equation_owner.clone(),
+            unwrapped: self.unwrapped.clone(),
             ..*self
         }
     }
@@ -335,6 +342,8 @@ impl RenderNode {
         Self {
             cell_frame_paint: false,
             print_table_column_axes: None,
+            unwrapped: Vec::new(),
+            transparent_wrapper: false,
             source_inline_picture: false,
             table_background_paint: false,
             paragraph_fill_owner: None,

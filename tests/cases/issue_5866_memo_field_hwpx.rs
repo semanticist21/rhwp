@@ -31,6 +31,8 @@ fn document_with_memo_field() -> Document {
     doc.doc_info.char_shapes = vec![Default::default()];
     let para = Paragraph {
         text: "메모 대상".to_string(),
+        char_offsets: vec![8, 9, 10, 11, 20],
+        char_count: 22,
         char_shapes: vec![CharShapeRef {
             start_pos: 0,
             char_shape_id: 0,
@@ -45,6 +47,7 @@ fn document_with_memo_field() -> Document {
             start_char_idx: 0,
             end_char_idx: 4,
             control_idx: 0,
+            end_pos: 12,
             ..Default::default()
         }],
         ..Default::default()

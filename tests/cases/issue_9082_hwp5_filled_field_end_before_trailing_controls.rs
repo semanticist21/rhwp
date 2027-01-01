@@ -5,10 +5,10 @@
 //! # 무엇이 깨져 있었나
 //!
 //! [#9082] 문단 글자의 끝에서 끝나는 누름틀(`end_char_idx == 글자 수`)의 끝 표식(FIELD_END)을
-//! HWP5 직렬화기는 "`control_idx + inner_slot_count` 번째 컨트롤 뒤"에 쓰도록 예약한다. 값이
+//! HWP5 직렬화기는 "마지막 안쪽 컨트롤 뒤"에 쓰도록 예약했다. 값이
 //! 있으면 그 누름틀 시작은 값의 첫 글자 앞에서 이미 나가므로, 글자 뒤 컨트롤을 쓰는 단계는 그
 //! 번호를 지난 채 시작한다. 예약된 끝 표식은 꺼내지지 않고 남아 문단 맨 끝, 곧 뒤따르던 컨트롤들
-//! 뒤에 쓰였다. 저장본에서는 누름틀이 표·책갈피를 감싼다(`inner_slot_count` 0 → 뒤 컨트롤 수).
+//! 뒤에 쓰였다. 저장본에서는 누름틀이 표·책갈피를 감싼다.
 //!
 //! 원본 스트림을 그대로 내보내는 저장(아무것도 고치지 않은 구역)에서는 드러나지 않는다. 구역의
 //! 어느 문단이든 고쳐 레코드를 다시 만들 때 일어난다.
@@ -71,12 +71,13 @@ fn textbox_paragraph(doc: &Document) -> &Paragraph {
 fn field_spans(para: &Paragraph) -> Vec<(usize, usize, usize, usize)> {
     para.field_ranges
         .iter()
-        .map(|range| {
+        .enumerate()
+        .map(|(i, range)| {
             (
                 range.control_idx,
                 range.start_char_idx,
                 range.end_char_idx,
-                range.inner_slot_count,
+                para.controls_within(i).len(),
             )
         })
         .collect()
@@ -97,10 +98,10 @@ fn control_kinds(para: &Paragraph) -> Vec<&'static str> {
 /// 값이 든 누름틀이 글자 끝에서 닫히고, 그 뒤에 누름틀 밖 컨트롤이 있는 문단인가.
 fn closes_a_filled_field_before_trailing_controls(para: &Paragraph) -> bool {
     let text_len = para.text.chars().count();
-    para.field_ranges.iter().any(|range| {
+    para.field_ranges.iter().enumerate().any(|(i, range)| {
         range.start_char_idx < range.end_char_idx
             && range.end_char_idx == text_len
-            && range.control_idx + range.inner_slot_count + 1 < para.controls.len()
+            && para.controls_within(i).end < para.controls.len()
     })
 }
 

@@ -180,6 +180,10 @@ pub struct SerializeContext {
     /// 방출했으므로 중복 방지를 위해 건너뛴다. `write_section` 이 첫 문단 렌더 직전
     /// true 로 설정하고, 첫 본문 ColumnDef 방출 시 `render_control_slot` 이 소거한다.
     pub body_coldef_template_pending: bool,
+    /// 구역 첫 문단의 첫 SectionDef. 구역 머리(템플릿 첫 run)가 이미 내므로 한 번만 건너뛴다.
+    pub body_secpr_template_pending: bool,
+    /// 구역 첫 문단이 구역 정의·단 정의로 시작하지 않아 두 정의를 자기 자리에 낸다.
+    pub body_definitions_inline: bool,
     /// [#5943] 저장 lineseg 의 `textpos` 가 이미 HWPX 슬롯 축인지 여부.
     ///
     /// `LineSeg::text_start` 는 파서가 파일 값을 그대로 담으므로 **출처마다 축이 다르다**
@@ -231,6 +235,8 @@ impl Default for SerializeContext {
             generated_hyperlink_id: u32::MAX,
             sub_list_depth: 0,
             body_coldef_template_pending: false,
+            body_secpr_template_pending: false,
+            body_definitions_inline: false,
             content_loss: ContentLossReport::new(SerializedFormat::Hwpx),
             track_mark_seq: 1_000_000,
         }

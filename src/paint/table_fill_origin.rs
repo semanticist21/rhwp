@@ -18,11 +18,14 @@ impl TableFillOrigin {
                 self.inline_picture = [None; 2];
             }
             RenderNodeType::Table(table) => {
-                // 셀 내부의 중첩 표는 바깥 본문 단을 자신의 원점으로 쓰지 않는다.
+                // 셀 내부의 중첩 표는 바깥 본문 단을 자신의 원점으로 쓰지 않는다. 투명 래퍼를 펼친 표는 본문에 그린 표다.
                 self.background = match (
                     self.column,
                     node.print_table_column_axes,
-                    table.cell_context.as_ref(),
+                    table
+                        .cell_context
+                        .as_ref()
+                        .filter(|_| node.unwrapped.is_empty()),
                 ) {
                     (Some((x, y)), Some([horizontal, vertical]), None) => {
                         [horizontal.then_some(x), vertical.then_some(y)]
