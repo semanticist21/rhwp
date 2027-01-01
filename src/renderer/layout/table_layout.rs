@@ -6493,9 +6493,7 @@ impl LayoutEngine {
             relaxed_pad,
             suppress_unused_padding,
         );
-        crate::document_core::table_height::release_first_piece_rows(
-            table, &mut rows, self.dpi,
-        );
+        crate::document_core::table_height::release_first_piece_rows(table, &mut rows, self.dpi);
         rows
     }
 
