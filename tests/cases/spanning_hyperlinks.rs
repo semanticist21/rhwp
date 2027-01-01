@@ -1,0 +1,213 @@
+//! 여러 문단을 골라 건 하이퍼링크. 한컴 12.30은 링크 하나를 만들어 첫 문단에 시작, 끝 문단에 끝 표지를 두고 문단은
+//! 나뉜 채로 둔다. 사이에 든 표의 칸 글에는 링크를 걸지 않는다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::document_core::hyperlink::{HyperlinkDestination, HyperlinkInfo, HyperlinkTarget};
+use rhwp::document_core::DocumentCore;
+use rhwp::paint::RenderProfile;
+use rhwp::wasm_api::HwpDocument;
+
+const URL: &str = "https://example.com/";
+
+fn lines(texts: &[&str]) -> HwpDocument {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    for (i, text) in texts.iter().enumerate() {
+        if i > 0 {
+            let end = texts[i - 1].chars().count();
+            doc.split_paragraph_native(0, i - 1, end, None).unwrap();
+        }
+        doc.insert_text_native(0, i, 0, text).unwrap();
+    }
+    doc
+}
+
+fn uri(uri: &str) -> HyperlinkDestination {
+    HyperlinkDestination::Uri { uri: uri.into() }
+}
+
+fn links(core: &DocumentCore, para: usize) -> Vec<HyperlinkInfo> {
+    core.hyperlinks_native(&HyperlinkTarget::body(0, para))
+        .unwrap()
+}
+
+/// 본문 문단마다 링크가 덮은 글과 주소.
+fn covered(core: &DocumentCore) -> Vec<(usize, String, String)> {
+    (0..core.document().sections[0].paragraphs.len())
+        .flat_map(|para| {
+            links(core, para)
+                .into_iter()
+                .map(move |link| (para, link.text, link.uri))
+        })
+        .collect()
+}
+
+fn expected(parts: &[(usize, &str)], uri: &str) -> Vec<(usize, String, String)> {
+    (parts.iter())
+        .map(|&(para, text)| (para, text.to_string(), uri.to_string()))
+        .collect()
+}
+
+fn reopened(core: &DocumentCore) -> [DocumentCore; 2] {
+    [
+        DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap(),
+        DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap(),
+    ]
+}
+
+#[test]
+fn a_link_over_three_paragraphs_is_one_link_everywhere() {
+    let mut doc = lines(&["가나다", "라마바", "사아자", "차카타"]);
+    let id = doc
+        .insert_spanning_hyperlink_native(
+            &HyperlinkTarget::body(0, 0),
+            1,
+            (2, 2),
+            &uri(URL),
+            "",
+            false,
+        )
+        .unwrap();
+    let parts = expected(&[(0, "나다"), (1, "라마바"), (2, "사아")], URL);
+    assert_eq!(doc.document().sections[0].paragraphs.len(), 4);
+    for core in std::iter::once(&*doc).chain(&reopened(&doc)) {
+        assert_eq!(covered(core), parts);
+        for para in 0..3 {
+            let link = &links(core, para)[0];
+            assert_eq!(link.paragraphs, Some((0, 2)));
+            assert_eq!(link.field_id, links(core, 0)[0].field_id);
+        }
+        let targets: Vec<_> = (core.hyperlink_targets_native().into_iter())
+            .map(|target| target.para)
+            .collect();
+        assert_eq!(targets, [0, 1, 2]);
+        // 쪽에서 누를 자리와 PDF 링크는 같은 조각에서 나온다.
+        let areas: Vec<_> = core
+            .page_hyperlinks_native(0, RenderProfile::Screen)
+            .unwrap()
+            .into_iter()
+            .map(|area| (area.target.para, area.start, area.end, area.uri))
+            .collect();
+        assert_eq!(
+            areas,
+            [
+                (0, 1, 3, URL.to_string()),
+                (1, 0, 3, URL.to_string()),
+                (2, 0, 2, URL.to_string())
+            ]
+        );
+    }
+
+    // 가운데 문단에서 고치고 끝 문단에서 푼다.
+    let middle = HyperlinkTarget::body(0, 1);
+    assert!(doc
+        .update_described_hyperlink_native(&middle, id, &uri("https://example.org/"), None)
+        .unwrap());
+    let changed = expected(
+        &[(0, "나다"), (1, "라마바"), (2, "사아")],
+        "https://example.org/",
+    );
+    for core in &reopened(&doc) {
+        assert_eq!(covered(core), changed);
+    }
+    doc.remove_hyperlink_with_format_native(&HyperlinkTarget::body(0, 2), id, true)
+        .unwrap();
+    for core in std::iter::once(&*doc).chain(&reopened(&doc)) {
+        assert!(covered(core).is_empty());
+        let texts: Vec<_> = (core.document().sections[0].paragraphs.iter())
+            .map(|p| p.text.as_str())
+            .collect();
+        assert_eq!(texts, ["가나다", "라마바", "사아자", "차카타"]);
+        assert!(core.document().sections[0]
+            .paragraphs
+            .iter()
+            .all(|p| p.orphan_field_ends.is_empty()));
+    }
+}
+
+#[test]
+fn cells_between_the_linked_paragraphs_stay_out_of_the_link() {
+    let mut doc = lines(&["앞글", "", "뒷글"]);
+    let made: serde_json::Value =
+        serde_json::from_str(&doc.create_table_native(0, 1, 0, 1, 1).unwrap()).unwrap();
+    let (para, control) = (
+        made["paraIdx"].as_u64().unwrap() as usize,
+        made["controlIdx"].as_u64().unwrap() as usize,
+    );
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "칸")
+        .unwrap();
+    let last = (doc.document().sections[0].paragraphs.iter())
+        .position(|p| p.text == "뒷글")
+        .unwrap();
+    doc.insert_spanning_hyperlink_native(
+        &HyperlinkTarget::body(0, 0),
+        0,
+        (last, 2),
+        &uri(URL),
+        "",
+        false,
+    )
+    .unwrap();
+    for core in std::iter::once(&*doc).chain(&reopened(&doc)) {
+        let found = covered(core);
+        assert_eq!(found.first().unwrap().1, "앞글");
+        assert_eq!(found.last().unwrap().1, "뒷글");
+        assert!(core
+            .hyperlink_targets_native()
+            .iter()
+            .all(|target| target.cell_path.is_empty()));
+    }
+}
+
+#[test]
+fn a_link_over_paragraphs_of_one_cell() {
+    let mut doc = lines(&["본문"]);
+    let made: serde_json::Value =
+        serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+    let (para, control) = (
+        made["paraIdx"].as_u64().unwrap() as usize,
+        made["controlIdx"].as_u64().unwrap() as usize,
+    );
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가나다라")
+        .unwrap();
+    doc.split_paragraph_in_cell_native(0, para, control, 0, 0, 2, None)
+        .unwrap();
+    let cell = |inner| HyperlinkTarget {
+        section: 0,
+        para,
+        cell_path: vec![(control, 0, inner)],
+    };
+    let id = doc
+        .insert_spanning_hyperlink_native(&cell(0), 1, (1, 1), &uri(URL), "", false)
+        .unwrap();
+    for core in std::iter::once(&*doc).chain(&reopened(&doc)) {
+        for (inner, text) in [(0, "나"), (1, "다")] {
+            let found = core.hyperlinks_native(&cell(inner)).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].text, text);
+        }
+    }
+    doc.remove_hyperlink_native(&cell(1), id).unwrap();
+    assert!(doc.hyperlinks_native(&cell(0)).unwrap().is_empty());
+}
+
+#[test]
+fn a_range_that_cuts_another_link_or_is_empty_changes_nothing() {
+    let mut doc = lines(&["가나다", "라마바", "사아자"]);
+    doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 0, 2, URL)
+        .unwrap();
+    let before = doc.export_hwpx_native().unwrap();
+    for (start, end) in [(1, (1, 2)), (3, (1, 0)), (3, (9, 0))] {
+        assert!(doc
+            .insert_spanning_hyperlink_native(
+                &HyperlinkTarget::body(0, 0),
+                start,
+                end,
+                &uri(URL),
+                "",
+                false
+            )
+            .is_err());
+    }
+    assert_eq!(doc.export_hwpx_native().unwrap(), before);
+}

@@ -1,7 +1,9 @@
 //! 본문·표 셀·글상자 단일 문단의 텍스트 하이퍼링크 편집 계약 (#6963).
 //! offset은 UTF-16/바이트가 아닌 Unicode scalar 인덱스이며 범위는 [start, end)다.
-//! 링크는 한 문단 안의 글 범위에 건다. 다른 필드·제목 차례 표시가 든 문단과 여러 문단 필드 안 문단도 같다.
+//! 한 문단 안의 글 범위를 다룬다. 다른 필드·제목 차례 표시가 든 문단과 여러 문단 필드 안 문단도 같다.
+//! 여러 문단에 걸친 링크는 `hyperlink_spans`가 맡는다.
 
+use super::hyperlink_spans::link_spans;
 use super::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType, Parameter, ParameterList};
@@ -54,6 +56,28 @@ pub struct HyperlinkInfo {
     /// 외부 파일 링크의 파일 경로.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// 여러 문단에 걸친 링크의 첫 문단과 끝 문단. 같은 문단 목록의 번호이고, `start`·`end`·`text`는 이 문단의 몫이다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paragraphs: Option<(usize, usize)>,
+}
+
+impl HyperlinkInfo {
+    fn new(field: &Field, p: &Paragraph, start: usize, end: usize) -> Self {
+        Self {
+            field_id: field.field_id,
+            start,
+            end,
+            text: (p.text.chars().skip(start))
+                .take(end.saturating_sub(start))
+                .collect(),
+            uri: command_uri(&field.command),
+            tooltip: crate::model::hyperlink::tooltip(&field.command),
+            bookmark: command_bookmark(&field.command),
+            hwp: hwp_link(&field.command),
+            file: file_link(&field.command),
+            paragraphs: None,
+        }
+    }
 }
 
 /// 한글 문서 링크가 가리킬 지금 문서의 개요 문단(`control` 없음)이나 표·그림·수식 컨트롤 자리.
@@ -88,9 +112,53 @@ pub enum HyperlinkDestination {
     },
 }
 
-struct PreparedLink<'a> {
-    command: String,
-    assign: Option<(u8, &'a LinkObjectAddress, u32)>,
+pub(super) struct PreparedLink<'a> {
+    pub(super) command: String,
+    pub(super) assign: Option<(u8, &'a LinkObjectAddress, u32)>,
+}
+
+/// 새 링크의 필드.
+pub(super) fn link_field(command: String, field_id: u32) -> Field {
+    let mut field = Field {
+        field_type: FieldType::Hyperlink,
+        command,
+        ctrl_id: tags::FIELD_HYPERLINK,
+        field_id,
+        ..Default::default()
+    };
+    let tooltip = crate::model::hyperlink::tooltip(&field.command);
+    sync_tooltip(&mut field, tooltip.as_deref());
+    field
+}
+
+/// 문단 첫 글자의 모양을 `mark`에 놓은 링크의 시작 표지부터 적용한다. 구역·단 정의 뒤에서 시작하는 문단에서도 링크 앞에
+/// 친 글이 그 모양을 잇는다.
+pub(super) fn lead_shape_from_mark(p: &mut Paragraph, mark: u32) {
+    if let Some(shape) = p.char_shapes.iter_mut().find(|s| s.start_pos == mark + 8) {
+        shape.start_pos = mark;
+    }
+}
+
+/// `target` 문단의 `control` 자리에 필드를 끼운 뒤 `at`의 주소. 그 문단의 뒤쪽 개체나 하위 경로의 첫 개체 번호가 밀린다.
+pub(super) fn after_field_insert(
+    at: &LinkObjectAddress,
+    target: &HyperlinkTarget,
+    control: usize,
+) -> LinkObjectAddress {
+    let mut at = at.clone();
+    if at.section == target.section
+        && at.para == target.para
+        && at.cell_path.starts_with(&target.cell_path)
+    {
+        let shifted = match at.cell_path.get_mut(target.cell_path.len()) {
+            Some(step) => Some(&mut step.0),
+            None => at.control.as_mut(),
+        };
+        if let Some(index) = shifted.filter(|index| **index >= control) {
+            *index += 1;
+        }
+    }
+    at
 }
 
 pub(crate) fn drawing_href(control: &Control) -> Option<&str> {
@@ -180,30 +248,23 @@ impl DocumentCore {
         target: &HyperlinkTarget,
     ) -> Result<Vec<HyperlinkInfo>, HwpError> {
         let p = self.hyperlink_paragraph(target)?;
-        Ok(p.field_ranges
-            .iter()
-            .filter_map(|range| {
-                let Control::Field(field) = p.controls.get(range.control_idx)? else {
-                    return None;
-                };
-                (field.field_type == FieldType::Hyperlink).then(|| HyperlinkInfo {
-                    field_id: field.field_id,
-                    start: range.start_char_idx,
-                    end: range.end_char_idx,
-                    text: p
-                        .text
-                        .chars()
-                        .skip(range.start_char_idx)
-                        .take(range.end_char_idx.saturating_sub(range.start_char_idx))
-                        .collect(),
-                    uri: command_uri(&field.command),
-                    tooltip: crate::model::hyperlink::tooltip(&field.command),
-                    bookmark: command_bookmark(&field.command),
-                    hwp: hwp_link(&field.command),
-                    file: file_link(&field.command),
-                })
+        let (list, idx) = self.hyperlink_paragraph_list(target)?;
+        let own = p.field_ranges.iter().filter_map(|range| {
+            let Control::Field(field) = p.controls.get(range.control_idx)? else {
+                return None;
+            };
+            (field.field_type == FieldType::Hyperlink)
+                .then(|| HyperlinkInfo::new(field, p, range.start_char_idx, range.end_char_idx))
+        });
+        let spans = link_spans(list);
+        let spanning = spans.iter().filter_map(|span| {
+            let (start, end) = span.part(list, idx)?;
+            Some(HyperlinkInfo {
+                paragraphs: Some((span.first, span.last)),
+                ..HyperlinkInfo::new(span.field(list)?, p, start, end)
             })
-            .collect())
+        });
+        Ok(own.chain(spanning).collect())
     }
 
     /// 그림·도형은 텍스트 필드를 만들지 않는다. 주소 종류와 안전한 열기 정책은 글자 링크와 같다.
@@ -235,7 +296,7 @@ impl DocumentCore {
         }))
     }
 
-    fn prepare_link<'a>(
+    pub(super) fn prepare_link<'a>(
         &self,
         destination: &'a HyperlinkDestination,
         tooltip: &str,
@@ -555,7 +616,7 @@ impl DocumentCore {
         }
     }
 
-    fn set_link_object_id(
+    pub(super) fn set_link_object_id(
         &mut self,
         target_type: u8,
         at: &LinkObjectAddress,
@@ -683,16 +744,8 @@ impl DocumentCore {
         );
         let start_raw = candidate.control_insert_pos(insert_idx, start);
         let end_raw = candidate.closing_pos(insert_idx, candidate.gap_start(end));
-        let mut field = Field {
-            field_type: FieldType::Hyperlink,
-            command,
-            ctrl_id: tags::FIELD_HYPERLINK,
-            field_id,
-            hyperlink_format: original_format.map(Box::new),
-            ..Default::default()
-        };
-        let tooltip = crate::model::hyperlink::tooltip(&field.command);
-        sync_tooltip(&mut field, tooltip.as_deref());
+        let mut field = link_field(command, field_id);
+        field.hyperlink_format = original_format.map(Box::new);
         // 링크는 덮은 글의 기록을 나누지 않고 감싼다.
         let mut tracking = candidate.tracking.take();
         if let Some(tracking) = &mut tracking {
@@ -701,13 +754,8 @@ impl DocumentCore {
         candidate.insert_field(insert_idx, start_raw, end_raw, field);
         candidate.tracking = tracking;
         candidate.invalidate_stored_text_partition();
-        // 첫 글자의 모양은 링크의 시작 표지부터 적용한다. 구역·단 정의 뒤에서 시작하는 문단에서도 링크 앞에 친 글이
-        // 그 모양을 잇는다.
         if start == 0 {
-            let mut shapes = candidate.char_shapes.iter_mut();
-            if let Some(shape) = shapes.find(|s| s.start_pos == start_raw + 8) {
-                shape.start_pos = start_raw;
-            }
+            lead_shape_from_mark(&mut candidate, start_raw);
         }
         if let Some(expected) = expected_positions {
             self.check_link_positions(
@@ -720,21 +768,7 @@ impl DocumentCore {
         }
         self.commit_hyperlink_paragraph(target, candidate, field_id)?;
         if let Some((kind, at, id)) = assign {
-            // 시작 필드를 끼운 문단에서만 뒤쪽 개체나 하위 경로의 첫 개체 번호가 밀린다.
-            let mut at = at.clone();
-            if at.section == target.section
-                && at.para == target.para
-                && at.cell_path.starts_with(&target.cell_path)
-            {
-                let shifted = match at.cell_path.get_mut(target.cell_path.len()) {
-                    Some(step) => Some(&mut step.0),
-                    None => at.control.as_mut(),
-                };
-                if let Some(index) = shifted.filter(|index| **index >= insert_idx) {
-                    *index += 1;
-                }
-            }
-            self.set_link_object_id(kind, &at, id)?;
+            self.set_link_object_id(kind, &after_field_insert(at, target, insert_idx), id)?;
         }
         Ok(field_id)
     }
@@ -796,7 +830,18 @@ impl DocumentCore {
         path: Option<&str>,
         tooltip: Option<&str>,
     ) -> Result<bool, HwpError> {
-        let idx = self.validate_existing_link(target, field_id)?.control_index;
+        // 여러 문단 링크의 주소는 시작 표지가 있는 문단에 있다.
+        let owner;
+        let (target, idx) = match self.link_span(target, field_id)? {
+            Some(span) => {
+                owner = span.owner(target);
+                (&owner, span.control)
+            }
+            None => (
+                target,
+                self.validate_existing_link(target, field_id)?.control_index,
+            ),
+        };
         let p = self.hyperlink_paragraph(target)?;
         let Control::Field(field) = &p.controls[idx] else {
             unreachable!()
@@ -1060,6 +1105,10 @@ impl DocumentCore {
         field_id: u32,
         restore_format: bool,
     ) -> Result<(), HwpError> {
+        // 여러 문단 링크는 원래 글자 모양을 적어 두지 않는다. 정보 없는 링크처럼 지금 서식을 남긴다.
+        if let Some(span) = self.link_span(target, field_id)? {
+            return self.remove_link_span(target, &span);
+        }
         let edit = self.validate_existing_link(target, field_id)?;
         let mut candidate = self.hyperlink_paragraph(target)?.clone();
         let ctrl_idx = edit.control_index;
@@ -1156,7 +1205,7 @@ impl DocumentCore {
             .ok_or_else(|| invalid("문단 인덱스 초과"))
     }
 
-    fn hyperlink_paragraph_list(
+    pub(super) fn hyperlink_paragraph_list(
         &self,
         target: &HyperlinkTarget,
     ) -> Result<(&[Paragraph], usize), HwpError> {
@@ -1188,8 +1237,10 @@ impl DocumentCore {
     pub fn hyperlink_targets_native(&self) -> Vec<HyperlinkTarget> {
         let mut out = Vec::new();
         for (section, sec) in self.document.sections.iter().enumerate() {
+            let spans = link_spans(&sec.paragraphs);
             for (para, p) in sec.paragraphs.iter().enumerate() {
-                collect_hyperlink_targets(p, section, para, &mut Vec::new(), &mut out);
+                let spanned = spans.iter().any(|span| span.covers(para));
+                collect_hyperlink_targets(p, spanned, section, para, &mut Vec::new(), &mut out);
             }
         }
         out
@@ -1510,20 +1561,22 @@ pub(crate) fn reserved_outline_ids(
     ids
 }
 
-/// 문단 `p`에 링크가 있으면 그 주소를 더하고, 컨트롤 안 문단 목록으로 내려간다.
+/// 문단 `p`에 링크가 있거나 여러 문단 링크가 지나면(`spanned`) 그 주소를 더하고, 컨트롤 안 문단 목록으로 내려간다.
 fn collect_hyperlink_targets(
     p: &Paragraph,
+    spanned: bool,
     section: usize,
     para: usize,
     path: &mut Vec<(usize, usize, usize)>,
     out: &mut Vec<HyperlinkTarget>,
 ) {
-    if p.field_ranges.iter().any(|r| {
+    let own = p.field_ranges.iter().any(|r| {
         matches!(
             p.controls.get(r.control_idx),
             Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink
         )
-    }) {
+    });
+    if own || spanned {
         out.push(HyperlinkTarget {
             section,
             para,
@@ -1532,10 +1585,12 @@ fn collect_hyperlink_targets(
     }
     for (ctrl_idx, control) in p.controls.iter().enumerate() {
         for (cell_idx, paragraphs) in child_lists(control) {
+            let spans = link_spans(paragraphs);
             // 경로 마지막 항목의 문단 번호가 지금 문단 `p`다. 그 컨트롤 안으로 한 겹 더 간다.
             for (child, inner) in paragraphs.iter().enumerate() {
                 path.push((ctrl_idx, cell_idx, child));
-                collect_hyperlink_targets(inner, section, para, path, out);
+                let spanned = spans.iter().any(|span| span.covers(child));
+                collect_hyperlink_targets(inner, spanned, section, para, path, out);
                 path.pop();
             }
         }

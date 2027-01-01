@@ -1,11 +1,17 @@
 //! 출력에 실제 포함된 TextRun의 문자 경계와 clip을 사용한 링크 영역 질의 (#6963).
 use std::borrow::Cow;
+use std::collections::HashMap;
 
-use crate::document_core::{hyperlink::HyperlinkTarget, DocumentCore};
+use crate::document_core::{
+    hyperlink::HyperlinkTarget,
+    hyperlink_spans::{link_spans, LinkSpan},
+    DocumentCore,
+};
 use crate::error::HwpError;
 use crate::model::{
     control::{Control, FieldType},
     hyperlink::{classify_destination, command_bookmark, command_uri},
+    paragraph::Paragraph,
 };
 use crate::paint::{GroupKind, LayerNode, LayerNodeKind, PageLayerTree, PaintOp, RenderProfile};
 use crate::renderer::{
@@ -68,7 +74,7 @@ impl DocumentCore {
             width: tree.page_width,
             height: tree.page_height,
         };
-        self.collect_layer_hyperlinks(&tree.root, page, &mut links)?;
+        self.collect_layer_hyperlinks(&tree.root, page, &mut HashMap::new(), &mut links)?;
         Ok(links)
     }
 
@@ -230,6 +236,7 @@ impl DocumentCore {
         &self,
         node: &LayerNode,
         clip: BoundingBox,
+        spans: &mut HashMap<*const Paragraph, Vec<LinkSpan>>,
         links: &mut Vec<PageHyperlink>,
     ) -> Result<(), HwpError> {
         match &node.kind {
@@ -249,11 +256,11 @@ impl DocumentCore {
                     return Ok(());
                 }
                 for child in children {
-                    self.collect_layer_hyperlinks(child, clip, links)?;
+                    self.collect_layer_hyperlinks(child, clip, spans, links)?;
                 }
             }
             LayerNodeKind::ClipPath { child, .. } => {
-                self.collect_layer_hyperlinks(child, clip, links)?;
+                self.collect_layer_hyperlinks(child, clip, spans, links)?;
             }
             LayerNodeKind::ClipRect {
                 clip: child_clip,
@@ -261,7 +268,7 @@ impl DocumentCore {
                 ..
             } => {
                 if let Some(intersection) = clipped_rect(*child_clip, clip) {
-                    self.collect_layer_hyperlinks(child, intersection, links)?;
+                    self.collect_layer_hyperlinks(child, intersection, spans, links)?;
                 }
             }
             LayerNodeKind::Leaf { ops } => {
@@ -290,23 +297,37 @@ impl DocumentCore {
                     } else {
                         HyperlinkTarget::body(section, para)
                     };
-                    let Ok(paragraph) = self.hyperlink_paragraph(&target) else {
+                    let Ok((list, index)) = self.hyperlink_paragraph_list(&target) else {
+                        continue;
+                    };
+                    let Some(paragraph) = list.get(index) else {
                         continue;
                     };
                     let count = run.text.chars().count();
                     let Some(run_end) = char_start.checked_add(count) else {
                         continue;
                     };
-                    for range in &paragraph.field_ranges {
-                        let Some(Control::Field(field)) = paragraph.controls.get(range.control_idx)
-                        else {
-                            continue;
-                        };
-                        if field.field_type != FieldType::Hyperlink {
-                            continue;
+                    let own = paragraph.field_ranges.iter().filter_map(|range| {
+                        match paragraph.controls.get(range.control_idx) {
+                            Some(Control::Field(field))
+                                if field.field_type == FieldType::Hyperlink =>
+                            {
+                                Some((field, range.start_char_idx, range.end_char_idx))
+                            }
+                            _ => None,
                         }
-                        let start = char_start.max(range.start_char_idx);
-                        let end = run_end.min(range.end_char_idx);
+                    });
+                    // 같은 목록의 글 조각이 쪽에 여럿이므로 여러 문단 링크는 목록마다 한 번만 찾는다.
+                    let spanning = (spans.entry(list.as_ptr()))
+                        .or_insert_with(|| link_spans(list))
+                        .iter()
+                        .filter_map(|span| {
+                            let (start, end) = span.part(list, index)?;
+                            Some((span.field(list)?, start, end))
+                        });
+                    for (field, link_start, link_end) in own.chain(spanning) {
+                        let start = char_start.max(link_start);
+                        let end = run_end.min(link_end);
                         if start >= end {
                             continue;
                         }
