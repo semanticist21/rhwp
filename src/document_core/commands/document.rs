@@ -5158,7 +5158,8 @@ impl DocumentCore {
             .cloned()
             .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {} 없음", id)))?;
         self.follow_removed_changes(snapshot.removed_changes);
-        self.document = snapshot.document;
+        let previous = std::mem::replace(&mut self.document, snapshot.document);
+        self.keep_clipboard_resources(previous);
         self.loaded_unreferenced_bin_data = snapshot.loaded_unreferenced_bin_data;
         self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);
         self.bump_bin_data_epoch();

@@ -1537,7 +1537,10 @@ impl DocumentCore {
             .copy_transpose_range(start_row, start_col, end_row, end_col)
             .map_err(HwpError::RenderError)?;
         let (rows, cols) = (data.source_rows, data.source_cols);
-        self.table_transpose_clipboard = Some(TableTransposeClipboard { data });
+        self.table_transpose_clipboard = Some(TableTransposeClipboard {
+            data,
+            resources: None,
+        });
         Ok(transpose_json(rows, cols, cols))
     }
 

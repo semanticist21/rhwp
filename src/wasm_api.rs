@@ -13039,7 +13039,9 @@ impl HwpDocument {
             self.core.document.seal_section_tail_provenance();
         }
         // 복사해 둔 문단도 같은 스타일 표를 가리킨다. 붙이면 옮기지 않은 번호의 다른 스타일이 된다.
-        if let Some(clipboard) = &mut self.core.clipboard {
+        if let Some(clipboard) =
+            (self.core.clipboard.as_mut()).filter(|clip| clip.resources.is_none())
+        {
             remap_paragraphs(&mut clipboard.paragraphs);
         }
         for transpose in [
@@ -13048,6 +13050,7 @@ impl HwpDocument {
         ]
         .into_iter()
         .flatten()
+        .filter(|transpose| transpose.resources.is_none())
         {
             for paragraphs in transpose.data.cells.iter_mut().flatten() {
                 remap_paragraphs(paragraphs);

@@ -164,11 +164,15 @@ pub(crate) struct ClipboardData {
     pub(crate) from_other_document: bool,
     /// 표로 바꾸거나 다른 칸으로 옮길 조각인가. 원래 글은 곧 지우므로 변경 기록도 함께 옮긴다.
     pub(crate) moves_history: bool,
+    /// 되돌리기가 이 문서에서 없앤 모양·그림을 조각이 쓰면, 번호가 가리키는 자원을 지닌 되돌리기 전 문서.
+    pub(crate) resources: Option<std::sync::Arc<Document>>,
 }
 
 /// 표 셀 행/열 바꿈 전용 내부 버퍼
 pub(crate) struct TableTransposeClipboard {
     pub(crate) data: TableTransposeData,
+    /// [`ClipboardData::resources`]와 같다.
+    pub(crate) resources: Option<std::sync::Arc<Document>>,
 }
 
 /// 잠깐 비켜 둔 내부 클립보드(조각·떠 있는 개체 붙이기 횟수).

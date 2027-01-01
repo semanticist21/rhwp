@@ -1,15 +1,20 @@
 //! 문서 사이 붙이기: 내부 클립보드 조각을 작은 문서로 내보내고, 다른 문서(다른 엔진 인스턴스)가 그 조각을 제
 //! 글자·문단 모양·그림 번호로 옮겨 제 내부 클립보드로 들인다. 들인 뒤에는 같은 문서에서 복사한 조각과 똑같이
 //! 본문·칸·글상자·머리말·주석에 붙는다.
+use super::validation::{detached_resources, Resource};
 use crate::{
     document_core::{commands::clipboard::opens_column_zone, ClipboardData, DocumentCore},
     error::HwpError,
     model::{
+        bin_data::{BinDataBytes, BinDataContent},
         document::Document,
+        identity::walk::{walk_ref, RefNode},
         paragraph::{ColumnBreakType, Paragraph},
+        shape::ShapeObject,
     },
     parser::FileFormat,
 };
+use std::sync::Arc;
 
 impl DocumentCore {
     /// 내부 클립보드의 조각과 그 조각이 쓰는 자원만 담은 HWP·HWPX. 쓰는 그림이 원본에 없으면 거절한다.
@@ -33,7 +38,7 @@ impl DocumentCore {
             fragment.source_format = FileFormat::Hwpx;
         }
         let paragraphs = fragment.import_detached_paragraphs(
-            resources(&self.document),
+            resources(clipboard.resources.as_deref().unwrap_or(&self.document)),
             outline,
             without_section_breaks(&clipboard.paragraphs),
             None,
@@ -89,9 +94,129 @@ impl DocumentCore {
             copied_table_text_reflowed: false,
             from_other_document: true,
             moves_history: false,
+            resources: None,
         });
         Ok(())
     }
+
+    /// 되돌리기가 문서를 `previous`에서 지금 문서로 바꾼 뒤에 부른다. 담아 둔 조각이 쓰는 모양이나 그림이 지금 문서의 같은
+    /// 번호에 없으면 `previous`의 자원을 조각에 딸려 둔다. 지금 문서에 바로 더하면 되돌린 문서가 저장한 것과 달라진다.
+    pub(in crate::document_core::commands) fn keep_clipboard_resources(
+        &mut self,
+        previous: Document,
+    ) {
+        let now = &self.document;
+        let mut lost = Vec::new();
+        let saved = self.saved_clipboards.iter_mut().map(|s| &mut s.clipboard);
+        for clip in saved.chain([&mut self.clipboard]).flatten() {
+            if clip.resources.is_none() && loses_resources(&previous, now, &clip.paragraphs) {
+                lost.push(&mut clip.resources);
+            }
+        }
+        let transposes = [
+            &mut self.table_transpose_clipboard,
+            &mut self.aside_table_transpose_clipboard,
+        ];
+        for copy in transposes.into_iter().flatten() {
+            let mut cells = copy.data.cells.iter().flatten();
+            if copy.resources.is_none()
+                && cells.any(|paragraphs| loses_resources(&previous, now, paragraphs))
+            {
+                lost.push(&mut copy.resources);
+            }
+        }
+        if lost.is_empty() {
+            return;
+        }
+        let kept = Arc::new(Document {
+            doc_info: previous.doc_info,
+            bin_data_content: previous.bin_data_content,
+            ..Default::default()
+        });
+        for resources in lost {
+            *resources = Some(kept.clone());
+        }
+    }
+
+    /// [`Self::keep_clipboard_resources`]가 딸려 둔 자원을 이 문서에 들이고 조각의 번호를 맞춘다. 없으면 그대로 돌려준다.
+    pub(in crate::document_core::commands) fn bring_back_resources(
+        &mut self,
+        kept: Option<&Document>,
+        paragraphs: Vec<Paragraph>,
+    ) -> Result<Vec<Paragraph>, HwpError> {
+        // 같은 문서라 구역의 개요 번호를 따르는 문단은 그대로 그 구역을 따른다.
+        match kept {
+            Some(kept) => self.import_detached_paragraphs(resources(kept), 0, paragraphs, None),
+            None => Ok(paragraphs),
+        }
+    }
+}
+
+/// `paragraphs`가 `old`에서 쓰던 자원이 `new`의 같은 번호에 없거나 다른가.
+fn loses_resources(old: &Document, new: &Document, paragraphs: &[Paragraph]) -> bool {
+    fn differs<T: serde::Serialize>(old: &[T], new: &[T], index: usize) -> bool {
+        let value = |list: &[T]| list.get(index).map(|v| serde_json::to_value(v).ok());
+        value(old) != value(new)
+    }
+    // 그림은 순번이 먼저고 저장 번호가 다음이다(`find_bin_data_index`).
+    let image = |doc: &Document, id: u16| {
+        let content = &doc.bin_data_content;
+        let slot = usize::from(id).checked_sub(1).and_then(|i| content.get(i));
+        slot.or_else(|| content.iter().find(|c| c.id == id)).cloned()
+    };
+    let stored = |doc: &Document, id: u32| {
+        let mut content = doc.bin_data_content.iter();
+        content.find(|c| u32::from(c.id) == id).cloned()
+    };
+    let changed = |old: Option<BinDataContent>, new: Option<BinDataContent>| match (old, new) {
+        (Some(old), Some(new)) => {
+            (old.id, &old.extension) != (new.id, &new.extension)
+                || match (&old.data, &new.data) {
+                    (BinDataBytes::Loaded(a), BinDataBytes::Loaded(b)) => a != b,
+                    (
+                        BinDataBytes::Lazy { resolver, key },
+                        BinDataBytes::Lazy {
+                            resolver: other,
+                            key: other_key,
+                        },
+                    ) => !Arc::ptr_eq(resolver, other) || key != other_key,
+                    _ => true,
+                }
+        }
+        (old, new) => old.is_some() != new.is_some(),
+    };
+    // 조각은 보통 문서에 있는 자원만 쓰므로, 읽지 못하는 번호가 있으면 들일 때처럼 잃은 것으로 본다.
+    let Ok(used) = detached_resources(old, 0, paragraphs, usize::MAX) else {
+        return true;
+    };
+    let (a, b) = (&old.doc_info, &new.doc_info);
+    let listed = used.into_iter().any(|resource| match resource {
+        Resource::Style(id) => differs(&a.styles, &b.styles, id.into()),
+        Resource::Para(id) => differs(&a.para_shapes, &b.para_shapes, id.into()),
+        Resource::Char(id) => differs(&a.char_shapes, &b.char_shapes, id as usize),
+        Resource::Tab(id) => differs(&a.tab_defs, &b.tab_defs, id.into()),
+        Resource::Border(id) => differs(&a.border_fills, &b.border_fills, usize::from(id) - 1),
+        Resource::Number(id) => differs(&a.numberings, &b.numberings, usize::from(id) - 1),
+        Resource::Bullet(id) => differs(&a.bullets, &b.bullets, usize::from(id) - 1),
+        Resource::Font(language, id) => match (a.font_faces.get(language), b.font_faces.get(language))
+        {
+            (Some(a), Some(b)) => differs(a, b, id.into()),
+            (a, b) => a.is_some() != b.is_some(),
+        },
+        Resource::Image(id) | Resource::Storage(id) => changed(image(old, id), image(new, id)),
+    });
+    // 차트·OLE 저장소는 `detached_resources`가 세지 않는다(`import_ole_storage`가 따로 싣는다).
+    let mut lost = listed;
+    let _ = walk_ref(paragraphs, &crate::storage::Unbounded, |node| {
+        if let RefNode::Shape(ShapeObject::Ole(ole)) = node {
+            let parts = std::iter::successors(Some(&**ole), |ole| ole.chart_switch_fallback.as_deref());
+            for id in parts.map(|ole| ole.bin_data_id) {
+                lost |= changed(stored(old, id), stored(new, id));
+            }
+        }
+        Ok(())
+    });
+    lost
 }
 
 /// `source`의 공유 자원만 지닌 문서.

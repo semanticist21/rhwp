@@ -1284,14 +1284,13 @@ impl DocumentCore {
     pub(super) fn transposed_cells_to_paste(
         &mut self,
     ) -> Result<crate::model::table::TableTransposeData, HwpError> {
-        let mut data = self
-            .table_transpose_clipboard
-            .as_ref()
-            .ok_or_else(|| HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string()))?
-            .data
-            .clone();
+        let clipboard = self.table_transpose_clipboard.as_ref().ok_or_else(|| {
+            HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string())
+        })?;
+        let mut data = clipboard.data.clone();
+        let resources = clipboard.resources.clone();
         // 셀마다 번호가 겹쳐 있어도 가리도록 셀 붙이기처럼 표의 칸에 담아 매긴다.
-        let mut carrier = [crate::model::paragraph::Paragraph::default()];
+        let mut carrier = vec![crate::model::paragraph::Paragraph::default()];
         carrier[0].controls = vec![Control::Table(Box::new(crate::model::table::Table {
             cells: (data.cells.iter_mut().flatten())
                 .map(|paragraphs| crate::model::table::Cell {
@@ -1302,6 +1301,7 @@ impl DocumentCore {
             ..Default::default()
         }))];
         super::tracked_review::drop_copied_history(&mut self.document, &mut carrier, false);
+        carrier = self.bring_back_resources(resources.as_deref(), carrier)?;
         super::clone_identity::reidentify_clipboard(&self.document, &mut carrier)?;
         if let Some(Control::Table(table)) = carrier[0].controls.first_mut() {
             for (cell, copied) in (data.cells.iter_mut().flatten()).zip(&mut table.cells) {
@@ -1486,7 +1486,7 @@ impl DocumentCore {
                 Control::Table(table) => Some(table.common.instance_id),
                 _ => None,
             });
-        let mut copied = self.clipboard_copy().unwrap_or_default();
+        let mut copied = self.clipboard_copy()?.unwrap_or_default();
         super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
         let mut block: Table = match copied.as_mut_slice() {
             [para] => match para.controls.as_mut_slice() {
