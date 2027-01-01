@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::model::bin_data::{BinDataStatus, BinDataType};
+use crate::model::bin_data::{BinDataStatus, BinDataType, MAX_BIN_DATA_BYTES};
 use crate::model::control::Control;
 use crate::model::document::{
     Document, HwpVersion, Section, SectionDef, HWP3_ORIGIN_STREAM_PATH,
@@ -29,6 +29,7 @@ use crate::model::paragraph::Paragraph;
 use crate::model::shape::{common_obj_offsets, OleShape, ShapeObject, TextBox};
 use crate::model::style::{BorderFill, BorderLineType, Fill, FillType};
 use crate::model::table::{Cell, Table, TablePageBreak};
+use crate::parser::ole_container::parse_ole_container;
 use crate::parser::FileFormat;
 
 use super::common_obj_attr_writer::try_serialize_common_obj_attr;
@@ -126,6 +127,8 @@ pub struct AdapterReport {
     pub chart_ole_folded_to_fallback: u32,
     /// [#4099] fallback 이 없어 접지 못하고 참조만 비운 차트 OleShape 수.
     pub chart_ole_without_fallback: u32,
+    /// 접을 대체 OLE가 없거나 읽을 수 없어 HWP에서 그려지지 않는 차트의 `Chart/chartN.xml`.
+    pub lost_charts: Vec<String>,
     /// [#4099] HWP5 산출에서 제거한 `ooxml_chart` BinDataContent 수.
     pub chart_bin_data_contents_removed: u32,
 }
@@ -462,9 +465,22 @@ fn fold_hwpx_chart_ole_for_hwp(doc: &mut Document, report: &mut AdapterReport) {
     let mut folded = 0u32;
     let mut orphaned = 0u32;
 
+    let contents = std::mem::take(&mut doc.bin_data_content);
+    // 차트에 가려 열 때 확인하지 않은 대체 OLE가 HWP에서는 차트의 전부다.
+    let readable = |id: u32| {
+        let index = u16::try_from(id)
+            .ok()
+            .and_then(|id| crate::model::bin_data::content_index(&contents, id));
+        index
+            .and_then(|index| contents[index].data.load_limited(MAX_BIN_DATA_BYTES))
+            .is_some_and(|bytes| parse_ole_container(&bytes).is_some())
+    };
     for_each_ole_mut(doc, &mut |ole: &mut OleShape| {
-        if ole.chart_id_ref.is_none() {
+        let Some(path) = ole.chart_id_ref.clone() else {
             return;
+        };
+        if !(ole.chart_switch_fallback.as_ref()).is_some_and(|ole| readable(ole.bin_data_id)) {
+            report.lost_charts.push(path);
         }
         if ole.fold_chart_into_fallback() {
             debug_assert!(
@@ -485,6 +501,7 @@ fn fold_hwpx_chart_ole_for_hwp(doc: &mut Document, report: &mut AdapterReport) {
     // 차트 XML 은 HWP5 에 담을 자리가 없다. 남기면 `cfb_writer` 폴백이 DocInfo 미등록
     // 정크 스트림을 만들고 `--verify` 가 개수 불일치로 실패한다. 한컴이 읽는 표현은
     // 중첩 CFB 안의 `OOXMLChartContents` 사본이므로 내용 손실도 없다.
+    doc.bin_data_content = contents;
     let before = doc.bin_data_content.len();
     doc.bin_data_content
         .retain(|content| content.extension != OOXML_CHART_EXTENSION);

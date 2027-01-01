@@ -27,6 +27,11 @@ pub(crate) fn mark_missing(part: &str, reason: &dyn std::fmt::Display) {
     MISSING.with_borrow_mut(|missing| name_missing(missing, [part]));
 }
 
+/// 다른 이름으로 알리기로 한 파일을 목록에서 뺀다. 일부만 읽었다는 표시는 남는다.
+pub(crate) fn forget_missing(part: &str) {
+    MISSING.with_borrow_mut(|missing| missing.retain(|name| name != part));
+}
+
 /// 빠진 파일의 이름을 목록에 더한다.
 pub(crate) fn name_missing(
     missing: &mut Vec<String>,

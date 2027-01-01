@@ -155,16 +155,43 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+    use crate::model::bin_data::{CompressedStream, DecryptedStream};
     use crate::password_crypto::Hwp5Key;
+    use std::sync::{Arc, Mutex};
 
     fn result(raw: Vec<u8>, password: Option<Hwp5Key>) -> (bool, usize) {
-        let mut inflate = BinDataInflate::hwp(raw, password, is_stored);
+        let stream = match password {
+            None => CompressedStream::Plain(raw),
+            Some(key) => {
+                CompressedStream::Encrypted(Arc::new(Mutex::new(DecryptedStream::new(raw, key))))
+            }
+        };
+        let mut inflate = BinDataInflate::hwp(stream, is_stored);
         for step in 1.. {
             if let Some(damaged) = inflate.step(&mut 40_000) {
                 return (damaged, step);
             }
         }
         unreachable!()
+    }
+
+    #[test]
+    fn decrypting_uses_up_the_budget_of_a_step() {
+        // 압축되지 않는 그림이라 푼 크기와 암호문 크기가 같다.
+        let mut seed = 1u32;
+        let pixels: Vec<u8> = std::iter::repeat_with(|| {
+            seed = seed.wrapping_mul(214013).wrapping_add(2531011);
+            (seed >> 16) as u8
+        })
+        .take(64 * 1024)
+        .collect();
+        let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+        raw.write_all(&pixels).unwrap();
+        let raw = raw.finish().unwrap();
+        let key = Hwp5Key::new(b"123456");
+        assert!(result(raw.clone(), None).1 < 5);
+        // 한 번에 1KB만 푼다. WASM에서 1ms가 되지 않는다.
+        assert!(result(key.encrypt(&raw), Some(key)).1 >= raw.len() / 1024);
     }
 
     #[test]

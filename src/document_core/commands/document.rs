@@ -71,6 +71,8 @@ pub struct HwpExportVerification {
 /// second partial lowering pipeline or mutate this adapter-owned snapshot.
 pub struct HwpExportSnapshot {
     document: Document,
+    /// HWP로 옮기지 못한 HWPX 차트.
+    lost_charts: Vec<String>,
 }
 
 impl HwpExportSnapshot {
@@ -89,6 +91,33 @@ impl HwpExportSnapshot {
         serialize: impl FnOnce(&Document) -> Result<T, crate::serializer::SerializeError>,
     ) -> Result<T, HwpError> {
         serialize(&self.document).map_err(|error| HwpError::RenderError(error.to_string()))
+    }
+
+    /// 저장 바이트와 내용 손실. 직렬화기는 이미 접은 차트를 모르므로 옮기지 못한 차트를 더한다.
+    fn serialize_with_report(
+        &self,
+        serialize: impl FnOnce(
+            &Document,
+        ) -> Result<
+            crate::serializer::SerializedDocument,
+            crate::serializer::SerializeError,
+        >,
+    ) -> Result<crate::serializer::SerializedDocument, HwpError> {
+        use crate::serializer::content_loss::{
+            ContentLoss, ContentLossCode, ContentLossReason, ContentLossSubject,
+        };
+
+        let (bytes, mut losses) = self.serialize_with(serialize)?.into_parts();
+        for path in &self.lost_charts {
+            losses.record(ContentLoss {
+                code: ContentLossCode::ControlOmitted,
+                subject: ContentLossSubject::Control,
+                path: path.clone(),
+                reason: ContentLossReason::ResourceReadFailedOrLimitExceeded,
+                resource_id: None,
+            });
+        }
+        Ok(crate::serializer::SerializedDocument::new(bytes, losses))
     }
 
     pub fn serialize(&self) -> Result<Vec<u8>, HwpError> {
@@ -4118,7 +4147,7 @@ impl DocumentCore {
         if keep_chart_drop_caps {
             crate::document_core::converters::hwpx_to_hwp::keep_chart_drop_caps(&mut snapshot);
         }
-        let _report = try_convert_if_hwpx_source(&mut snapshot, self.source_format, storage)?;
+        let report = try_convert_if_hwpx_source(&mut snapshot, self.source_format, storage)?;
         super::header_footer_ops::refresh_header_footer_file_name_fields(
             &mut snapshot,
             &self.file_name,
@@ -4131,7 +4160,10 @@ impl DocumentCore {
         // [#9878] 정리로 바뀐 BIN_DATA 목록은 아래 DocInfo 재구성에 실린다.
         self.prune_edit_orphaned_bin_data(&mut snapshot, true);
         Self::refresh_doc_info_raw_cache(&mut snapshot, storage)?;
-        Ok(HwpExportSnapshot { document: snapshot })
+        Ok(HwpExportSnapshot {
+            document: snapshot,
+            lost_charts: report.lost_charts,
+        })
     }
     /// HWPX 출처 IR 을 HWP 호환 형태로 변환 후 HWP 5.0 CFB 바이너리로 직렬화한다 (#178).
     ///
@@ -4196,7 +4228,7 @@ impl DocumentCore {
         &self,
     ) -> Result<crate::serializer::SerializedDocument, HwpError> {
         self.prepare_hwp_export_snapshot()
-            .serialize_with(crate::serializer::serialize_document_with_report)
+            .serialize_with_report(crate::serializer::serialize_document_with_report)
     }
 
     /// 비밀번호 HWP 스냅숏 저장 + 내용 손실 보고 (#4430).
@@ -4205,7 +4237,7 @@ impl DocumentCore {
         password: &[u8],
     ) -> Result<crate::serializer::SerializedDocument, HwpError> {
         self.prepare_hwp_export_snapshot()
-            .serialize_with(|document| {
+            .serialize_with_report(|document| {
                 crate::serializer::serialize_hwp_with_password_and_report(document, password)
             })
     }

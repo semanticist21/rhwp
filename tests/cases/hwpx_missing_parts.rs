@@ -738,8 +738,8 @@ fn saved_copy_of_a_document_without_its_chart_part_opens_whole() {
     }
 }
 
-#[test]
-fn a_chart_drawn_from_an_ole_without_its_data_says_so() {
+/// 차트가 하나인 한컴 문서와 그 이름, 차트 파일, 대체 OLE 파일.
+fn one_chart() -> (String, Package, String, String) {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hancom_chart_insert");
     let mut files = Vec::new();
@@ -752,8 +752,12 @@ fn a_chart_drawn_from_an_ole_without_its_data_says_so() {
         .find(|(name, _)| name.ends_with(".ole"))
         .map(|(name, _)| name.clone())
         .unwrap();
-    let mut picture_only = package.clone().without(&[&chart]);
-    for (name, data) in &mut picture_only.0 {
+    (name, package, chart, ole)
+}
+
+/// 대체 OLE `ole`에서 차트 데이터를 빼고 그림만 남긴다.
+fn leave_only_picture(package: &mut Package, ole: &str) {
+    for (name, data) in &mut package.0 {
         if *name == ole {
             let at = data
                 .windows(4)
@@ -765,6 +769,61 @@ fn a_chart_drawn_from_an_ole_without_its_data_says_so() {
             *data = file.into_inner().into_inner();
         }
     }
+}
+
+#[test]
+fn a_missing_chart_is_never_replaced_by_one_with_the_same_number() {
+    let (name, mut package, chart, ole) = one_chart();
+    let data = chart_view(&package.bytes()).0;
+    // 없는 `Chart/graph1.xml`을 가리키게 하고, 번호가 같은 다른 차트를 둔다.
+    let absent = chart.replace("/chart", "/graph");
+    package.edit(S0, |xml| xml.replace(&chart, &absent));
+    package.edit(&chart, |xml| xml.replace("<c:v>", "<c:v>9"));
+    // 제 사본이 대체 OLE에 있으면 그것을 그린다.
+    let parsed = package.open(&name);
+    assert_eq!(parsed.missing_parts, [""; 0], "{name}");
+    assert_eq!(chart_view(&package.bytes()).0, data, "{name}");
+    assert_saves(&package, &name);
+    // 없으면 빠졌다고 알려 원본을 지킨다.
+    let mut picture_only = package.clone();
+    leave_only_picture(&mut picture_only, &ole);
+    for (package, missing) in [
+        (picture_only, format!("{absent}#data")),
+        (package.without(&[&ole]), absent),
+    ] {
+        let parsed = package.open(&name);
+        assert_eq!(parsed.missing_parts, [missing], "{name}");
+        assert!(parsed.partially_read, "{name}");
+        assert_saves(&package, &name);
+    }
+}
+
+#[test]
+fn a_chart_hwp_cannot_carry_is_reported_when_saved() {
+    let (name, package, chart, ole) = one_chart();
+    let losses = |bytes: &[u8]| {
+        let core = DocumentCore::from_bytes(bytes).unwrap();
+        assert!(!core.is_partially_read(), "{name}");
+        let saved = core.export_hwp_with_adapter_snapshot_with_report().unwrap();
+        let encrypted = core
+            .export_hwp_with_adapter_snapshot_with_password_and_report(b"1234")
+            .unwrap();
+        assert_eq!(saved.content_loss(), encrypted.content_loss());
+        let hwpx = core.export_hwpx_native_with_report().unwrap();
+        assert!(hwpx.content_loss().losses().is_empty(), "{name}");
+        let losses = saved.content_loss().losses().iter();
+        losses.map(|loss| loss.path.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(losses(&package.bytes()), [""; 0], "{name}");
+    // 차트는 온전하고 HWP가 쓰는 대체 OLE만 깨졌다.
+    assert_eq!(losses(&package.damaged(&[&ole], true)), [chart], "{name}");
+}
+
+#[test]
+fn a_chart_drawn_from_an_ole_without_its_data_says_so() {
+    let (name, package, chart, ole) = one_chart();
+    let mut picture_only = package.clone().without(&[&chart]);
+    leave_only_picture(&mut picture_only, &ole);
     let shown = |bytes: &[u8]| {
         let core = DocumentCore::from_bytes(bytes).unwrap();
         let page = core.render_page_svg_native(0).unwrap();
@@ -801,20 +860,9 @@ fn a_chart_drawn_from_an_ole_without_its_data_says_so() {
     for bytes in [damaged, without.bytes()] {
         let parsed = parse(&bytes).unwrap();
         assert!(parsed.partially_read, "{name}");
-        assert!(
-            parsed.missing_parts.contains(&chart),
-            "{name}: {:?}",
-            parsed.missing_parts
-        );
+        assert_eq!(parsed.missing_parts, [chart.as_str()], "{name}");
         assert_bytes_save(&bytes, &name);
     }
-    assert_eq!(
-        parse(&package.damaged(&[&chart, &ole], true))
-            .unwrap()
-            .missing_parts,
-        [chart],
-        "{name}"
-    );
 }
 
 /// 쪽마다 그린 그림의 바이트. 빈 그림은 뺀다.

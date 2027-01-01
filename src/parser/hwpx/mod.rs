@@ -25,8 +25,8 @@ pub(crate) mod zip_repair;
 use std::collections::{HashMap, HashSet};
 
 use crate::model::bin_data::{
-    BinData, BinDataContent, BinDataInflate, BinDataProbe, BinDataReadCache, BinDataStates,
-    BinDataType, MAX_BIN_DATA_BYTES,
+    BinData, BinDataBytes, BinDataContent, BinDataInflate, BinDataProbe, BinDataReadCache,
+    BinDataStates, BinDataType, MAX_BIN_DATA_BYTES,
 };
 use crate::model::document::{Document, FileHeader, HwpVersion, Section};
 
@@ -637,12 +637,20 @@ fn recover_charts(doc: &mut Document) {
     // 같은 대체 OLE를 가리키는 차트가 많아도 한 번만 푼다.
     let mut oles: std::collections::HashMap<u32, Option<super::ole_container::OleContainer>> =
         Default::default();
+    let mut unread_oles = HashSet::new();
     crate::document_core::for_each_ole_mut(doc, &mut |chart| {
         let Some(path) = &chart.chart_id_ref else {
             return;
         };
         let id = chart.bin_data_id;
-        if (contents.iter()).any(|c| u32::from(c.id) == id && c.extension == OOXML_CHART) {
+        // 저장 ID는 이름의 번호로만 정해진다. `graph1.xml`이 없을 때 번호가 같은 `chart1.xml`을 대신 그리지 않는다.
+        let number = section::chart_number(path);
+        let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        let numbered = CHART_NUMBERS.contains(&number)
+            && package_paths::same_entry_path(&format!("chart{number}.xml"), file);
+        if numbered
+            && (contents.iter()).any(|c| u32::from(c.id) == id && c.extension == OOXML_CHART)
+        {
             return;
         }
         let path = path.clone();
@@ -655,9 +663,8 @@ fn recover_charts(doc: &mut Document) {
         });
         let copy = (ole.as_ref().and_then(|ole| ole.ooxml_chart.as_ref()))
             .filter(|xml| crate::ooxml_chart::OoxmlChart::parse(xml).is_some());
-        let number = section::chart_number(&path);
         match copy {
-            Some(xml) if CHART_NUMBERS.contains(&number) => {
+            Some(xml) if numbered => {
                 contents.push(BinDataContent {
                     id: CHART_ID_BASE + number,
                     data: xml.clone().into(),
@@ -680,6 +687,7 @@ fn recover_charts(doc: &mut Document) {
         if ole.is_none() {
             // 풀 수 없는 대체 OLE를 가리킨 채 두면 차트 하나를 차트와 개체로 두 번 알린다.
             chart.bin_data_id = 0;
+            unread_oles.insert(ole_id);
         }
     });
     contents.sort_by_key(|content| {
@@ -690,6 +698,21 @@ fn recover_charts(doc: &mut Document) {
         }
     });
     doc.bin_data_content = contents;
+    // 파일 안에 없는 대체 OLE는 목록을 읽을 때 이미 알렸다. 다른 개체가 쓰지 않으면 차트만 알린다.
+    crate::document_core::visit_seen_bin_data_refs(doc, &mut |id| {
+        unread_oles.remove(&u32::from(id));
+    });
+    for id in unread_oles
+        .into_iter()
+        .filter_map(|id| u16::try_from(id).ok())
+    {
+        let index = crate::model::bin_data::content_index(&doc.bin_data_content, id);
+        if let Some(BinDataBytes::Lazy { key, .. }) =
+            index.map(|index| &doc.bin_data_content[index].data)
+        {
+            super::partial_read::forget_missing(key);
+        }
+    }
     for (path, drawn) in lost {
         let part = if drawn { format!("{path}#data") } else { path };
         super::partial_read::mark_missing(&part, &"차트를 읽을 수 없다");

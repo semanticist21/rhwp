@@ -45,8 +45,12 @@ mod shadow_margin_scope;
 pub mod tags;
 pub(crate) mod tracked_viewtext;
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use crate::model::bin_data::{
     BinDataContent, BinDataInflate, BinDataProbe, BinDataReadCache, BinDataStates,
+    CompressedStream, DecryptedStream,
 };
 use crate::model::document::{
     Document, FileHeader as ModelFileHeader, HwpVersion as ModelHwpVersion, Preview, PreviewImage,
@@ -1488,15 +1492,6 @@ fn bin_data_stream_is_compressed(
     }
 }
 
-fn decode_encrypted_stream_limited(
-    raw: &[u8],
-    password: Hwp5Key,
-    compressed: bool,
-    max_bytes: usize,
-) -> Option<Vec<u8>> {
-    crypto::decrypt_with_key_limited(raw, password, compressed, max_bytes).ok()
-}
-
 /// LenientCfbReader로 BinData 로드
 fn load_bin_data_content_lenient(
     lenient: &cfb_reader::LenientCfbReader,
@@ -2252,6 +2247,8 @@ struct Hwp5BinResolver {
     framed: bool,
     /// 그림 지연 로딩에는 암호 원문 대신 DocInfo에서 확인한 키만 쓴다.
     password: Option<Hwp5Key>,
+    /// 암호를 푼 스트림. 확인하거나 그리느라 푼 것을 다시 풀지 않는다.
+    decrypted: Mutex<HashMap<String, Arc<Mutex<DecryptedStream>>>>,
     states: BinDataStates,
 }
 
@@ -2270,44 +2267,70 @@ impl Hwp5BinResolver {
         self.compressed_streams.get(key).copied().unwrap_or(false)
     }
 
-    /// raw BinData 바이트를 복호화(암호 문서)+압축 해제한다.
-    /// 비암호 문서에서 압축 해제 실패 시 원본을 그대로 반환한다(기존 동작).
-    fn try_decode(&self, key: &str, raw: &[u8]) -> Option<Vec<u8>> {
-        if let Some(pwd) = self.password {
-            let compressed = self.is_compressed(key);
-            crypto::decrypt_with_key_limited(
-                raw,
-                pwd,
-                compressed,
+    fn read_raw(&self, key: &str) -> Result<Vec<u8>, cfb_reader::CfbError> {
+        let mut cfb = self.cfb.lock().unwrap_or_else(|e| e.into_inner());
+        cfb.read_bin_data(key)
+    }
+
+    /// 암호 문서의 스트림. 같은 스트림은 늘 같은 것을 주므로 암호를 한 번만 푼다.
+    fn encrypted(
+        &self,
+        key: &str,
+        password: Hwp5Key,
+    ) -> Result<Arc<Mutex<DecryptedStream>>, cfb_reader::CfbError> {
+        let mut decrypted = self.decrypted.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(stream) = decrypted.get(key) {
+            return Ok(stream.clone());
+        }
+        let stream = DecryptedStream::new(self.read_raw(key)?, password);
+        let stream = Arc::new(Mutex::new(stream));
+        decrypted.insert(key.to_owned(), stream.clone());
+        Ok(stream)
+    }
+
+    /// 압축은 풀지 않고 암호만 푼 바이트.
+    fn read_stored(&self, key: &str) -> Result<Vec<u8>, cfb_reader::CfbError> {
+        match self.password {
+            Some(password) => {
+                let stream = self.encrypted(key, password)?;
+                let mut stream = stream.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(stream.all().to_vec())
+            }
+            None => self.read_raw(key),
+        }
+    }
+
+    /// 압축을 푼다. 암호 없는 문서에서 풀리지 않으면 원본을 그대로 돌려준다(기존 동작).
+    fn try_decode(&self, key: &str, stored: Vec<u8>) -> Option<Vec<u8>> {
+        if self.password.is_some() {
+            return crypto::decode_decrypted_limited(
+                stored,
+                self.is_compressed(key),
                 MAX_PASSWORD_PROTECTED_BIN_DATA_OUTPUT_BYTES,
             )
-            .ok()
-        } else {
-            match cfb_reader::decompress_stream(raw) {
-                Ok(d) => {
-                    self.states.note(key, false);
-                    Some(d)
-                }
-                Err(_) => Some(raw.to_vec()),
+            .ok();
+        }
+        match cfb_reader::decompress_stream(&stored) {
+            Ok(d) => {
+                self.states.note(key, false);
+                Some(d)
             }
+            Err(_) => Some(stored),
         }
     }
 
     fn read_limited(&self, key: &str, max_bytes: usize) -> Option<Vec<u8>> {
-        let stream = {
+        let stream = if self.password.is_some() {
+            self.read_stored(key)
+        } else {
             let mut cfb = self.cfb.lock().unwrap_or_else(|e| e.into_inner());
-            if self.password.is_some() {
-                // 암호 문서는 블록 단위 복호화가 전체 스트림을 요구한다.
-                cfb.read_bin_data(key)
-            } else {
-                cfb.read_decoded_bin_data_limited(key, max_bytes)
-                    .map(|(bytes, inflated)| {
-                        if inflated {
-                            self.states.note(key, false);
-                        }
-                        bytes
-                    })
-            }
+            cfb.read_decoded_bin_data_limited(key, max_bytes)
+                .map(|(bytes, inflated)| {
+                    if inflated {
+                        self.states.note(key, false);
+                    }
+                    bytes
+                })
         };
         let mut bytes = match stream {
             Ok(data) => data,
@@ -2316,9 +2339,9 @@ impl Hwp5BinResolver {
                 return None;
             }
         };
-        if let Some(password) = self.password {
-            let compressed = self.is_compressed(key);
-            bytes = decode_encrypted_stream_limited(&bytes, password, compressed, max_bytes)?;
+        if self.password.is_some() {
+            bytes =
+                crypto::decode_decrypted_limited(bytes, self.is_compressed(key), max_bytes).ok()?;
             self.states.note(key, false);
         }
         if self.ole_streams.contains(key) && bytes.len() >= 12 {
@@ -2336,11 +2359,7 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
         if self.states.is_lost(key) {
             return Vec::new();
         }
-        let mut cfb = match self.cfb.lock() {
-            Ok(c) => c,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let raw = match cfb.read_bin_data(key) {
+        let stored = match self.read_stored(key) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("경고: BinData '{}' 로드 실패: {}", key, e);
@@ -2348,7 +2367,7 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
             }
         };
 
-        let mut decompressed = match self.try_decode(key, &raw) {
+        let mut decompressed = match self.try_decode(key, stored) {
             Some(d) => d,
             None => {
                 eprintln!(
@@ -2414,30 +2433,18 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
     }
 
     fn resolve_raw(&self, key: &str) -> Option<crate::model::bin_data::StoredBinData> {
-        let raw = {
-            let mut cfb = match self.cfb.lock() {
-                Ok(cfb) => cfb,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            match cfb.read_bin_data(key) {
-                Ok(data) => data,
-                Err(error) => {
-                    eprintln!("경고: BinData '{}' 원본 로드 실패: {}", key, error);
-                    return None;
-                }
+        let mut bytes = match self.read_stored(key) {
+            Ok(data) => data,
+            Err(error) => {
+                eprintln!("경고: BinData '{}' 원본 로드 실패: {}", key, error);
+                return None;
             }
         };
-        let bytes = if let Some(password) = self.password {
-            let mut bytes = password.decrypt(&raw);
-            if self.framed {
-                crypto::unframe_password_stream(&mut bytes);
-            }
-            bytes
-        } else {
-            raw
-        };
+        if self.password.is_some() && self.framed {
+            crypto::unframe_password_stream(&mut bytes);
+        }
         Some(crate::model::bin_data::StoredBinData {
-            compressed: self.compressed_streams.get(key).copied().unwrap_or(false),
+            compressed: self.is_compressed(key),
             bytes,
         })
     }
@@ -2446,16 +2453,26 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
         if let Some(damaged) = self.states.known(key) {
             return BinDataProbe::Known { damaged };
         }
-        let mut cfb = self.cfb.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = cfb.read_bin_data(key);
-        *budget = budget.saturating_sub(raw.as_ref().map_or(0, Vec::len));
-        match raw {
-            Err(_) => BinDataProbe::Known { damaged: true },
-            Ok(raw) if self.is_compressed(key) => BinDataProbe::Inflate(Box::new(
-                BinDataInflate::hwp(raw, self.password, damaged_bin_data::is_stored),
-            )),
-            Ok(_) => BinDataProbe::Known { damaged: false },
+        let stream = match self.password.filter(|_| self.is_compressed(key)) {
+            Some(password) => self
+                .encrypted(key, password)
+                .map(CompressedStream::Encrypted),
+            None => self.read_raw(key).map(CompressedStream::Plain),
+        };
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(_) => return BinDataProbe::Known { damaged: true },
+        };
+        if let CompressedStream::Plain(raw) = &stream {
+            *budget = budget.saturating_sub(raw.len());
         }
+        if !self.is_compressed(key) {
+            return BinDataProbe::Known { damaged: false };
+        }
+        BinDataProbe::Inflate(Box::new(BinDataInflate::hwp(
+            stream,
+            damaged_bin_data::is_stored,
+        )))
     }
 
     fn set_lost(&self, key: &str) {
@@ -2472,23 +2489,16 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
     /// 암호 `MAX_PASSWORD_PROTECTED_BIN_DATA_OUTPUT_BYTES`) 초과 항목은 bounded 로드 경로가
     /// placeholder 로 접으므로 길이도 0 으로 보고한다.
     fn resolved_len(&self, key: &str) -> usize {
-        let raw = {
-            let mut cfb = match self.cfb.lock() {
-                Ok(cfb) => cfb,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            match cfb.read_bin_data(key) {
-                Ok(data) => data,
-                Err(_) => return 0,
-            }
+        let plain = match self.read_stored(key) {
+            Ok(data) => data,
+            Err(_) => return 0,
         };
 
-        let stream_compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
-        let (plain, len) = if let Some(password) = self.password {
-            // 복호화(1:1) 후 압축 여부에 따라 길이만 센다. resolve() 는 오류·상한
+        let stream_compressed = self.is_compressed(key);
+        let len = if self.password.is_some() {
+            // 압축 여부에 따라 길이만 센다. resolve() 는 오류·상한
             // 초과 시 빈 값을 반환하므로 길이도 0 이다.
-            let plain = password.decrypt(&raw);
-            let len = if stream_compressed {
+            if stream_compressed {
                 match cfb_reader::decompressed_len_capped(
                     &plain,
                     MAX_PASSWORD_PROTECTED_BIN_DATA_OUTPUT_BYTES,
@@ -2500,19 +2510,17 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
                 return 0;
             } else {
                 plain.len()
-            };
-            (plain, len)
+            }
         } else {
-            let len = match cfb_reader::decompressed_len_capped(
-                &raw,
+            match cfb_reader::decompressed_len_capped(
+                &plain,
                 crate::model::bin_data::MAX_BIN_DATA_BYTES,
             ) {
                 Ok(len) => len,
                 Err(cfb_reader::CfbError::LimitExceeded(_)) => return 0,
                 // 해제 실패 시 원본 바이트를 그대로 노출하는 resolve() 를 미러링.
-                Err(_) => raw.len(),
-            };
-            (raw, len)
+                Err(_) => plain.len(),
+            }
         };
 
         // resolve() 의 OLE size prefix strip 을 선두 12바이트만 해제해 미러링한다.
@@ -2578,6 +2586,7 @@ fn load_bin_data_content(
                 compressed_streams,
                 framed,
                 password,
+                decrypted: Default::default(),
                 states: BinDataStates::default(),
             })),
             Err(e) => {
@@ -3998,12 +4007,12 @@ mod tests {
         let encrypted = crypto::encrypt_password_stream_for_test(&compressed, PASSWORD);
 
         assert!(
-            decode_encrypted_stream_limited(&encrypted, Hwp5Key::new(PASSWORD), true, 1024)
-                .is_none(),
+            crypto::decrypt_with_key_limited(&encrypted, Hwp5Key::new(PASSWORD), true, 1024)
+                .is_err(),
             "압축 해제 결과가 상한을 넘으면 materialize하지 않아야 함"
         );
         assert_eq!(
-            decode_encrypted_stream_limited(
+            crypto::decrypt_with_key_limited(
                 &encrypted,
                 Hwp5Key::new(PASSWORD),
                 true,
@@ -4012,6 +4021,48 @@ mod tests {
             .unwrap(),
             plaintext
         );
+    }
+
+    /// 그림 확인이 푼 암호를 그리거나 저장할 때 다시 풀지 않는다.
+    #[test]
+    fn a_checked_picture_keeps_its_decrypted_bytes() {
+        let data = std::fs::read("samples/hwp3-sample16-hwp5-2024-password-123456.hwp").unwrap();
+        let key = Hwp5Key::new(b"123456");
+        let info = parse_document_with_password(&data, b"123456")
+            .unwrap()
+            .doc_info;
+        let names = info.bin_data_list.iter().map(|bd| {
+            let ext = bd.extension.as_deref().unwrap_or("OLE");
+            format!("BIN{:04X}.{ext}", bd.storage_id)
+        });
+        let compressed_streams: HashMap<String, bool> = names.map(|name| (name, true)).collect();
+        assert!(compressed_streams.len() > 1);
+        let resolver = Hwp5BinResolver {
+            cache: BinDataReadCache::default(),
+            cfb: Mutex::new(cfb_reader::CfbReader::open(&data).unwrap()),
+            ole_streams: Default::default(),
+            compressed_streams,
+            framed: true,
+            password: Some(key),
+            decrypted: Default::default(),
+            states: BinDataStates::default(),
+        };
+        for name in resolver.compressed_streams.keys() {
+            use crate::model::bin_data::BinDataResolver;
+
+            let mut budget = usize::MAX;
+            let BinDataProbe::Inflate(mut inflate) = resolver.probe(name, &mut budget) else {
+                panic!("{name}");
+            };
+            assert_eq!(inflate.step(&mut budget), Some(false), "{name}");
+            let raw = resolver.read_raw(name).unwrap();
+            let stream = resolver.encrypted(name, key).unwrap();
+            let left = stream.lock().unwrap().encrypted_len();
+            // 압축이 끝난 뒤의 끝 영역만 남는다.
+            assert!(left < 1024, "{name}: {left} / {}", raw.len());
+            assert_eq!(resolver.read_stored(name).unwrap(), key.decrypt(&raw));
+            assert_eq!(stream.lock().unwrap().encrypted_len(), 0);
+        }
     }
 
     /// 암호를 건 본문이 잘려 있으면 글이 빠진 채 말없이 열리지 않는다. 압축하지 않은 본문이 레코드 경계에서 잘리면

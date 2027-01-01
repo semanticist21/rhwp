@@ -303,33 +303,95 @@ pub enum BinDataProbe {
     Inflate(Box<BinDataInflate>),
 }
 
-/// 압축된 원본을 앞에서부터 읽는다. 암호 문서면 읽는 만큼만 복호화한다.
+/// 암호 문서의 스트림 하나. 1비트 CFB는 한 바이트를 푸는 데 AES를 여덟 번 돌려 압축을 푸는 것보다 훨씬 느리다.
+/// 그래서 앞에서부터 필요한 만큼만 풀고, 푼 바이트는 확인·그리기·저장이 함께 쓴다.
+pub(crate) struct DecryptedStream {
+    /// `plain`까지는 푼 바이트, 그 뒤는 암호문이다.
+    bytes: Vec<u8>,
+    plain: usize,
+    /// 푼 바이트로 덮어쓴 바로 앞 암호문 16바이트. CFB1과 DES 모두 이것만 있으면 중간부터 풀린다.
+    before: [u8; 16],
+    key: Hwp5Key,
+}
+
+impl DecryptedStream {
+    /// 한 번에 푸는 바이트.
+    const STEP: usize = 1024;
+
+    pub(crate) fn new(ciphertext: Vec<u8>, key: Hwp5Key) -> Self {
+        Self {
+            bytes: ciphertext,
+            plain: 0,
+            before: [0; 16],
+            key,
+        }
+    }
+
+    /// `at`부터 많아야 한 번에 푸는 만큼 읽는다. 읽은 바이트와 그 가운데 이번에 새로 푼 수를 준다.
+    fn read(&mut self, at: usize) -> (&[u8], usize) {
+        let mut decrypted = 0;
+        if at == self.plain && at < self.bytes.len() {
+            let end = self.bytes.len().min(at + Self::STEP);
+            let mut block = Vec::with_capacity(16 + end - at);
+            if at > 0 {
+                block.extend_from_slice(&self.before);
+            }
+            let skip = block.len();
+            block.extend_from_slice(&self.bytes[at..end]);
+            if let Some(last) = block.last_chunk() {
+                self.before = *last;
+            }
+            self.bytes[at..end].copy_from_slice(&self.key.decrypt(&block)[skip..]);
+            self.plain = end;
+            decrypted = end - at;
+        }
+        let end = self.plain.min(at + Self::STEP);
+        (&self.bytes[at..end], decrypted)
+    }
+
+    /// 아직 풀지 않은 바이트.
+    #[cfg(test)]
+    pub(crate) fn encrypted_len(&self) -> usize {
+        self.bytes.len() - self.plain
+    }
+
+    /// 나머지를 모두 풀고 전체를 준다.
+    pub(crate) fn all(&mut self) -> &[u8] {
+        while self.plain < self.bytes.len() {
+            self.read(self.plain);
+        }
+        &self.bytes
+    }
+}
+
+/// 압축을 풀 스트림.
+pub(crate) enum CompressedStream {
+    Plain(Vec<u8>),
+    Encrypted(Arc<Mutex<DecryptedStream>>),
+}
+
+/// 압축된 원본을 앞에서부터 읽는다. 암호 문서면 읽는 만큼만 푼다.
 struct CompressedInput {
-    raw: Vec<u8>,
+    stream: CompressedStream,
     at: usize,
-    password: Option<Hwp5Key>,
+    /// 마지막으로 물은 뒤 새로 푼 암호문 바이트.
+    decrypted: usize,
 }
 
 impl std::io::Read for CompressedInput {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        // 저장할 때 다시 쓰려고 기억하는 큰 암호문에 이 조각들이 섞이지 않게 작게 푼다.
-        let most = if self.password.is_some() {
-            2048
-        } else {
-            buffer.len()
-        };
-        let count = buffer.len().min(most).min(self.raw.len() - self.at);
-        let end = self.at + count;
-        match self.password {
-            None => buffer[..count].copy_from_slice(&self.raw[self.at..end]),
-            Some(password) => {
-                // CFB1과 DES 모두 바로 앞 16바이트만 함께 주면 중간부터 풀린다.
-                let before = self.at.min(16);
-                let plain = password.decrypt(&self.raw[self.at - before..end]);
-                buffer[..count].copy_from_slice(&plain[before..]);
+        use std::io::Read;
+
+        let count = match &self.stream {
+            CompressedStream::Plain(raw) => (&raw[self.at..]).read(buffer)?,
+            CompressedStream::Encrypted(stream) => {
+                let mut stream = stream.lock().unwrap_or_else(|e| e.into_inner());
+                let (mut plain, decrypted) = stream.read(self.at);
+                self.decrypted += decrypted;
+                plain.read(buffer)?
             }
-        }
-        self.at = end;
+        };
+        self.at += count;
         Ok(count)
     }
 }
@@ -339,7 +401,19 @@ enum Inflater {
     Zlib(flate2::read::ZlibDecoder<CompressedInput>),
 }
 
-/// 압축 하나를 조금씩 풀며 끝까지 풀리는지 확인한다. 푼 바이트는 모으지 않는다.
+impl Inflater {
+    fn input(&mut self) -> &mut CompressedInput {
+        match self {
+            Self::Deflate(inflater) => inflater.get_mut(),
+            Self::Zlib(inflater) => inflater.get_mut(),
+        }
+    }
+}
+
+/// 암호문 한 바이트를 푸는 데 드는 시간은 압축을 이만큼 푸는 시간과 같다(WASM에서 0.6µs와 4ns).
+const DECRYPT_COST: usize = 128;
+
+/// 압축 하나를 조금씩 풀며 끝까지 풀리는지 확인한다. 압축을 푼 바이트는 모으지 않는다.
 #[doc(hidden)]
 pub struct BinDataInflate {
     inflater: Option<Inflater>,
@@ -355,24 +429,27 @@ impl BinDataInflate {
     /// HWPX의 deflate 엔트리.
     pub(crate) fn zip(entry: DeflatedZipEntry) -> Self {
         let checksum = Some((flate2::Crc::new(), entry.crc32));
-        Self::new(entry.compressed_bytes, None, checksum, None)
+        Self::new(
+            CompressedStream::Plain(entry.compressed_bytes),
+            checksum,
+            None,
+        )
     }
 
     /// HWP의 스트림. `stored`는 압축하지 않고 담은 자료인지 답한다.
-    pub(crate) fn hwp(raw: Vec<u8>, password: Option<Hwp5Key>, stored: fn(&[u8]) -> bool) -> Self {
-        Self::new(raw, password, None, Some(stored))
+    pub(crate) fn hwp(stream: CompressedStream, stored: fn(&[u8]) -> bool) -> Self {
+        Self::new(stream, None, Some(stored))
     }
 
     fn new(
-        raw: Vec<u8>,
-        password: Option<Hwp5Key>,
+        stream: CompressedStream,
         checksum: Option<(flate2::Crc, u32)>,
         stored: Option<fn(&[u8]) -> bool>,
     ) -> Self {
         let input = CompressedInput {
-            raw,
+            stream,
             at: 0,
-            password,
+            decrypted: 0,
         };
         Self {
             inflater: Some(Inflater::Deflate(flate2::read::DeflateDecoder::new(input))),
@@ -382,7 +459,7 @@ impl BinDataInflate {
         }
     }
 
-    /// `budget` 바이트만큼 풀고 그만큼 줄인다. 다 풀었으면 손상되었는지 답한다.
+    /// `budget` 바이트만큼 풀고 그만큼 줄인다. 암호를 푸는 일도 걸리는 시간만큼 센다. 다 풀었으면 손상되었는지 답한다.
     pub(crate) fn step(&mut self, budget: &mut usize) -> Option<bool> {
         use std::io::Read;
 
@@ -392,6 +469,8 @@ impl BinDataInflate {
                 Inflater::Deflate(inflater) => inflater.read(&mut chunk),
                 Inflater::Zlib(inflater) => inflater.read(&mut chunk),
             };
+            let decrypted = std::mem::take(&mut self.inflater.as_mut()?.input().decrypted);
+            *budget = budget.saturating_sub(decrypted * DECRYPT_COST);
             match read {
                 Ok(0) => {
                     let (crc, expected) = match &self.checksum {
