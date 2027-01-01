@@ -8,7 +8,10 @@
 //!
 //! 한컴 2024가 편집 뒤 저장한 표와 저장소 견본의 글자처럼 취급한 표가 이 값으로 닫힌다(2026-12-30 확인).
 
-use super::commands::text_editing::{next_cell_paragraph_top, wrap_cell_around_objects};
+use super::commands::text_editing::{
+    cell_block_objects_bottom, next_cell_paragraph_top, objects_above_pushed_lines,
+    wrap_cell_around_objects,
+};
 use super::tac_host_rows::{
     is_page_square, move_block_below, resize_host_line, shift_following, Flow,
 };
@@ -440,6 +443,19 @@ impl Settle<'_> {
         .zip(paragraphs[para].line_segs.last())
         .is_some_and(|(next, last)| next.vertical_pos >= last.vertical_pos + last.line_height);
         let next_top = (follows.then(|| self.next_top(paragraphs, para))).flatten();
+        let pushed = (!inline)
+            .then(|| objects_above_pushed_lines(paragraphs, para, self.styles, self.dpi, self.hwp3))
+            .flatten();
+        if let Some(above) = pushed {
+            // 표가 제 문단의 줄을 아래로 밀었으면 그 줄부터 표 아래 끝을 따른다.
+            let bottom = |para: &Paragraph| cell_block_objects_bottom(para, above).unwrap_or(0);
+            let old_bottom = bottom(&paragraphs[para]);
+            set_height(&mut paragraphs[para], control, new);
+            let delta = bottom(&paragraphs[para]) - old_bottom;
+            let moved = delta != 0
+                && !shift_following(paragraphs, (para, 0), None, delta, Flow::Nested).is_empty();
+            return old != new || moved;
+        }
         set_height(&mut paragraphs[para], control, new);
         let mut moved = if inline {
             self.host_line(paragraphs, para, control, Flow::Nested)

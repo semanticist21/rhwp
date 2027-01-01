@@ -852,29 +852,9 @@ pub(crate) fn next_cell_paragraph_top(
     );
     let before = crate::renderer::px_to_hwpunit(before, dpi);
     let own = (first.vertical_pos - before).max(0);
-    // ponytail: 칸 폭 대신 첫 줄의 오른쪽 끝을 쓴다. 가운데·오른쪽 정렬 개체가 여럿일 때 옆에 놓이는지만 달라진다.
-    let width = i64::from(first.column_start) + i64::from(first.segment_width);
-    let bottom_from = |above: i32| {
-        super::super::table_height::block_objects_bottom(para, above.into(), width)
-            .and_then(|bottom| i32::try_from(bottom).ok())
-    };
-    // 개체가 제 문단의 글줄을 아래로 밀면 개체는 그 줄 위, 앞 문단의 끝에 있다. 되감긴 줄 위에는 앞 문단이 없다.
-    let pushed_from = bottom_from(own).and_then(|_| {
-        let above = match index.checked_sub(1) {
-            Some(previous) => {
-                next_cell_paragraph_top(paragraphs, previous, styles, dpi, is_hwp3_variant)?
-            }
-            None => before,
-        };
-        let above = if above > first.vertical_pos + 2 {
-            0
-        } else {
-            (above - before).clamp(0, own)
-        };
-        (bottom_from(above)? <= own).then_some(above)
-    });
-    let above = pushed_from.unwrap_or(own);
-    let objects = bottom_from(above);
+    let above = objects_above_pushed_lines(paragraphs, index, styles, dpi, is_hwp3_variant);
+    let above = above.unwrap_or(own);
+    let objects = cell_block_objects_bottom(para, above);
     let captioned = crate::renderer::float_placement::reflow_picture_host_advance(para, dpi)
         .map(|advance| above.saturating_add(crate::renderer::px_to_hwpunit(advance, dpi)));
     [objects, captioned]
@@ -882,6 +862,48 @@ pub(crate) fn next_cell_paragraph_top(
         .flatten()
         .chain([line_end])
         .max()
+}
+
+/// 칸 문단의 자리 차지 개체가 제 문단의 글줄을 아래로 밀었으면 개체를 재는 자리. 개체는 그 줄 위, 앞 문단의 끝에 있다.
+pub(crate) fn objects_above_pushed_lines(
+    paragraphs: &[Paragraph],
+    index: usize,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) -> Option<i32> {
+    let para = paragraphs.get(index)?;
+    let first = para.line_segs.first()?;
+    cell_block_objects_bottom(para, first.vertical_pos)?;
+    let style = styles.para_styles.get(para.para_shape_id as usize);
+    let before = crate::renderer::hwp3_variant_flow_spacing_before(
+        style.map_or(0.0, |style| style.spacing_before),
+        is_hwp3_variant,
+    );
+    let before = crate::renderer::px_to_hwpunit(before, dpi);
+    let own = (first.vertical_pos - before).max(0);
+    let above = match index.checked_sub(1) {
+        Some(previous) => {
+            next_cell_paragraph_top(paragraphs, previous, styles, dpi, is_hwp3_variant)?
+        }
+        None => before,
+    };
+    // 되감긴 줄 위에는 앞 문단이 없다.
+    let above = if above > first.vertical_pos + 2 {
+        0
+    } else {
+        (above - before).clamp(0, own)
+    };
+    (cell_block_objects_bottom(para, above)? <= own).then_some(above)
+}
+
+/// `above`에서 잰 칸 문단의 자리 차지 개체의 아래 끝.
+pub(crate) fn cell_block_objects_bottom(para: &Paragraph, above: i32) -> Option<i32> {
+    let first = para.line_segs.first()?;
+    // ponytail: 칸 폭 대신 첫 줄의 오른쪽 끝을 쓴다. 가운데·오른쪽 정렬 개체가 여럿일 때 옆에 놓이는지만 달라진다.
+    let width = i64::from(first.column_start) + i64::from(first.segment_width);
+    super::super::table_height::block_objects_bottom(para, above.into(), width)
+        .and_then(|bottom| i32::try_from(bottom).ok())
 }
 
 /// 칸 문단 `pair[0]`과 `pair[1]` 사이 간격(HWPUNIT).

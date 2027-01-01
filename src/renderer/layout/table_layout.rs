@@ -30686,6 +30686,10 @@ content_cell_y + pad_top + match cell.vertical_align {
         end: usize,
     ) -> f64 {
         let profile = self.profile.get();
+        let nested = self
+            .nested_table_ptrs
+            .borrow()
+            .contains(&(std::ptr::from_ref(table) as usize));
         if !(profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
             // Opening a freshly split row still owns its full flow advance:
             // progressing serialized lines do not authenticate that opening
@@ -30706,10 +30710,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             || (start == 0
                 && cell.row_span == 1
                 && !units[end].page_frame_reset_before
-                && self
-                    .nested_table_ptrs
-                    .borrow()
-                    .contains(&(std::ptr::from_ref(table) as usize)))
+                && nested)
         {
             return 0.0;
         }
@@ -30757,10 +30758,11 @@ content_cell_y + pad_top + match cell.vertical_align {
                 && next.vis_start == 0
                 && next_para.text.trim().is_empty()
                 && self.stored_plain_paragraph_restart(cell, table, para, next_para);
-            // 저장된 쪽 경계에서는 다음 줄의 자리가 되감긴다. 그 줄도 이 줄의 뒷줄이다.
+            // 저장된 쪽 경계에서는 다음 줄의 자리가 되감긴다. 그 줄도 이 줄의 뒷줄이다. 중첩 표의 조각은 마지막 줄의
+            // 간격까지 갖는다(한컴 PDF `issue10555/artist_rights_act_comparison-2020` 27쪽 행 6: 46.4px).
             let progressing_line = (same_paragraph || serialized_paragraph_successor)
                 && (next_line.vertical_pos >= line.vertical_pos.saturating_add(line.line_height)
-                    || next_line.vertical_pos < line.vertical_pos);
+                    || (!nested && next_line.vertical_pos < line.vertical_pos));
             if !(progressing_line || first_paragraph_frame_restart)
                 || next_line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
                     != 0
