@@ -365,6 +365,23 @@ fn replacing_across_a_link_end_drops_the_link() {
     assert_none(failures);
 }
 
+/// 모두 바꾸기도 링크 글 안에서 찾은 낱말의 새 글을 링크에 담는다.
+#[test]
+fn find_and_replace_inside_a_link_keeps_the_new_text_in_it() {
+    let mut failures = Vec::new();
+    for (query, want) in [("CD", "ab[새]ef"), ("C", "ab[새D]ef"), ("D", "ab[C새]ef")] {
+        for cell in [false, true] {
+            let (mut doc, path) = sample_in(Kind::Link, cell);
+            doc.replace_all_native(query, "새", true).unwrap();
+            let got = show(paragraph(&doc, &path));
+            if got != want {
+                failures.push(format!("{query} cell={cell}: {got}, 한글 {want}"));
+            }
+        }
+    }
+    assert_none(failures);
+}
+
 #[test]
 fn a_bookmark_over_two_paragraphs_goes_with_either_mark() {
     let sample = || {

@@ -2201,6 +2201,7 @@ fn replace_paragraph_text(
         (!unwrapped.contains(&ci)).then(|| ci - unwrapped.iter().filter(|&&r| r < ci).count())
     };
     let (active, exited) = (active.and_then(kept), exited.and_then(kept));
+    let active = active.or_else(|| para.link_ending_at_edit(char_offset, replacement_end));
     let replaced_memos = para.memos_within(char_offset, replacement_end);
     if !text.is_empty()
         && (para.has_clickhere_field_range()

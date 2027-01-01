@@ -4102,6 +4102,20 @@ impl Paragraph {
         })
     }
 
+    /// 바꿀 글 `start..end`가 안에서 한쪽 끝까지 찬 링크. 더 안쪽에 다른 필드가 있으면 없다. 한글은 링크 안의 글을 바꾸면
+    /// 새 글도 링크에 담는다. 가운데 글은 경계에 닿지 않아 따로 정하지 않아도 그렇다.
+    pub(crate) fn link_ending_at_edit(&self, start: usize, end: usize) -> Option<usize> {
+        (self.field_ranges.iter())
+            .filter(|r| start < end && r.start_char_idx <= start && end <= r.end_char_idx)
+            .min_by_key(|r| r.end_char_idx - r.start_char_idx)
+            .filter(|r| r.start_char_idx == start || r.end_char_idx == end)
+            .map(|r| r.control_idx)
+            .filter(|&index| {
+                matches!(self.controls.get(index), Some(Control::Field(field))
+                    if field.field_type == FieldType::Hyperlink)
+            })
+    }
+
     /// 한 문단 안에서 글을 감싼 책갈피의 양쪽 경계다. 겹치면 안쪽 책갈피를 고른다.
     pub(crate) fn bookmark_edges(&self, at: usize) -> (Option<usize>, Option<usize>) {
         let mut start: Option<&FieldRange> = None;
@@ -4278,13 +4292,15 @@ impl Paragraph {
             .collect();
         // 누름틀 문단은 지운 글자 앞 슬롯을 새 글 앞에, 사이·뒤 슬롯을 새 글 뒤에 두고, 새 글은
         // 첫 지운 글자의 누름틀 소속을 잇는다. 지우고 넣으면 경계의 개체·빈 누름틀이 새 글 뒤로 밀린다.
+        let link = self.link_ending_at_edit(at, old_end);
         let (deleted, inserted_at) = if old_end > at
-            && (self.has_clickhere_field_range()
+            && (link.is_some()
+                || self.has_clickhere_field_range()
                 || self.anchors_floating_object(at, old_end)
                 || self.replaces_part_of_protection(at, old_end)
                 || self.replaces_memo_at_shared_boundary(at, old_end))
         {
-            let deleted = self.replace_text_keeping_slots(at, delete_count, text, None, false);
+            let deleted = self.replace_text_keeping_slots(at, delete_count, text, link, false);
             (deleted, at)
         } else {
             let replaced = self.replaced_text(at, old_end - at);
