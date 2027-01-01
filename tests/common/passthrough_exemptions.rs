@@ -576,6 +576,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "캐럿이 개체의 어느 쪽인지 모르는 호출을 같은 기록 함수에 넘긴다. 그 함수가 DocInfo와 고친 구역의 패스스루를 무효화한다.",
     ),
     (
+        "commands/tracked_review.rs",
+        "record_text_edit_at",
+        Exempt::DelegatesTo("record_text_span"),
+        "지울 범위만 더 정하는 같은 기록 함수에 넘긴다. 그 함수는 성공할 때마다 finish_recorded_text로 고친 구역의 원본을 비우고, 기록을 더하거나 거두면 DocInfo를 바꾼다.",
+    ),
+    (
         "queries/field_query.rs",
         "repair_bookmark_reference",
         Exempt::DelegatesTo("edit_text_at_path"),
