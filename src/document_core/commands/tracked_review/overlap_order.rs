@@ -210,6 +210,8 @@ impl Doc {
 
 /// 링크 끝에 닿은 자기 글을 지우면 앞의 각주나 수식은 삽입에 남고 링크도 제자리에 남는다(한컴 12.30 측정).
 #[test]
+// 범위 하나도 자르는 차례의 목록이다.
+#[allow(clippy::single_range_in_vec_init)]
 fn an_object_before_own_text_stays_in_the_insertion_and_the_link() {
     for (equation, object) in [(false, "{fn}"), (true, "{eq}")] {
         for (at, cuts) in [
@@ -284,6 +286,8 @@ fn typing_before_an_emptied_link_joins_the_same_insertion() {
 
 /// 글을 모두 지운 링크는 기록하든 하지 않든 비어서 남는다(한컴 12.30 측정).
 #[test]
+// 범위 하나도 자르는 차례의 목록이다.
+#[allow(clippy::single_range_in_vec_init)]
 fn an_emptied_link_stays() {
     for cuts in [vec![1..3], vec![2..3, 1..2]] {
         let mut doc = Doc::new("가라");

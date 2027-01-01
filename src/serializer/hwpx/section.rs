@@ -7025,7 +7025,6 @@ mod tests {
             field_id: 627_272_811,
             begin_ctrl_id: 0,
             memo_index: 0,
-            ..Default::default()
         }];
         let (doc, section) = make_doc_with_paragraph(para);
         let mut ctx = SerializeContext::collect_from_document(&doc);
@@ -7102,7 +7101,6 @@ mod tests {
             field_id: 0,
             begin_ctrl_id: 0,
             memo_index: 0,
-            ..Default::default()
         }];
         let (doc, section) = make_doc_with_paragraph(para);
         let mut ctx = SerializeContext::collect_from_document(&doc);
@@ -7133,7 +7131,6 @@ mod tests {
             control_idx: 0,
             end_pos: 10,
             end_field_id: 100,
-            ..Default::default()
         });
         let (doc, section) = make_doc_with_paragraph(para);
         let mut ctx = SerializeContext::collect_from_document(&doc);
@@ -7236,7 +7233,6 @@ mod tests {
             control_idx: 0,
             end_pos: 9,
             end_field_id: 0,
-            ..Default::default()
         });
 
         let (doc, section) = make_doc_with_paragraph(para);
@@ -7609,7 +7605,6 @@ mod tests {
             control_idx: 0,
             end_pos: 8,
             end_field_id: 1_867_945_538,
-            ..Default::default()
         }];
         // ① 여는 짝이 **있는** 고아 — 종전 계약대로 방출하되 begin 이 먼저다.
         para.orphan_field_ends = vec![OrphanFieldEnd {
@@ -7620,7 +7615,6 @@ mod tests {
             field_id: 0,
             begin_ctrl_id: crate::parser::tags::FIELD_CLICKHERE,
             memo_index: 0,
-            ..Default::default()
         }];
 
         let runs = runs_of(&para);
@@ -7643,7 +7637,6 @@ mod tests {
             field_id: 0,
             begin_ctrl_id: 0,
             memo_index: 0,
-            ..Default::default()
         }];
         let runs = runs_of(&para);
         assert!(
