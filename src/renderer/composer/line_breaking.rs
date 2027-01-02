@@ -8996,6 +8996,11 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     });
     // `i`번째 글자와 그 앞 글자 사이에서 열을 나눌 수 있는가. `words`면 어절·단어를 지킨다.
     let breaks_before = |i: usize, words: bool| {
+        // 덧말·글자 겹침은 뒤 글자와 같은 글자 자리에 끼우므로(`try_insert_control_text_run`) 늘 그 글자의 열에
+        // 그린다. 둘 사이에서 나누면 세지 않은 폭이 다음 열에 더해져 글자가 줄고 쪽 아래로 넘친다.
+        if slots[i - 1].1 == Some('\u{FFFC}') {
+            return false;
+        }
         let (Some(a), Some(b)) = (slots[i - 1].1, slots[i].1) else {
             return true;
         };

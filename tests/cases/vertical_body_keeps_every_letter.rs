@@ -161,6 +161,47 @@ fn every_letter_is_drawn_whatever_stands_between() {
 }
 
 /// 글자처럼 둔 그림·표는 글이 없는 문단에서도 열과 쪽을 나눠 모두 쪽 안에 한 번씩 그린다.
+/// 열 끝에 걸린 덧말·글자 겹침을 센 열과 그린 열이 다르면 한 열에 글자가 넘쳐 글자 폭이 줄어든다.
+#[test]
+fn letters_keep_their_size_when_a_ruby_or_overlap_meets_the_column_end() {
+    fn walk(node: &RenderNode, case: &str, seen: &mut usize) {
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            let count = run.text.chars().count();
+            if run.para_index == Some(1) && run.char_overlap.is_none() && count > 0 {
+                let advance = node.bbox.height / count as f64;
+                // 본문은 10pt다.
+                assert!(advance > 13.3, "{case}: {} 한 글자 {advance:.2}", run.text);
+                *seen += count;
+            }
+        }
+        (node.children.iter()).for_each(|child| walk(child, case, seen));
+    }
+    let bytes = std::fs::read("tests/fixtures/vertical_section/upright.hwpx").unwrap();
+    for direction in [1, 2] {
+        for ruby in [true, false] {
+            for at in 50..=62 {
+                let mut doc = vertical(direction, &bytes);
+                doc.split_paragraph_native(0, 1, 0, None).unwrap();
+                doc.insert_text_native(0, 1, 0, &letters(300)).unwrap();
+                if ruby {
+                    let ruby =
+                        r#"{"mainText":"ABC","rubyText":"덧말","below":false,"styleId":null}"#;
+                    doc.insert_ruby_native(0, 1, at, ruby).unwrap();
+                } else {
+                    let overlap = r#"{"text":"3","shape":5,"innerSize":-3,"overlap":false}"#;
+                    doc.insert_char_overlap_native(0, 1, at, overlap).unwrap();
+                }
+                let (case, mut seen) = (format!("방향 {direction} 덧말 {ruby} {at}"), 0);
+                for page in 0..doc.page_count() {
+                    let tree = doc.build_page_render_tree(page).unwrap();
+                    walk(&tree.root, &case, &mut seen);
+                }
+                assert_eq!(seen, 300, "{case}: 그린 글자 수");
+            }
+        }
+    }
+}
+
 #[test]
 fn every_inline_object_is_drawn_inside_a_page() {
     const COUNT: usize = 20;
