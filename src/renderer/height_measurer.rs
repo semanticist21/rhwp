@@ -1055,6 +1055,30 @@ pub(crate) fn no_ls_tac_object_host_trailing_spacing_px(
     tac_host_font_trailing_spacing_px(p, styles, dpi)
 }
 
+/// 저장 줄 없는 빈 문단이 글자처럼 취급한 그림·도형 하나만 품을 때 그 줄이 차지하는 높이(px).
+/// 줄 높이가 곧 개체 높이이고, 칸의 마지막 문단이 아니면 글자 크기로 잰 줄간격이 뒤에 붙는다.
+/// 편집한 칸을 HWPX로 저장하면 이런 문단의 줄은 실리지 않으므로, 다시 열 때 이 값이 없으면 행이 낮아진다.
+fn no_ls_inline_object_line_height_px(
+    p: &Paragraph,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_last_para: bool,
+) -> Option<f64> {
+    let [control] = p.controls.as_slice() else {
+        return None;
+    };
+    if !crate::renderer::para_has_no_stored_line_segs(p) || !p.text.trim().is_empty() {
+        return None;
+    }
+    let height = crate::renderer::tac_object_flow_height_px(control, dpi)?;
+    let spacing = if is_last_para {
+        0.0
+    } else {
+        no_ls_tac_object_host_trailing_spacing_px(p, styles, dpi).unwrap_or(0.0)
+    };
+    Some(height.max(hwpunit_to_px(400, dpi)) + spacing)
+}
+
 /// [#7872] 저장 줄이 있는 TAC 표 host 가 **낡은** 줄인가 — 칸 내용이 자라난 표의 점유
 /// 높이(`occupied_px`: 자란 행 합 + 바깥 위·아래 여백)가 저장 줄 높이를 넘는다.
 ///
@@ -1234,6 +1258,19 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
         .filter(|cell| cell.row as usize == row && cell.row_span == 1)
         .map(|cell| hwpunit_to_px(cell.height as i32, dpi))
         .fold(0.0f64, f64::max)
+}
+
+/// 행을 표 높이에 맞춰 같은 비율로 늘이거나 줄인다. 행 사이 간격은 늘거나 줄지 않으므로 빼고 잰다. 간격까지 넣어
+/// 비율을 재면 줄인 표가 표 높이보다 높게 남고, 그 높이를 저장한 다음 쪽 나누기마다 표가 또 자란다.
+fn scale_rows_to_table_height(row_heights: &mut [f64], row_gaps: f64, table_height: f64) {
+    let rows: f64 = row_heights.iter().sum();
+    if rows <= 0.0 {
+        return;
+    }
+    let scale = (table_height - row_gaps).max(0.0) / rows;
+    for height in row_heights {
+        *height *= scale;
+    }
 }
 
 /// A plain HWPX cell whose saved ink already exceeds its own declaration.
@@ -5063,7 +5100,8 @@ let body_height=match nested_body_heights
                                         }
                                     }
                                 } else {
-                                    hwpunit_to_px(400, self.dpi)
+                                    no_ls_inline_object_line_height_px(p, styles, self.dpi, is_last_para)
+                                        .unwrap_or(hwpunit_to_px(400, self.dpi))
                                 };
                                 spacing_before + if reflow_nested_height > 0.0 {
                                     crate::renderer::float_placement::reflow_block_table_host_occupied_height(
@@ -6259,7 +6297,8 @@ let body_height=match nested_body_heights
                                         }
                                     }
                                 } else {
-                                    hwpunit_to_px(400, self.dpi)
+                                    no_ls_inline_object_line_height_px(p, styles, self.dpi, is_last_para)
+                                        .unwrap_or(hwpunit_to_px(400, self.dpi))
                                 };
                                 spacing_before + if reflow_nested_height > 0.0 {
                                     crate::renderer::float_placement::reflow_block_table_host_occupied_height(
@@ -6618,8 +6657,8 @@ let body_height=match nested_body_heights
 
         // 셀 간격 포함한 표 높이
         let cell_spacing = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
-        let raw_table_height: f64 =
-            row_heights.iter().sum::<f64>() + cell_spacing * (row_count.saturating_sub(1) as f64);
+        let row_gaps = cell_spacing * (row_count.saturating_sub(1) as f64);
+        let raw_table_height: f64 = row_heights.iter().sum::<f64>() + row_gaps;
         // TAC 표: common.height(표 속성 높이)를 상한으로 사용
         // 한컴은 TAC 표의 높이를 속성값으로 유지 (셀 콘텐츠 넘침은 클리핑)
         // 비-TAC 표: 셀 콘텐츠 기반 확장 유지 (행 분할 필요)
@@ -6685,7 +6724,9 @@ let body_height=match nested_body_heights
             && common_h > 0.0
             && raw_table_height > common_h + shrink_threshold
             && raw_table_height - reflowed_row_growth > common_h + shrink_threshold
-            && raw_table_height <= common_h * TAC_SHRINK_MAX_OVERFLOW_RATIO
+            // 간격은 넘치지 않으므로 행끼리 견준다. 간격까지 넣으면 크게 넘친 행도 눌러 글이 잘린다.
+            && raw_table_height - row_gaps
+                <= (common_h - row_gaps) * TAC_SHRINK_MAX_OVERFLOW_RATIO
         {
             // [#5748] 비례 축소가 '내용이 딱 맞는 행'까지 누르면 그 행의 글자가
             // 칸 클립에 잘린다(156682735 제목 셋째 줄 8.3px 잘림). 한글은 저장
@@ -6793,10 +6834,7 @@ let body_height=match nested_body_heights
                 // 비례 축소를 유지한다 (overflow_cell_baseline).
                 raw_table_height
             } else {
-                let scale = common_h / raw_table_height.max(0.5);
-                for h in &mut row_heights {
-                    *h *= scale;
-                }
+                scale_rows_to_table_height(&mut row_heights, row_gaps, common_h);
                 // [#6124] 균일 축소도 같은 사각을 갖는다 — 세로 병합 묶음은
                 // 행별 내용 하한에 잡히지 않아 내용 아래로 눌린다.
                 Self::restore_shrunk_merged_cells(
@@ -6869,10 +6907,7 @@ let body_height=match nested_body_heights
             ) {
                 row_heights[row_count - 1] = tail;
             } else {
-                let scale = common_h / raw_table_height;
-                for h in &mut row_heights {
-                    *h *= scale;
-                }
+                scale_rows_to_table_height(&mut row_heights, row_gaps, common_h);
             }
             common_h
         } else if !table.common.treat_as_char

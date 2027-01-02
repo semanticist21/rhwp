@@ -1637,34 +1637,20 @@ impl DocumentCore {
             hf_para.char_count += 1;
         }
         let char_idx = char_offset.min(hf_para.text.chars().count());
-        // 컨트롤은 글자 차례대로 놓인다 — 캐럿 앞 컨트롤 수가 끼울 자리다.
-        let control_index = hf_para
-            .control_edit_positions()
-            .iter()
-            .filter(|position| **position < char_idx)
-            .count();
         // 파서가 `0x0012`에 남기는 자리표 한 글자와 컨트롤 몫 일곱 칸(합 8칸) — 저장 사본의
         // 마커 낮추기와 같은 꼴이다.
         let inserted_at = hf_para.insert_text_at(char_idx, "\u{0015}");
-        insert_auto_number_placeholder(hf_para, inserted_at);
-        hf_para.align_ctrl_data_records();
-        hf_para.controls.insert(
-            control_index,
-            Control::AutoNumber(crate::model::control::AutoNumber {
+        insert_auto_number(
+            hf_para,
+            inserted_at,
+            crate::model::control::AutoNumber {
                 number_type: crate::model::control::AutoNumberType::Page,
                 format: number_format,
                 number: 1,
                 assigned_number: 1,
                 ..Default::default()
-            }),
+            },
         );
-        hf_para.ctrl_data_records.insert(control_index, None);
-        // 끼운 자리 뒤 누름틀은 컨트롤 번호가 하나 밀린다.
-        for range in &mut hf_para.field_ranges {
-            if range.control_idx >= control_index {
-                range.control_idx += 1;
-            }
-        }
 
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
         self.sync_master_page_edit(section_idx, apply_to);
@@ -2293,44 +2279,25 @@ pub(crate) fn lower_header_footer_field_markers(
         }
         // 뒤 마커부터 바꿔야 앞 마커의 글자 위치가 그대로다.
         for (idx, marker) in markers.into_iter().rev() {
-            // 마커 앞(같은 자리 포함)에 놓인 컨트롤 수가 새 컨트롤의 차례다.
-            let ctrl_idx = para
-                .control_edit_positions()
-                .into_iter()
-                .filter(|pos| *pos <= idx)
-                .count();
-            for range in &mut para.field_ranges {
-                if range.control_idx >= ctrl_idx {
-                    range.control_idx += 1;
-                }
-            }
-            let ctrl = if marker == '\u{0017}' {
-                let end = insert_field_text(para, idx, file_name);
-                para.field_ranges.push(crate::model::paragraph::FieldRange {
-                    start_char_idx: idx,
-                    end_char_idx: end,
-                    control_idx: ctrl_idx,
-                    ..Default::default()
-                });
-                let field = path_field(next_field_id, hwpx);
+            if marker == '\u{0017}' {
+                insert_field_text(para, idx, file_name, path_field(next_field_id, hwpx));
                 next_field_id = next_field_id.saturating_add(1);
-                Control::Field(field)
             } else {
-                insert_auto_number_placeholder(para, idx);
-                Control::AutoNumber(crate::model::control::AutoNumber {
-                    number_type: if marker == '\u{0015}' {
-                        crate::model::control::AutoNumberType::Page
-                    } else {
-                        crate::model::control::AutoNumberType::TotalPage
+                insert_auto_number(
+                    para,
+                    idx,
+                    crate::model::control::AutoNumber {
+                        number_type: if marker == '\u{0015}' {
+                            crate::model::control::AutoNumberType::Page
+                        } else {
+                            crate::model::control::AutoNumberType::TotalPage
+                        },
+                        number: 1,
+                        assigned_number: 1,
+                        ..Default::default()
                     },
-                    number: 1,
-                    assigned_number: 1,
-                    ..Default::default()
-                })
-            };
-            para.align_ctrl_data_records();
-            para.controls.insert(ctrl_idx, ctrl);
-            para.ctrl_data_records.insert(ctrl_idx, None);
+                );
+            }
         }
     }
 }
@@ -2338,40 +2305,38 @@ pub(crate) fn lower_header_footer_field_markers(
 /// `idx` 의 마커를 자동 번호 자리표 공백으로 바꾸고 컨트롤 몫 8칸을 채운다 — 파서가
 /// `0x0012` 를 읽어 만드는 꼴(자리표 한 글자, 다음 글자는 8칸 뒤)과 같다.
 ///
-/// 마커와 공백은 둘 다 1바이트·1유닛이라 제자리에서 바꾼다. 지우고 다시 넣으면 바로 뒤에
-/// 이미 바꾼 파일 이름 필드의 시작 슬롯이 그 자리에 붙고, `insert_text_at` 은 필드 시작
-/// 앞을 가리지 않아 공백이 필드 안으로 들어간다.
-fn insert_auto_number_placeholder(para: &mut Paragraph, idx: usize) {
+/// 마커와 공백은 둘 다 1바이트·1유닛이라 제자리에서 바꾼다.
+fn insert_auto_number(para: &mut Paragraph, idx: usize, number: crate::model::control::AutoNumber) {
     const EXTRA: u32 = 7;
     let Some((byte, _)) = para.text.char_indices().nth(idx) else {
         return;
     };
+    let ctrl_idx = para.controls_through(idx);
     para.text.replace_range(byte..byte + 1, " ");
-    let slot = para.char_offsets[idx];
-    for offset in &mut para.char_offsets[idx + 1..] {
-        *offset += EXTRA;
-    }
-    para.shift_position_metadata_for_stream_insertion(slot + 1, EXTRA);
+    para.open_stream(para.char_offsets[idx] + 1, EXTRA);
     para.char_count += EXTRA;
+    para.shift_field_controls_for_insert(ctrl_idx);
+    para.align_ctrl_data_records();
+    para.controls.insert(ctrl_idx, Control::AutoNumber(number));
+    para.ctrl_data_records.insert(ctrl_idx, None);
 }
 
-/// `idx` 의 마커를 필드 글자로 바꾸고 앞뒤에 필드 시작·끝 슬롯(각 8칸)을 둔다. 필드 끝
-/// 글자 위치를 돌려준다.
-///
-/// 글자를 마커 앞에 넣고 나서 마커를 지운다 — 그래야 글자가 마커 자리에 붙는다. 먼저
-/// 지우면 바로 뒤 파일 이름 필드의 시작 슬롯이 그 자리에 붙어 글자가 그 필드 안으로
-/// 들어간다.
-fn insert_field_text(para: &mut Paragraph, idx: usize, text: &str) -> usize {
+/// `idx` 의 마커를 `field`가 감싼 필드 글자로 바꾼다.
+fn insert_field_text(
+    para: &mut Paragraph,
+    idx: usize,
+    text: &str,
+    field: crate::model::control::Field,
+) {
     let marker_style = para.char_shape_id_at(idx).unwrap_or(0);
-    let at = para.insert_text_at(idx, text);
-    let end = at + text.chars().count();
-    para.shift_for_control_slot_insert(end);
-    para.shift_for_control_slot_insert(at);
-    para.char_count += 16;
+    let begin = para.char_offsets[idx];
+    para.insert_text_at_stream(idx, begin, text);
+    let end = idx + text.chars().count();
+    let ctrl_idx = para.controls_through(idx);
+    para.insert_field(ctrl_idx, begin, para.char_offsets[end], field);
     para.delete_text_at(end, 1);
     // 마커 앞에 넣은 이름이 앞글의 서식을 상속하지 않게 원래 필드 모양을 복원한다.
-    para.apply_char_shape_range(at, end, marker_style);
-    end
+    para.apply_char_shape_range(idx, end, marker_style);
 }
 
 fn path_field(field_id: u32, hwpx: bool) -> crate::model::control::Field {

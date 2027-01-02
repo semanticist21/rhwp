@@ -29,7 +29,7 @@ impl LayoutEngine {
         let rows = self.stored_frame_row_plans.borrow();
         let rows = rows.get(&(table as *const Table as usize))?;
         let mut prefix = 0.0;
-        let declared = hwpunit_to_px(table.common.height as i32, self.dpi);
+        let declared = hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi);
         let spacing = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
         for (index, height) in rows.iter().enumerate().take(rows.len().saturating_sub(1)) {
             // 개별 행을 정수로 절삭한 뒤 더하면 합성된 저장 줄 높이에서 1HU씩
@@ -49,7 +49,7 @@ impl LayoutEngine {
                     .all(|&height| height > 0 && height <= i32::MAX as u32)
                     && prefix.iter().map(|&height| i64::from(height)).sum::<i64>()
                         + i64::from(table.cell_spacing) * index as i64
-                        >= i64::from(table.common.height)
+                        >= table.rows_frame_height_hu()
             }) {
                 return None;
             }
@@ -163,7 +163,7 @@ impl LayoutEngine {
         let height = *rows.get(row)?;
         let before = rows[..row].iter().sum::<f64>()
             + hwpunit_to_px(i32::from(table.cell_spacing), self.dpi) * row as f64;
-        let opening = hwpunit_to_px(table.common.height as i32, self.dpi) - before;
+        let opening = hwpunit_to_px(table.rows_frame_height_hu() as i32, self.dpi) - before;
         let epsilon = hwpunit_to_px(2, self.dpi);
         let (_, _, top, bottom) = self.resolve_stored_nested_cell_padding(cell, table, styles);
         let content_opening = opening - top - bottom;

@@ -30,7 +30,7 @@ use crate::renderer::composer::{
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
 use crate::renderer::render_normalization::vertical_objects;
-use crate::renderer::style_resolver::ResolvedStyleSet;
+use crate::renderer::style_resolver::{ResolvedParaStyle, ResolvedStyleSet};
 
 mod stored_vertical_frame;
 use stored_vertical_frame::{StoredFloatPageBreak, StoredVerticalFrame};
@@ -42,6 +42,8 @@ pub(crate) struct CellReflowMetrics {
     pub(crate) squeeze: bool,
     /// 세로쓰기 칸·글상자의 글 방향. 0이 아니면 `width`는 열 길이(높이)고 여백은 위·아래다.
     pub(crate) text_direction: u8,
+    /// 이 영역이 줄에 주는 가장 짧은 폭. 정하지 않은 영역은 0이다.
+    min_line: i32,
 }
 
 impl CellReflowMetrics {
@@ -51,7 +53,33 @@ impl CellReflowMetrics {
             horizontal_padding: i32::from(left) + i32::from(right),
             squeeze,
             text_direction: 0,
+            min_line: 0,
         }
+    }
+
+    /// 글이 줄을 나누는 폭. 그릴 때 쓰는 `floored_cell_line_width_padding`과 같은 구간만 넓힌다. 칸에 넣을
+    /// 개체의 크기는 이 폭이 아니라 실제 안쪽 폭으로 정한다.
+    pub(crate) fn line_width(&self) -> i32 {
+        match self.width.saturating_sub(self.horizontal_padding) {
+            inner if self.width > 0 && inner >= 0 => inner.max(self.min_line),
+            _ => 0,
+        }
+    }
+
+    /// 문단 하나가 줄을 나누는 상자. 한컴은 문단 여백을 뺀 폭이 [`Self::min_line`]보다 좁으면 여백을 버리고
+    /// 칸 안 왼쪽 끝에서 그 폭으로 나눈다(견본에 저장된 그런 칸 줄 174개가 모두 원점 0, 폭 1440이다).
+    pub(crate) fn paragraph_box(
+        &self,
+        style: Option<&ResolvedParaStyle>,
+        dpi: f64,
+    ) -> ParagraphBox {
+        let inner = crate::renderer::hwpunit_to_px(self.line_width(), dpi);
+        let mut area = ParagraphBox::content_for_style(inner, style, dpi);
+        if self.line_width() > 0 && area.width_hwp() < self.min_line {
+            area = ParagraphBox::content(0..self.min_line);
+        }
+        area.with_line_wrap_squeeze(self.squeeze)
+            .with_text_direction(self.text_direction)
     }
 
     /// 표 칸이 줄을 나누는 길이. 한컴 12.30은 세로쓰기 칸의 열을 칸 높이에서 위·아래 여백을 뺀 길이로
@@ -62,7 +90,9 @@ impl CellReflowMetrics {
         let padding = cell.paragraph_frame_padding(&table.padding);
         if cell.text_direction == 0 {
             let squeeze = cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE;
-            return Some(Self::new(width, padding.left, padding.right, squeeze));
+            let mut metrics = Self::new(width, padding.left, padding.right, squeeze);
+            metrics.min_line = crate::model::shape::Caption::MIN_LINE_WIDTH as i32;
+            return Some(metrics);
         }
         let height = i32::try_from(cell.height).unwrap_or(0);
         let mut metrics = Self::new(height, padding.top, padding.bottom, false);
@@ -4907,6 +4937,12 @@ impl DocumentCore {
         control_idx: usize,
         cells: &[(usize, usize)],
     ) {
+        if cells.is_empty() {
+            return;
+        }
+        // 줄이 새 폭으로 나뉘었으므로 저장한 표 높이와 쪽 나눔 자리는 옛 줄의 것이다. 그 높이에 맞춰 행을 줄이면
+        // 늘어난 마지막 줄이 칸에서 잘린다. 본문 표가 아니면 표시할 것이 없다.
+        let _ = self.mark_table_text_reflowed_after_edit(section_idx, parent_para_idx, control_idx);
         self.reflow_table_cell_paragraphs_impl(
             section_idx,
             parent_para_idx,
@@ -5039,8 +5075,6 @@ impl DocumentCore {
         edit_char_offset: Option<usize>,
         split_stale_cell_reflow: bool,
     ) {
-        use crate::renderer::hwpunit_to_px;
-
         self.settle_numbering_marker(|core| {
             core.get_cell_paragraph_ref(
                 section_idx,
@@ -5051,11 +5085,6 @@ impl DocumentCore {
             )
         });
         let styles = self.resolve_render_styles();
-        let available_width = hwpunit_to_px(
-            metrics.width.saturating_sub(metrics.horizontal_padding),
-            self.dpi,
-        )
-        .max(0.0);
 
         // 문단 여백 계산
         let para_shape_id = {
@@ -5075,9 +5104,7 @@ impl DocumentCore {
         // Keep the style-derived origin as well as the width. The render frame
         // already consumes this box; passing only its width here published
         // column_start=0 after an edit despite a nonzero paragraph margin.
-        let paragraph_box = ParagraphBox::content_for_style(available_width, para_style, self.dpi)
-            .with_line_wrap_squeeze(metrics.squeeze)
-            .with_text_direction(metrics.text_direction);
+        let paragraph_box = metrics.paragraph_box(para_style, self.dpi);
 
         // 가변 참조로 리플로우 실행
         match self.document.sections[section_idx].paragraphs[parent_para_idx]
@@ -5626,16 +5653,10 @@ impl DocumentCore {
         };
         let metrics = Self::table_cell_reflow_metrics(table);
         for (cell, metrics) in table.cells.iter_mut().zip(metrics) {
-            let width = crate::renderer::hwpunit_to_px(
-                metrics.width.saturating_sub(metrics.horizontal_padding),
-                dpi,
-            )
-            .max(0.0);
+            let width = crate::renderer::hwpunit_to_px(metrics.line_width(), dpi);
             for para in &mut cell.paragraphs {
                 let style = styles.para_styles.get(para.para_shape_id as usize);
-                let area = ParagraphBox::content_for_style(width, style, dpi)
-                    .with_line_wrap_squeeze(metrics.squeeze)
-                    .with_text_direction(metrics.text_direction);
+                let area = metrics.paragraph_box(style, dpi);
                 reflow_line_segs(para, area, &styles, dpi);
                 para.cell_lines_edited = true;
                 para.cell_line_frame_kept = false;
@@ -5705,11 +5726,7 @@ impl DocumentCore {
         });
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
-        let available_width = hwpunit_to_px(
-            metrics.width.saturating_sub(metrics.horizontal_padding),
-            dpi,
-        )
-        .max(0.0);
+        let available_width = hwpunit_to_px(metrics.line_width(), dpi);
 
         // 머리말·꼬리말 문단은 그 편집 경로(`reflow_hf_paragraph`)와 같은 상자로 다시 짠다.
         let header_footer = path.len() == 1
@@ -5746,9 +5763,7 @@ impl DocumentCore {
             let margins = para_style.map_or(0.0, |s| s.margin_left + s.margin_right);
             ParagraphBox::content_width_px((available_width - margins).max(0.0), dpi)
         } else {
-            ParagraphBox::content_for_style(available_width, para_style, dpi)
-                .with_line_wrap_squeeze(metrics.squeeze)
-                .with_text_direction(metrics.text_direction)
+            metrics.paragraph_box(para_style, dpi)
         };
         // 셀 내용 상자 — 열이 없으므로 미스냅.
         let frame_before = cell_line_frame(cell_para);
@@ -5899,11 +5914,7 @@ impl DocumentCore {
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
-        let width = crate::renderer::hwpunit_to_px(
-            metrics.width.saturating_sub(metrics.horizontal_padding),
-            dpi,
-        )
-        .max(0.0);
+        let width = crate::renderer::hwpunit_to_px(metrics.line_width(), dpi);
         if let Ok(paragraphs) =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
         {
@@ -5945,11 +5956,7 @@ impl DocumentCore {
             let Some(metrics) = self.wrapping_area_metrics(section_idx, para_idx, &path) else {
                 continue;
             };
-            let width = crate::renderer::hwpunit_to_px(
-                metrics.width.saturating_sub(metrics.horizontal_padding),
-                dpi,
-            )
-            .max(0.0);
+            let width = crate::renderer::hwpunit_to_px(metrics.line_width(), dpi);
             let Ok(paragraphs) = self.get_cell_paragraphs_mut_by_path(section_idx, para_idx, &path)
             else {
                 continue;

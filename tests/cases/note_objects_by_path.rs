@@ -480,7 +480,7 @@ fn note_table_cell_info_and_formulas_by_path() {
         );
         let mut table = got.a1.clone();
         table.last_mut().unwrap().2 = 0;
-        doc.recalculate_table_formulas_by_path(0, 0, &json_path(&table), 0, true)
+        doc.recalculate_table_formulas_by_path(0, 0, &json_path(&table), true)
             .unwrap();
     }
 }

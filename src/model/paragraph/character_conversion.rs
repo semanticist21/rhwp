@@ -148,9 +148,6 @@ impl Paragraph {
         if let Some(tracking) = &mut self.tracking {
             tracking.expand_character(self.char_offsets[at]);
         }
-        for pos in &mut self.char_offsets[at + 1..] {
-            *pos += 1;
-        }
         self.char_count += 1;
     }
 
@@ -233,16 +230,6 @@ impl Paragraph {
                     *p += 1;
                 }
             };
-            for r in &mut self.field_ranges {
-                advance(&mut r.start_char_idx);
-                advance(&mut r.end_char_idx);
-            }
-            for e in &mut self.orphan_field_ends {
-                advance(&mut e.char_idx);
-            }
-            for m in &mut self.title_marks {
-                advance(&mut m.char_idx);
-            }
             for m in &mut self.markpen_marks {
                 advance(&mut m.char_idx);
             }
@@ -252,13 +239,14 @@ impl Paragraph {
             for pos in self.nb_space_control_indices.iter_mut().flatten() {
                 advance(pos);
             }
-            crate::model::hyperlink_format::text_edit(self, after, after, 1);
             let byte = self
                 .text
                 .char_indices()
                 .nth(after)
                 .map_or(self.text.len(), |(p, _)| p);
             self.text.insert(byte, 'ﾞ');
+            self.settle_marks();
+            crate::model::hyperlink_format::text_edit(self, after, after, 1);
             // 원래 글자의 표지는 둘째 글자가 이어, 그 글자 뒤의 자리가 두 글자 뒤로 간다.
             self.marks.insert(at, 1);
         }
@@ -274,7 +262,7 @@ impl Paragraph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::paragraph::{CharShapeRef, RangeTag, TitleMark};
+    use crate::model::paragraph::{CharShapeRef, RangeTag};
 
     #[test]
     fn replacing_characters_keeps_shapes_and_width_records_of_the_others() {
@@ -310,6 +298,7 @@ mod tests {
     fn supplementary_hanja_moves_stream_offsets_without_moving_characters() {
         let mut p = Paragraph::new_empty();
         p.insert_text_at(0, "길한글");
+        p.insert_title_mark(1, false);
         let origin = p.char_offsets[1];
         let count = p.char_count;
         p.char_shapes.push(CharShapeRef {
@@ -320,10 +309,6 @@ mod tests {
             start: origin,
             end: origin + 1,
             tag: 10,
-        });
-        p.title_marks.push(TitleMark {
-            char_idx: 1,
-            ..Default::default()
         });
         p.convert_letters(&[(0, "길".into(), "𠮷".into())]).unwrap();
         assert_eq!(p.text, "𠮷한글");
@@ -345,6 +330,7 @@ mod tests {
     fn letter_conversion_keeps_original_shape_and_marker_positions_when_kana_changes_length() {
         let mut p = Paragraph::new_empty();
         p.insert_text_at(0, "aガｱﾟx");
+        p.insert_title_mark(2, false);
         let origin = p.char_offsets[3];
         p.char_shapes.push(CharShapeRef {
             start_pos: origin,
@@ -354,10 +340,6 @@ mod tests {
             start: origin,
             end: origin + 1,
             tag: 10,
-        });
-        p.title_marks.push(TitleMark {
-            char_idx: 2,
-            ..Default::default()
         });
         p.convert_letters(&[
             (0, "a".into(), "A".into()),

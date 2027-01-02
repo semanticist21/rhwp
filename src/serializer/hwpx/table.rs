@@ -24,10 +24,7 @@
 //! HWPX에서 `table.attr` 는 0인 경우가 많으므로 비트 연산으로 `textWrap/textFlow/pageBreak` 등을
 //! 추출하면 안 된다. 반드시 `table.common.text_wrap`, `table.page_break` 등 파싱된 IR 필드를 사용.
 
-use super::section::{
-    build_secpr_run_with_storage, render_hp_p_open_with_storage,
-    render_paragraph_parts_with_storage,
-};
+use super::section::{render_hp_p_open_with_storage, render_paragraph_parts_with_storage};
 use super::shape::color_to_hex_with_storage;
 use super::utils::{
     empty_tag_with_storage, end_tag_with_storage, start_tag_attrs_with_storage,
@@ -44,7 +41,7 @@ use crate::model::shape::{
 use crate::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
 
 use super::context::SerializeContext;
-use super::section::{first_run_char_shape_id, render_hp_p_open, render_paragraph_parts};
+use super::section::{render_hp_p_open, render_paragraph_parts};
 use super::shape::numbering_type_str;
 use super::utils::{empty_tag, end_tag, start_tag, start_tag_attrs};
 use super::SerializeError;
@@ -528,24 +525,6 @@ where
                 sid,
                 storage,
             )?;
-            // [#5873] 셀 안 구역 나누기 — #4056 의 본문 경로와 같은 보완.
-            if let Some(crate::model::control::Control::SectionDef(sd)) = para
-                .controls
-                .iter()
-                .find(|c| matches!(c, crate::model::control::Control::SectionDef(_)))
-            {
-                storage
-                    .push_str(
-                        &mut p_xml,
-                        &build_secpr_run_with_storage(
-                            sd,
-                            ctx.effective_char_shape_id(first_run_char_shape_id(para)),
-                            ctx,
-                            storage,
-                        )?,
-                    )
-                    .map_err(xml_error)?;
-            }
             storage.push_str(&mut p_xml, &runs).map_err(xml_error)?;
             storage.push_str(&mut p_xml, &linesegs).map_err(xml_error)?;
             storage.push_str(&mut p_xml, "</hp:p>").map_err(xml_error)?;

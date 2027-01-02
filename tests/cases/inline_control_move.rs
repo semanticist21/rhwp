@@ -288,12 +288,13 @@ fn zero_length_field_slot_is_removed_exactly_and_field_indices_and_marks_survive
         start_char_idx: 1,
         end_char_idx: 1,
         control_idx: 0,
-        inner_slot_count: 1,
         end_field_id: 91,
+        end_pos: 17,
     }];
     p.title_marks = vec![TitleMark {
         char_idx: 2,
         ignore: false,
+        pos: 26,
     }];
     p.ctrl_data_records = vec![Some(vec![1]), Some(vec![2]), Some(vec![3])];
     let mut core = core(vec![paragraph("서문", vec![]), p, paragraph("XY", vec![])]);
@@ -314,13 +315,14 @@ fn zero_length_field_slot_is_removed_exactly_and_field_indices_and_marks_survive
     let p = &core.document().sections[0].paragraphs[1];
     assert_eq!(p.text, "ABC");
     assert_eq!(p.char_offsets, vec![0, 17, 34]);
-    assert_eq!(p.field_ranges[0].inner_slot_count, 0);
+    assert!(p.controls_within(0).is_empty());
     assert_eq!(p.field_ranges[0].end_field_id, 91);
     assert_eq!(
         p.title_marks,
         vec![TitleMark {
             char_idx: 2,
-            ignore: false
+            ignore: false,
+            pos: 18,
         }]
     );
     assert_eq!(p.ctrl_data_records, vec![Some(vec![1]), Some(vec![3])]);
@@ -333,7 +335,7 @@ fn zero_length_field_slot_is_removed_exactly_and_field_indices_and_marks_survive
         let p = &reopened.document().sections[0].paragraphs[1];
         assert_eq!(p.text, "ABC");
         assert_eq!(p.field_ranges.len(), 1, "저장된 컨트롤: {:?}", p.controls);
-        assert_eq!(p.field_ranges[0].inner_slot_count, 0);
+        assert!(p.controls_within(0).is_empty());
         assert_eq!(
             object_ids(&reopened.document().sections[0].paragraphs[2]),
             vec![41]
@@ -688,8 +690,8 @@ fn nonempty_field_insertion_keeps_object_inside_after_text_is_deleted() {
         start_char_idx: 0,
         end_char_idx: 2,
         control_idx: 0,
-        inner_slot_count: 0,
         end_field_id: 71,
+        end_pos: 10,
     }];
     let mut core = core(vec![
         paragraph("서문", vec![]),
@@ -699,7 +701,7 @@ fn nonempty_field_insertion_keeps_object_inside_after_text_is_deleted() {
     core.move_inline_control_native(&source(body(1), 0), &caret(body(2), 1))
         .unwrap();
     let p = &mut core.document_mut().sections[0].paragraphs[2];
-    assert_eq!(p.field_ranges[0].inner_slot_count, 1);
+    assert_eq!(p.controls_within(0).len(), 1);
     p.delete_text_at(0, 2);
     assert_eq!(
         (
@@ -715,7 +717,7 @@ fn nonempty_field_insertion_keeps_object_inside_after_text_is_deleted() {
         let reopened = DocumentCore::from_bytes(&bytes).unwrap();
         let p = &reopened.document().sections[0].paragraphs[2];
         assert_eq!(p.field_ranges.len(), 1);
-        assert_eq!(p.field_ranges[0].inner_slot_count, 1);
+        assert_eq!(p.controls_within(0).len(), 1);
         assert_eq!(object_ids(p), vec![41]);
     }
 }

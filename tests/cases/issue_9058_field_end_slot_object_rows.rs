@@ -216,10 +216,7 @@ fn fixtures_store_rows_that_count_the_field_end_slot() {
         "안내문 잔재 없는 누름틀 + 표 2개"
     );
     assert_eq!(empty.field_ranges.len(), 1);
-    assert_eq!(
-        empty.field_ranges[0].control_idx + empty.field_ranges[0].inner_slot_count,
-        0
-    );
+    assert_eq!(empty.controls_within(0), 1..1);
     // 표2 는 셋째 컨트롤이고 그 앞에 끝 표식이 하나 있다: (2 + 1) × 8.
     let starts: Vec<u32> = empty.line_segs.iter().map(|seg| seg.text_start).collect();
     assert_eq!(starts, [0, (2 + 1) * SLOT]);
@@ -241,7 +238,7 @@ fn fixtures_store_rows_that_count_the_field_end_slot() {
             (
                 range.start_char_idx,
                 range.end_char_idx,
-                range.inner_slot_count
+                para.controls_within(0).len()
             ),
             (0, chars, 0),
             "{sample}: 누름틀은 값만 감싼다"

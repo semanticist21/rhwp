@@ -6359,6 +6359,7 @@ impl DocumentCore {
     /// section_index/is_first_in_column 계측은 측정 통일 작업의 진단·후속용으로 유지한다.
     pub(crate) fn paginate(&mut self) {
         self.settle_tables();
+        self.assert_stream_positions();
         if let Some(viewport) = &self.viewport_layout {
             let demand = viewport.demand;
             self.invalidate_viewport_after_edit();
@@ -6387,6 +6388,27 @@ impl DocumentCore {
         self.paginate_with_clean_prefix(storage, 0)
     }
 
+    /// 고친 구역의 필드 끝 같은 표지가 글자 위치와 맞는지 확인한다. 편집은 모두 쪽을 다시 나누므로, 글자 위치를
+    /// 손으로 옮기고 표지를 빠뜨린 편집이 여기서 바로 드러난다. 테스트와 디버그 빌드에서만 돈다.
+    fn assert_stream_positions(&self) {
+        if !cfg!(any(test, debug_assertions)) {
+            return;
+        }
+        for (index, section) in self.document.sections.iter().enumerate() {
+            if self.dirty_sections.get(index) == Some(&false) {
+                continue;
+            }
+            crate::document_core::hyperlink::walk_paragraphs(&section.paragraphs, &mut |para| {
+                if let Some(fault) = para.stream_disagreement() {
+                    panic!(
+                        "표지의 스트림 위치가 글자와 맞지 않습니다: {fault}\n{:?}",
+                        para.text
+                    );
+                }
+            });
+        }
+    }
+
     /// A synchronous edit changes the cells of one section. Earlier body tables
     /// retain their owners. Deferred, batched or partial jobs have no such proof.
     pub(crate) fn paginate_after_cell_text_edit(&mut self, section: usize) {
@@ -6406,6 +6428,7 @@ impl DocumentCore {
             return;
         }
         self.settle_tables();
+        self.assert_stream_positions();
         let Ok(()) = self.paginate_with_clean_prefix(&crate::storage::Unbounded, section);
     }
 
@@ -10175,6 +10198,7 @@ impl DocumentCore {
                 crate::renderer::user_colors::apply_user_colors(&mut tree, colors);
             }
         }
+        crate::renderer::layout::publish_unwrapped_tables(&mut tree);
         Ok(tree)
     }
 

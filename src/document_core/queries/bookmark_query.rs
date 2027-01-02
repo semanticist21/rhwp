@@ -160,19 +160,15 @@ impl DocumentCore {
             return Err(invalid("글자 자리가 문단 끝을 넘습니다"));
         }
         let insert_idx = find_control_insert_index(paragraph, offset);
-        paragraph.controls.insert(
+        // 책갈피처럼 스트림에서 8유닛을 차지한다.
+        paragraph.insert_control(
             insert_idx,
+            offset,
             Control::IndexMark(IndexMark {
                 first_key,
                 second_key,
             }),
         );
-        if paragraph.ctrl_data_records.len() >= insert_idx {
-            paragraph.ctrl_data_records.insert(insert_idx, None);
-        }
-        // 책갈피처럼 스트림에서 8유닛을 차지한다.
-        paragraph.shift_for_inline_control_insert(insert_idx, offset);
-        paragraph.char_count += 8;
         paragraph.stored_text_partition_dirty = true;
         self.shift_active_field(place, insert_idx, true);
         self.bookmark_edited(place);
@@ -948,41 +944,6 @@ impl DocumentCore {
     }
 }
 
-/// 책갈피 슬롯의 원시 시작 위치. 책갈피는 놓인 글자 앞 갭의 8유닛 슬롯 하나다.
-///
-/// 갭 안 슬롯(필드 끝·제목 차례 표시·번호·개체)의 차례는 원본이 남기지 않지만, 어느 슬롯을 빼도
-/// 갭 뒤 글자부터 8유닛씩 당겨지는 결과는 같다. 그래서 갭의 마지막 슬롯 자리를 쓴다. 갭은
-/// [`Paragraph::control_text_positions`]가 필드 끝·번호 자리표·제목 차례 표시를 세어 찾는다.
-fn bookmark_raw_start(paragraph: &Paragraph, control_idx: usize) -> Result<u32, HwpError> {
-    let invalid = || HwpError::InvalidField("책갈피의 원시 슬롯 위치를 확인할 수 없습니다.".into());
-    // HWP3 개체 표지와 글자 좌표가 없는 문단은 갭을 셀 수 없다.
-    if paragraph.text.contains('\u{fffc}')
-        || paragraph.char_offsets.len() != paragraph.text.chars().count()
-    {
-        return Err(invalid());
-    }
-    let position = *paragraph
-        .control_edit_positions()
-        .get(control_idx)
-        .ok_or_else(invalid)?;
-    // 문단 끝 갭은 문단 끝 표시(마지막 1유닛) 앞에서 끝난다.
-    let gap_end = match paragraph.char_offsets.get(position) {
-        Some(&offset) => offset,
-        None => paragraph.char_count.checked_sub(1).ok_or_else(invalid)?,
-    };
-    let start = gap_end.checked_sub(8).ok_or_else(invalid)?;
-    // 슬롯은 앞 글자보다 뒤에 있어야 한다.
-    // 글 없는 문단(개체만 든 문단)은 앞 글자가 없다.
-    if position
-        .checked_sub(1)
-        .and_then(|previous| paragraph.char_offsets.get(previous))
-        .is_some_and(|&previous| start <= previous)
-    {
-        return Err(invalid());
-    }
-    Ok(start)
-}
-
 /// 책갈피 수집의 현재 문단 목록 주소. `place.para`·경로 마지막 항목의 문단 번호는 훑는 동안 바뀐다.
 struct BookmarkWalk<'a, 'b> {
     core: &'a DocumentCore,
@@ -1196,68 +1157,35 @@ fn insert_point_bookmark(
                 .or_else(|| (len == 0 && count > 0).then_some(paragraph.controls.len()))
         })
         .unwrap_or_else(|| find_control_insert_index(paragraph, char_offset));
-    paragraph.controls.insert(
+    // 책갈피도 스트림에서 8유닛을 차지한다. 글자별 배열에 항목을 끼우지 않고 뒤 글자와
+    // 같은 축의 참조를 함께 민다. 삭제와 같은 이유로 저장 줄 경계는 새 조판 결과를 쓴다.
+    paragraph.insert_control(
         insert_idx,
+        char_offset,
         Control::Bookmark(Bookmark {
             name: name.to_string(),
         }),
     );
     // CTRL_DATA 레코드 생성 (ParameterSet: 책갈피 이름)
-    let ctrl_data = build_bookmark_ctrl_data(name);
-    if paragraph.ctrl_data_records.len() >= insert_idx {
-        paragraph
-            .ctrl_data_records
-            .insert(insert_idx, Some(ctrl_data));
-    }
-    // 책갈피도 스트림에서 8유닛을 차지한다. 글자별 배열에 항목을 끼우지 않고 뒤 글자와
-    // 같은 축의 참조를 함께 민다. 삭제와 같은 이유로 저장 줄 경계는 새 조판 결과를 쓴다.
-    paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
-    paragraph.char_count += 8;
+    paragraph.ctrl_data_records[insert_idx] = Some(build_bookmark_ctrl_data(name));
     paragraph.invalidate_stored_text_partition();
     insert_idx
 }
 
 /// 문단의 보통 책갈피 하나를 그 8유닛 자리와 함께 지운다.
 fn remove_point_bookmark(paragraph: &mut Paragraph, ctrl_idx: usize) -> Result<(), HwpError> {
-    // 글자별 배열에서 컨트롤 번호의 항목을 빼면 글자 하나의 원시 좌표가 사라진다.
-    // 변경 전에 8유닛 슬롯 위치를 확인하고 같은 축의 참조를 함께 당긴다.
-    let start = bookmark_raw_start(paragraph, ctrl_idx)?;
-    let shift = |position: &mut u32| {
-        if *position > start {
-            *position = position.saturating_sub(8).max(start);
-        }
-    };
-    for position in &mut paragraph.char_offsets {
-        shift(position);
+    // HWP3 개체 표지가 있거나 글자 좌표가 없는 문단은 책갈피가 자리를 갖지 않는다.
+    if paragraph.text.contains('\u{fffc}')
+        || paragraph.char_offsets.len() != paragraph.text.chars().count()
+        || ctrl_idx >= paragraph.controls.len()
+    {
+        return Err(HwpError::InvalidField(
+            "책갈피의 원시 슬롯 위치를 확인할 수 없습니다.".into(),
+        ));
     }
-    for shape in &mut paragraph.char_shapes {
-        shift(&mut shape.start_pos);
-    }
-    for range in &mut paragraph.range_tags {
-        shift(&mut range.start);
-        shift(&mut range.end);
-    }
-    for mark in &mut paragraph.markpen_marks {
-        if let Some(position) = &mut mark.utf16_pos {
-            shift(position);
-        }
-    }
-    if let Some(tracking) = &mut paragraph.tracking {
-        tracking.delete(start, start + 8);
-    }
-    paragraph.char_count -= 8;
+    paragraph.remove_control(ctrl_idx);
     // 저장 줄 경계는 HWPX 별도 축일 수 있으므로 새 조판 결과를 사용한다.
     paragraph.invalidate_stored_text_partition();
-    paragraph.controls.remove(ctrl_idx);
-    if ctrl_idx < paragraph.ctrl_data_records.len() {
-        paragraph.ctrl_data_records.remove(ctrl_idx);
-    }
-    for range in &mut paragraph.field_ranges {
-        if range.control_idx > ctrl_idx {
-            range.control_idx -= 1;
-        }
-    }
-    paragraph.forget_para_text_if_emptied();
     Ok(())
 }
 

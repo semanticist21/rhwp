@@ -2,7 +2,7 @@
 //! Native files keep the drawing. A bounded rhwp sidecar keeps its editing owner.
 use super::{
     bin_data::BinDataContent,
-    control::Control,
+    control::{Control, CTRL_CHAR_CODE_UNITS},
     document::Document,
     image::Picture,
     paragraph::Paragraph,
@@ -528,8 +528,6 @@ pub(crate) fn prepend_cell_paint(p: &mut Paragraph, mut paint: Vec<Control>) {
             _ => unreachable!("cell-frame producer emits drawings"),
         }
     }
-    let mut positions = vec![0; count];
-    positions.extend(p.logical_control_positions());
     let old_line_starts: Vec<_> = p.line_segs.iter().map(|s| s.text_start).collect();
     p.align_ctrl_data_records();
     p.controls.splice(0..0, paint);
@@ -539,7 +537,9 @@ pub(crate) fn prepend_cell_paint(p: &mut Paragraph, mut paint: Vec<Control>) {
         range.control_idx += count;
     }
     p.control_mask |= 0x800;
-    p.rebuild_char_offsets(&positions);
+    // 맨 앞에 자리만 연다. 있던 글자와 표지는 그 차례 그대로 뒤로 밀린다.
+    p.open_stream(0, count as u32 * CTRL_CHAR_CODE_UNITS);
+    p.char_count = p.stream_len() + 1;
     for (start, _) in &mut p.layout_space_metrics {
         if let Some(i) = old_line_starts.iter().position(|old| old == start) {
             *start = p.line_segs[i].text_start;
@@ -1237,6 +1237,23 @@ pub fn decode(doc: &mut Document, bytes: &[u8]) {
         walk_mut(&mut s.paragraphs, None, &mut restore, 0);
         for m in &mut s.section_def.master_pages {
             walk_mut(&mut m.paragraphs, None, &mut restore, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 테두리 그림을 셀 문단 앞에 넣어도 있던 글자와 표지의 차례는 그대로다.
+    #[test]
+    fn prepended_paint_moves_nothing_else() {
+        for spec in ["", "()", "가Q나N(다)라", "가(나다N)T라", "가(T)[Q]나Q다"] {
+            let mut p = Paragraph::spelled(spec);
+            let paint = Paragraph::spelled("PP").controls;
+            prepend_cell_paint(&mut p, paint);
+            assert_eq!(p.spell(), format!("PP{spec}"));
+            assert_eq!(p.char_count, p.stream_len() + 1, "{spec}");
         }
     }
 }

@@ -619,6 +619,9 @@ strip = "debuginfo"
 inherits = "release"
 lto = false
 codegen-units = 16
+# 편집마다 표지의 스트림 위치를 확인하는 단언을 통합 테스트에서도 켠다.
+debug-assertions = true
+overflow-checks = false
 
 # #2269 PDF 채번 비결정 근본 정정 — svg2pdf 0.13 의 HashMap 반복(폰트 객체 방출·
 # 리소스 딕셔너리 순서)을 결정화한 벤더 패치. 업스트림(typst/svg2pdf)이 2026-07

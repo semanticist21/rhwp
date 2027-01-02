@@ -5,7 +5,7 @@
 
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
-use rhwp::model::table::Table;
+use rhwp::model::table::{CellSizeAxis, Table};
 
 type Edit = fn(&mut DocumentCore, usize, usize);
 
@@ -42,6 +42,11 @@ fn size(core: &DocumentCore) -> (u32, u32) {
     let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
     let at = |key: &str| shown[key].as_u64().unwrap() as u32;
     (at("tableWidth"), at("tableHeight"))
+}
+
+fn lines(core: &DocumentCore) -> (u16, u16) {
+    let table = table(core).2;
+    (table.row_count, table.col_count)
 }
 
 fn cells(core: &DocumentCore) -> Vec<(u32, u32)> {
@@ -121,6 +126,32 @@ const EDITS: &[(&str, &str, Edit)] = &[
         spacing(c, p, i, 283)
     }),
     ("8-tall-s283", "8-tall-s0", |c, p, i| spacing(c, p, i, 0)),
+    // 3×3 표의 모든 줄을 가로로 합치면 한컴은 한 칸짜리 표로 적고 간격도 양쪽 두 개만 센다.
+    ("9-rows-s0", "9-full-s0", |c, p, i| {
+        for row in 0..3 {
+            c.merge_table_cells_native(0, p, i, row, 0, row, 2).unwrap();
+        }
+    }),
+    ("9-full-s0", "9-full-s850", |c, p, i| spacing(c, p, i, 850)),
+    ("9-full-s850", "9-full-s283", |c, p, i| {
+        spacing(c, p, i, 283)
+    }),
+    ("9-full-s283", "9-full-s0", |c, p, i| spacing(c, p, i, 0)),
+    // 한 줄뿐인 1×3 표를 합쳐도 한 칸짜리 표가 된다.
+    (
+        "one-row-sp0-tac0-before",
+        "one-row-sp0-tac0-merged",
+        |c, p, i| {
+            c.merge_table_cells_native(0, p, i, 0, 0, 0, 2).unwrap();
+        },
+    ),
+    (
+        "one-row-sp850-tac1-before",
+        "one-row-sp850-tac1-merged",
+        |c, p, i| {
+            c.merge_table_cells_native(0, p, i, 0, 0, 0, 2).unwrap();
+        },
+    ),
 ];
 
 #[test]
@@ -134,13 +165,11 @@ fn edited_spaced_table_is_saved_at_the_size_hancom_writes() {
             let hancom = sample(&format!("{to}.{ext}"));
             let [hwp, hwpx] = saved(&core);
             for (kind, reopened) in [("저장 전", core), ("hwp", hwp), ("hwpx", hwpx)] {
-                if (size(&reopened), cells(&reopened)) != (size(&hancom), cells(&hancom)) {
+                let [ours, theirs] =
+                    [&reopened, &hancom].map(|core| (size(core), lines(core), cells(core)));
+                if ours != theirs {
                     wrong.push(format!(
-                        "{from}.{ext} -> {to}, {kind}: {:?}, 한컴 {:?}\n  {:?}\n  {:?}",
-                        size(&reopened),
-                        size(&hancom),
-                        cells(&reopened),
-                        cells(&hancom)
+                        "{from}.{ext} -> {to}, {kind}:\n  {ours:?}\n  한컴 {theirs:?}"
                     ));
                 }
             }
@@ -150,13 +179,13 @@ fn edited_spaced_table_is_saved_at_the_size_hancom_writes() {
 }
 
 #[test]
-fn full_width_merged_rows_keep_their_width_when_spacing_changes() {
-    // 모든 줄이 한 셀이면 칸 너비를 병합 셀에서 구한다. 간격을 바꾼 뒤 저장해도 셀 너비와 그 안의 줄이 어긋나지 않는다.
+fn merged_columns_keep_their_width_when_spacing_changes() {
+    // 모든 줄에서 앞 두 칸을 합치면 두 칸의 너비를 병합 셀에서 구한다. 간격을 바꾼 뒤 저장해도 셀 너비와 그 안의 줄이 어긋나지 않는다.
     let mut core = sample("8-rows-s0.hwp");
     let (para, control, _) = table(&core);
     spacing(&mut core, para, control, 850);
     for row in 0..4 {
-        core.merge_table_cells_native(0, para, control, row, 0, row, 2)
+        core.merge_table_cells_native(0, para, control, row, 0, row, 1)
             .unwrap();
     }
     for value in [283, 850, 0, 283] {
@@ -166,6 +195,67 @@ fn full_width_merged_rows_keep_their_width_when_spacing_changes() {
             assert_eq!(cells(&reopened), cells(&core), "{value}");
         }
     }
+}
+
+#[test]
+fn cells_narrowed_by_a_deleted_column_keep_their_width_when_spacing_changes() {
+    // 첫 줄의 경계만 옮기면 좁은 칸이 생기고 이웃 셀이 그 칸까지 걸친다. 그 칸을 지워 좁아진 셀에 옛 너비의 줄이 남으면
+    // 다시 열 때 그 줄의 너비로 셀을 넓힌다.
+    let mut core = sample("8-rows-s0.hwp");
+    let (para, control, _) = table(&core);
+    for cell in 0..12 {
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "가")
+            .unwrap();
+    }
+    core.move_table_cell_edge_native(0, para, control, 0, (0, 0), CellSizeAxis::Width, -283)
+        .unwrap();
+    spacing(&mut core, para, control, 850);
+    core.delete_table_column_native(0, para, control, 1)
+        .unwrap();
+    assert_eq!(table(&core).2.col_count, 3);
+    for value in [850, 283, 0] {
+        spacing(&mut core, para, control, value);
+        for reopened in saved(&core) {
+            assert_eq!(size(&reopened), size(&core), "{value}");
+            assert_eq!(cells(&reopened), cells(&core), "{value}");
+        }
+    }
+}
+
+#[test]
+fn inserting_a_column_rewraps_the_merged_cell_it_widens() {
+    // 한컴은 첫 줄의 세 칸을 합친 표의 가운데에 칸을 넣으면 합친 셀의 글을 새 너비로 다시 짜고, 줄이 준 만큼 표를 낮춘다.
+    // 합친 셀의 옆에 넣으면 그대로다. 한컴이 합친 셀에 적는 너비는 칸 너비의 합이 아니라 옛 너비라 견주지 않는다.
+    let shape = |core: &DocumentCore| {
+        let segs = &table(core).2.cells[0].paragraphs[0].line_segs;
+        let wrapped: Vec<_> = segs
+            .iter()
+            .map(|s| (s.text_start, s.segment_width))
+            .collect();
+        (size(core), lines(core), wrapped)
+    };
+    let mut wrong = Vec::new();
+    for (name, column, after) in [
+        ("a-w8000-inside", 1, true),
+        ("b-w8000-atmerged", 2, true),
+        ("c-w14000-inside", 1, true),
+        ("d-w8000-inside-left", 1, false),
+        ("e-w8000-long-inside", 1, true),
+    ] {
+        let mut core = sample(&format!("column-{name}-before.hwp"));
+        let (para, control, _) = table(&core);
+        core.insert_table_column_native(0, para, control, column, after)
+            .unwrap();
+        let hancom = shape(&sample(&format!("column-{name}-live.hwp")));
+        let [hwp, hwpx] = saved(&core);
+        for (kind, core) in [("저장 전", core), ("hwp", hwp), ("hwpx", hwpx)] {
+            let ours = shape(&core);
+            if ours != hancom {
+                wrong.push(format!("{name}, {kind}:\n  {ours:?}\n  한컴 {hancom:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -388,11 +478,23 @@ fn narrowed_inline_table_keeps_its_rows_whatever_the_spacing() {
     }
 }
 
-/// 여러 쪽에 걸친 간격 있는 표에 글자를 하나씩 친다. 첫 쪽에 놓이는 줄이 칠 때마다 오가지 않고, 저장해 다시 연
-/// 문서와 같으며, 되돌리면 처음 높이로 돌아온다. 글꼴에 따라 줄 수가 다르므로 크기를 바꿔 가며 나뉜 표만 본다.
+/// 여러 쪽에 걸친 간격 있는 표에 글자를 하나씩 친다. 첫 쪽에 놓이는 줄이 칠 때마다 오가지 않고, 되돌리면 처음
+/// 높이로 돌아온다.
 #[test]
-#[ignore = "다시 연 문서는 새 문서보다 쪽을 1.3px 낮게 쓴다. 쪽 높이를 하나로 맞추면 켠다"]
 fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
+    let wrong = type_in_split_tables(false);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// 그렇게 친 문서를 저장해 다시 열어도 줄이 같은 쪽에 놓인다.
+#[test]
+fn split_table_reopens_with_its_lines_on_the_same_pages_after_typing() {
+    let wrong = type_in_split_tables(true);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// 글꼴에 따라 줄 수가 다르므로 크기를 바꿔 가며 나뉜 표만 본다. `reopen`이면 다시 연 문서만, 아니면 편집 중인 문서만 견준다.
+fn type_in_split_tables(reopen: bool) -> Vec<String> {
     const KEYS: usize = 6;
     let state = |core: &DocumentCore, para: usize, control: usize| {
         (size(core).1, drawn_pieces(core, para, control))
@@ -444,17 +546,20 @@ fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
                 }
                 states.push(state(&core, para, control));
             }
+            if reopen {
+                for reopened in saved(&core) {
+                    let reopened = state(&reopened, para, control);
+                    if reopened != states[KEYS] {
+                        wrong.push(format!(
+                            "{name}: 다시 열면 {reopened:?}, 편집 {:?}",
+                            states[KEYS]
+                        ));
+                    }
+                }
+                continue;
+            }
             if (states.windows(3)).any(|turn| turn[0] == turn[2] && turn[0] != turn[1]) {
                 wrong.push(format!("{name}: 오간다 {states:?}"));
-            }
-            for reopened in saved(&core) {
-                let reopened = state(&reopened, para, control);
-                if reopened != states[KEYS] {
-                    wrong.push(format!(
-                        "{name}: 다시 열면 {reopened:?}, 편집 {:?}",
-                        states[KEYS]
-                    ));
-                }
             }
             // 글자를 하나씩 지우는 것은 되돌리기가 아니다. 다시 연 문서는 새 문서보다 쪽을 1.3px 낮게 쓰므로, 새 문서가
             // 꽉 채워 저장한 줄은 칸을 다시 짜면 다음 쪽으로 간다.
@@ -471,5 +576,5 @@ fn typing_in_a_split_table_keeps_its_lines_on_their_pages() {
         }
     }
     assert!(split >= 40, "나뉜 표 {split}");
-    assert!(wrong.is_empty(), "{split}개 중\n{}", wrong.join("\n"));
+    wrong
 }

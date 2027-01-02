@@ -356,3 +356,223 @@ fn undone_typing_keeps_the_height_a_text_direction_change_gave() {
         .unwrap();
     assert_eq!(table(&core).0, turned);
 }
+
+/// Enter로 자란 표는 저장했다 다시 열어도 화면과 같은 높이로 그린다. 앞의 둘은 행 높이의 합이 표 높이보다 큰
+/// 저장본이고, 셋째는 병합 칸의 그림 문단에 저장 줄이 없는 HWPX, 넷째는 자란 표가 뒤 문단을 새 쪽 맨 위로
+/// 미는 문서다.
+#[test]
+fn a_table_grown_by_enter_reopens_at_the_same_height() {
+    for (sample, at, cell, times) in [
+        ("hwpx/20260909-para-table.hwpx", (1, 0), 3, 1),
+        ("issue2813/dangjik_dutylog.hwpx", (0, 3), 49, 1),
+        ("issue6575/tac_picture_line_top.hwpx", (0, 4), 0, 3),
+        ("issue8329/meal-table-anonymous.hwpx", (2, 0), 0, 1),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join(sample);
+        let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        for time in 1..=times {
+            enter(&mut core, at.0, &[(at.1, cell, 0)]);
+            let screen = drawn(&core, at).0;
+            for (format, saved) in reopened(&core) {
+                let (height, over) = drawn(&saved, at);
+                assert!(
+                    (height - screen).abs() < 0.5 && over < 0.5,
+                    "{sample} Enter {time}번 {format}: 화면 {screen}, 다시 연 문서 {height}, 넘침 {over}"
+                );
+                assert_eq!(saved.page_count(), core.page_count(), "{sample} {format}");
+            }
+        }
+    }
+}
+
+/// 한 글자씩 친 글과 한 번에 붙인 글은 같은 자리에서 줄이 나뉜다. 줄 폭과 나눔 자리는 한컴 2024 실측
+/// (2026-12-30)이다. 칸 간격이 있으면 그 줄의 마지막 칸이 남는 간격까지 차지해 줄이 넓어진다.
+#[test]
+fn typed_and_pasted_cell_text_wrap_at_the_same_place() {
+    let text: Vec<char> = "가나 다라 마바 사아 자차 "
+        .chars()
+        .cycle()
+        .take(120)
+        .collect();
+    type Case = (usize, &'static [u32]);
+    let plain: [Case; 6] = [
+        (28, &[0, 36]),
+        (29, &[0, 27]),
+        (30, &[0, 30]),
+        (31, &[0, 30]),
+        (60, &[0, 36, 68]),
+        (120, &[0, 36, 72, 108]),
+    ];
+    let spaced: [Case; 6] = [
+        (28, &[0, 36]),
+        (29, &[0, 37]),
+        (30, &[0, 38]),
+        (31, &[0, 30]),
+        (60, &[0, 39, 73]),
+        (120, &[0, 39, 78, 117]),
+    ];
+    for (sample, width, cases) in [
+        ("cell-spacing-0.hwp", 44016, plain),
+        ("cell-spacing-600.hwp", 45816, spaced),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples/nested-rowspan-edit")
+            .join(sample);
+        let bytes = std::fs::read(path).unwrap();
+        for (count, starts) in cases {
+            for at_once in [false, true] {
+                let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+                let (para, control) = first_table(&core);
+                let cell = [(control, 2, 0), (1, 0, 0)];
+                let pieces: Vec<String> = if at_once {
+                    vec![text[..count].iter().collect()]
+                } else {
+                    text[..count].iter().map(char::to_string).collect()
+                };
+                for (offset, piece) in pieces.iter().enumerate() {
+                    core.insert_text_in_cell_by_path(0, para, &cell, offset, piece)
+                        .unwrap();
+                }
+                let outer = match &core.document().sections[0].paragraphs[para].controls[control] {
+                    Control::Table(table) => table,
+                    _ => panic!("표가 아니다"),
+                };
+                let Control::Table(inner) = &outer.cells[2].paragraphs[0].controls[1] else {
+                    panic!("안쪽 표가 아니다")
+                };
+                let lines = &inner.cells[0].paragraphs[0].line_segs;
+                let found: Vec<u32> = lines.iter().map(|line| line.text_start).collect();
+                assert_eq!(found, starts, "{sample} {count}자, 한 번에 {at_once}");
+                assert!(
+                    lines.iter().all(|line| line.segment_width == width),
+                    "{sample}"
+                );
+            }
+        }
+    }
+}
+
+/// 칸에서 Enter를 누른 뒤 Backspace로 지운 표의 높이가 불러온 높이와 같은가.
+fn enter_then_backspace_restores_the_height(sample: &str, at: (usize, usize)) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("samples")
+        .join(sample);
+    let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let start = drawn(&core, at).0;
+    enter(&mut core, at.0, &[(at.1, 0, 0)]);
+    core.merge_paragraph_in_cell_by_path(0, at.0, &[(at.1, 0, 1)])
+        .unwrap();
+    let back = drawn(&core, at).0;
+    assert!((back - start).abs() < 1.0, "{sample}: {start} -> {back}");
+}
+
+/// 안쪽 폭이 1440보다 좁은 칸이다. 한컴은 그런 칸의 줄을 폭 1440으로 나눈다.
+#[test]
+fn enter_then_backspace_restores_a_table_with_narrow_cells() {
+    enter_then_backspace_restores_the_height("issue10403/A_e_min_after.hwpx", (1, 0));
+}
+
+/// 저장한 줄의 폭이 0인 문서다. 한컴에서 재지 않았다.
+#[test]
+#[ignore = "표 높이를 한컴 규칙으로 정하는 재설계(wip/layout-readonly)에서 통과해야 한다. 지금은 표가 높아진 채 남는다"]
+fn enter_then_backspace_restores_a_table_with_unmeasured_lines() {
+    enter_then_backspace_restores_the_height("issue7626/sample-document.hwpx", (0, 2));
+}
+
+/// 한컴은 칸 안에서 문단 여백을 뺀 폭이 1440보다 좁으면 여백을 버리고 폭 1440으로 줄을 나눈다. 글자를
+/// 쳤다 지우면 한컴이 저장한 줄로 돌아온다.
+#[test]
+fn an_edited_line_in_a_narrow_cell_is_1440_wide() {
+    for (sample, para, cell, cell_para) in [
+        // 여백까지 빼야 1440보다 좁아지는 칸
+        ("task1753/deferred_takeplace_fill_ahead.hwpx", 37, 5, 0),
+        ("issue6310/press_release_cell_logo.hwpx", 95, 17, 2),
+        // 안쪽 폭부터 좁은 칸
+        ("issue10403/A_e_min_after.hwpx", 1, 0, 0),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join(sample);
+        let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        let control = core.document().sections[0].paragraphs[para]
+            .controls
+            .iter()
+            .position(|control| matches!(control, Control::Table(_)))
+            .unwrap();
+        let lines = |core: &DocumentCore| {
+            let Control::Table(table) =
+                &core.document().sections[0].paragraphs[para].controls[control]
+            else {
+                unreachable!()
+            };
+            table.cells[cell].paragraphs[cell_para]
+                .line_segs
+                .iter()
+                .map(|line| (line.text_start, line.column_start, line.segment_width))
+                .collect::<Vec<_>>()
+        };
+        let saved = lines(&core);
+        assert!(
+            saved.iter().all(|line| (line.1, line.2) == (0, 1440)),
+            "{sample}: {saved:?}"
+        );
+        core.insert_text_in_cell_native(0, para, control, cell, cell_para, 0, "가")
+            .unwrap();
+        core.delete_text_in_cell_native(0, para, control, cell, cell_para, 0, 1)
+            .unwrap();
+        assert_eq!(lines(&core), saved, "{sample}");
+    }
+}
+
+/// 쪽 맨 아래에 뜬 표가 있고 그 문단의 글이 본문을 넘는 문서도 다시 열면 글이 화면과 같은 자리에 있다.
+/// 견본은 저장한 줄이 없는 문단 40개와 3x2 표로 만든 문서다.
+#[test]
+#[ignore = "쪽 나눔이 문서만 읽는 재설계(wip/layout-readonly)에서 통과해야 한다. 지금은 다시 열면 글이 표 위에 겹친다"]
+fn text_below_a_floating_table_reopens_below_it() {
+    fn lines(node: &RenderNode, para: usize, out: &mut Vec<f64>) {
+        match &node.node_type {
+            RenderNodeType::Table(_) => return,
+            RenderNodeType::TextLine(line) if line.para_index == Some(para) => {
+                out.push(node.bbox.y)
+            }
+            _ => {}
+        }
+        for child in &node.children {
+            lines(child, para, out);
+        }
+    }
+    let own_text = |core: &DocumentCore| {
+        let mut out = Vec::new();
+        lines(&core.build_page_render_tree(0).unwrap().root, 22, &mut out);
+        out
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/table_height_per_edit/unlined_floating_tables.hwpx");
+    let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    core.set_page_def_native(0, "{\"marginLeft\":16000}")
+        .unwrap();
+    core.apply_para_format_native(0, 6, "{\"lineSpacing\":300,\"spacingBefore\":2000}")
+        .unwrap();
+    for para in [9, 22, 9] {
+        core.split_paragraph_in_cell_native(0, para, 0, 0, 0, 0, None)
+            .unwrap();
+    }
+    let screen = own_text(&core);
+    assert_eq!(
+        screen.len(),
+        3,
+        "문단 22의 글 세 줄이 첫 쪽에 있어야 하는 견본이다"
+    );
+    for (format, saved) in reopened(&core) {
+        let found = own_text(&saved);
+        assert_eq!(found.len(), screen.len(), "{format}");
+        for (found, screen) in found.iter().zip(&screen) {
+            assert!(
+                (found - screen).abs() < 0.5,
+                "{format}: 화면 {screen}, 다시 연 문서 {found}"
+            );
+        }
+    }
+}

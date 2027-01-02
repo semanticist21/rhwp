@@ -110,6 +110,9 @@ impl PagePaintContext {
     /// 글줄 그림은 실제 소유 단의 원점과 상대 위치를 따로 장치 정수로 변환한다.
     /// 셀·글상자·각주·별도 개체 좌표계를 본문 단의 좌표계로 간주하지 않는다.
     pub(crate) fn for_children(mut self, node: &RenderNode) -> Self {
+        if node.transparent_wrapper {
+            return self;
+        }
         self.table_fill_origin = self.table_fill_origin.for_children(node);
         self.image_column_blocked |= node.layer.is_some()
             || matches!(

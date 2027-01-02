@@ -1930,11 +1930,14 @@ mod tests {
         };
         let para = Paragraph {
             text: "AB".to_string(),
+            char_offsets: vec![16, 17],
+            char_count: 19,
             controls: vec![Control::Field(field)],
             field_ranges: vec![FieldRange {
                 start_char_idx: 0,
                 end_char_idx: 0,
                 control_idx: 0,
+                end_pos: 8,
                 ..Default::default()
             }],
             ..Default::default()

@@ -31,7 +31,8 @@ use crate::model::footnote::{Endnote, Footnote};
 use crate::model::header_footer::{Footer, Header, HeaderFooterApply};
 use crate::model::page::{ColumnDef, ColumnDirection, ColumnType};
 use crate::model::paragraph::{
-    ColumnBreakType, FieldRange, LineSeg, OrphanFieldEnd, Paragraph, TitleMark,
+    ColumnBreakType, FieldRange, LineSeg, OrphanFieldEnd, Paragraph, StreamFault, StreamSlot,
+    TitleMark,
 };
 use crate::model::shape::{
     CommonObjAttr, HorzAlign, HorzRelTo, ShapeObject, SizeCriterion, TextWrap, VertAlign, VertRelTo,
@@ -85,6 +86,9 @@ const TEMPLATE_FIRST_P_TAG: &str = r#"<hp:p id="3121190098" paraPrIDRef="0" styl
 const TEMPLATE_TEXT_RUN: &str = r#"<hp:run charPrIDRef="0"><hp:t/></hp:run>"#;
 // 템플릿 첫 run(secPr/colPr 전용)의 여는 태그 + secPr 시작 — run id 정비용 anchor (#1378).
 const TEMPLATE_SECPR_RUN_OPEN: &str = r#"<hp:run charPrIDRef="0"><hp:secPr "#;
+
+/// 구역 머리에서 옮겨 올 secPr 의 자리.
+const SECPR_SLOT: &str = "<hp:secPr/>";
 
 // [#1407] 템플릿의 하드코딩 본문 colPr(단 정의) — 단일 단 기본값. 첫 문단 IR 에
 // ColumnDef 가 있으면 이 anchor 를 IR 값으로 치환한다 (#1388 secPr 동형).
@@ -766,7 +770,15 @@ where
     ctx.body_uses_source_frames =
         crate::serializer::line_cache::body_uses_source_line_frames(&section.paragraphs);
 
-    let first_para = section.paragraphs.first();
+    let adjoined = (section.paragraphs.first())
+        .map(|p| super::super::body_text::with_adjoined_column_def(p, storage))
+        .transpose()
+        .map_err(xml_error)?
+        .flatten();
+    let first_para = adjoined.as_ref().or(section.paragraphs.first());
+    // 구역 머리는 구역 정의·단 정의 차례다. 원문이 다른 차례면 머리를 쓰지 않고 두 정의를 자기 자리에 낸다.
+    ctx.body_definitions_inline = first_para.is_some_and(definitions_apart_from_head);
+    ctx.body_secpr_template_pending = true;
     // [#1584] 첫 문단 렌더 직전 set — 본문 첫 ColumnDef(섹션 템플릿 흡수분)의 인라인
     // XML 방출만 1회 억제한다(슬롯 위치는 보존). 렌더 직후 reset 하여 추가 문단 누설 방지.
     ctx.body_coldef_template_pending = true;
@@ -775,7 +787,8 @@ where
         None => Ok((String::new(), String::new(), vert_cursor)),
     };
     ctx.body_coldef_template_pending = false;
-    let (first_runs, first_linesegs, first_advance) = first_parts?;
+    ctx.body_secpr_template_pending = false;
+    let (mut first_runs, first_linesegs, first_advance) = first_parts?;
     ctx.check_storage()?;
     vert_cursor = first_advance;
 
@@ -886,48 +899,20 @@ where
             out = xml_replacen(out, TEMPLATE_SECPR_RUN_OPEN, &new_secpr_run, 1, storage)?;
         }
 
+        if ctx.body_definitions_inline {
+            let head = out
+                .find(TEMPLATE_TEXT_RUN)
+                .and_then(|end| Some((out[..end].rfind("<hp:run ")?, end)));
+            let secpr = out.find("<hp:secPr ").zip(out.find("</hp:secPr>"));
+            let (Some((from, to)), Some((start, end))) = (head, secpr) else {
+                return Err(SerializeError::XmlError("구역 머리가 없습니다".into()));
+            };
+            let secpr = &out[start..end + "</hp:secPr>".len()];
+            first_runs = xml_replacen(first_runs, SECPR_SLOT, secpr, 1, storage)?;
+            out.replace_range(from..to, "");
+        }
         // 템플릿의 텍스트 run 전체를 문단의 run 시퀀스(다중 run 분할 포함)로 1회 치환.
         out = xml_replacen(out, TEMPLATE_TEXT_RUN, &first_runs, 1, storage)?;
-
-        // [#3367/#4433] 컨트롤 방출 순서를 IR 순서에 맞춘다 — HWP5 원본이
-        // `[cold, secd]` 인 문단(field-01 실측: 전 구역 cold→secd)을 템플릿 고정
-        // 순서(secPr → ctrl/colPr)로 내보내면 재파싱 IR 이 `[secd, cold]` 로
-        // 뒤집혀 왕복 무손실 계약(ir-diff)이 깨진다. OWPML 스키마(run 의
-        // choice, ParaList XML schema)는 순서를 규정하지 않고, 한컴 원산 실물도
-        // colPr-before-secPr 20건 / colPr-after-secPr 315건으로 양쪽을 다 쓴다 —
-        // 문서 순서가 곧 보존 대상이다. 파서(parse_ctrl/secPr arm)는 이미 문서
-        // 순서를 보존하므로 방출만 IR 순서를 따르면 왕복이 닫힌다.
-        let cold_before_secd = {
-            let i_secd = p
-                .controls
-                .iter()
-                .position(|c| matches!(c, Control::SectionDef(_)));
-            let i_cold = p
-                .controls
-                .iter()
-                .position(|c| matches!(c, Control::ColumnDef(_)));
-            matches!((i_cold, i_secd), (Some(c), Some(s)) if c < s)
-        };
-        if cold_before_secd {
-            if let Some(Control::ColumnDef(cd)) = p
-                .controls
-                .iter()
-                .find(|c| matches!(c, Control::ColumnDef(_)))
-            {
-                // 위 #1407 치환이 이미 심어 둔 IR colPr 블록을 정확히 되찾아
-                // (render_col_pr_ctrl 은 결정적) secPr 앞으로 옮긴다.
-                let rendered = render_col_pr_ctrl_with_storage(cd, storage)?;
-                if let Some(colpr_at) = out.find(&rendered) {
-                    out.replace_range(colpr_at..colpr_at + rendered.len(), "");
-                    if let Some(secpr_at) = out.find("<hp:secPr ") {
-                        xml_insert(&mut out, secpr_at, &rendered, storage)?;
-                    } else {
-                        // secPr 미발견(비정상 템플릿) — 원위치 복원으로 무손실 유지.
-                        xml_insert(&mut out, colpr_at, &rendered, storage)?;
-                    }
-                }
-            }
-        }
     }
 
     // 추가 문단: `</hp:p></hs:sec>` 직전에 `<hp:p>` 요소를 삽입.
@@ -952,26 +937,6 @@ where
                     )?,
                 )
                 .map_err(xml_error)?;
-            // [#4056] 후속 문단이 구역나누기(SectionDef)면 그 구역을 secPr 로 방출한다.
-            // `render_runs` 는 SectionDef 슬롯을 hidden 처리해 XML 을 내지 않으므로
-            // 여기서 내지 않으면 뒤 구역이 통째로 사라져 쪽나눔이 소실된다.
-            if let Some(Control::SectionDef(sd)) = p
-                .controls
-                .iter()
-                .find(|c| matches!(c, Control::SectionDef(_)))
-            {
-                storage
-                    .push_str(
-                        &mut extra,
-                        &build_secpr_run_with_storage(
-                            sd,
-                            ctx.effective_char_shape_id(first_run_char_shape_id(p)),
-                            ctx,
-                            storage,
-                        )?,
-                    )
-                    .map_err(xml_error)?;
-            }
             storage.push_str(&mut extra, &runs).map_err(xml_error)?;
             storage.push_str(&mut extra, &linesegs).map_err(xml_error)?;
             storage.push_str(&mut extra, "</hp:p>").map_err(xml_error)?;
@@ -1051,28 +1016,36 @@ where
 
 /// 문단 첫 run 의 charPrIDRef. IR의 `char_shapes[0].char_shape_id` 사용.
 /// 비어있으면 0 (기본 글자모양) 반환.
-pub(super) fn first_run_char_shape_id(p: &Paragraph) -> u32 {
+fn first_run_char_shape_id(p: &Paragraph) -> u32 {
     p.char_shapes.first().map(|r| r.char_shape_id).unwrap_or(0)
 }
 
-/// [#4056] 후속 구역(SectionDef)을 HWPX `<hp:secPr>` run 으로 방출한다.
+/// 구역 첫 문단의 두 정의가 구역 머리와 달리 맨 앞의 구역 정의·단 정의 차례가 아닌가. 한쪽이 없으면 머리가 채운다.
+fn definitions_apart_from_head(p: &Paragraph) -> bool {
+    let slots = p.stream_slots(&mut Vec::new());
+    let at = |wanted: fn(&Control) -> bool| {
+        (slots.iter())
+            .position(|e| matches!(e.slot, StreamSlot::Control(ci) if wanted(&p.controls[ci])))
+    };
+    let section = at(|c| matches!(c, Control::SectionDef(_)));
+    let column = at(|c| matches!(c, Control::ColumnDef(_)));
+    section
+        .zip(column)
+        .is_some_and(|(section, column)| section != 0 || column != 1 || slots[1].char_idx > 0)
+}
+
+/// [#4056] 구역 첫 문단이 아닌 곳의 SectionDef 를 자기 자리에 `<hp:secPr>` 로 방출한다.
 ///
 /// HWP5 는 한 BodyText 섹션에 구역(secd)을 여럿 담을 수 있다(issue-505: 수식 4개가
-/// 각 구역 = 4쪽). 종전 HWPX 직렬화기는 `render_runs` 에서 **모든 SectionDef 를 드롭**해
-/// (첫 구역만 write_section 의 secPr 템플릿으로 살아남음) 뒤 구역들의 쪽나눔이 사라졌다
-/// (issue-505: 4→1쪽). HWPX 는 한 section0.xml 안에 secPr 를 여럿 둘 수 있으므로(한글
+/// 각 구역 = 4쪽). HWPX 는 한 section0.xml 안에 secPr 를 여럿 둘 수 있으므로(한글
 /// 원본 실증: issue2019 10개·06544 63개), 뒤 구역마다 secPr 를 방출한다.
 ///
 /// secPr 템플릿(`EMPTY_SECTION_XML`)에서 secPr 블록만 잘라 IR 값으로 치환한다 —
 /// 커스터마이즈 앵커(pagePr·visibility·scalars·footNotePr·pageBorderFill)가 모두 secPr
 /// 내부라 첫 구역과 같은 함수를 재사용한다. 바탕쪽(masterPage)은 이 경로에서 미지원
 /// (`masterPageCnt="0"` 유지) — 후속 구역의 바탕쪽은 드물다.
-///
-/// [#5873] 표 셀(subList) 안 문단도 같은 보완이 필요하다 —
-/// `table.rs::write_sub_list_paragraphs` 가 이 함수를 재사용한다.
-pub(super) fn build_secpr_run_with_storage<S: crate::storage::Storage>(
+fn build_secpr_with_storage<S: crate::storage::Storage>(
     sd: &SectionDef,
-    first_cs: u32,
     ctx: &SerializeContext,
     storage: &S,
 ) -> Result<String, SerializeError>
@@ -1093,10 +1066,7 @@ where
     secpr = replace_secpr_scalars_with_storage(&secpr, sd, storage)?;
     secpr = replace_footnote_shape_with_storage(&secpr, sd, storage)?;
     insert_presentation(&mut secpr, sd, ctx, storage)?;
-    xml_value(
-        storage,
-        format_args!(r#"<hp:run charPrIDRef="{}">{}</hp:run>"#, first_cs, secpr),
-    )
+    Ok(secpr)
 }
 
 /// Paragraph 하나를 (완전한 `<hp:run>` 시퀀스 XML, `<hp:linesegarray>` 요소 XML,
@@ -1473,21 +1443,12 @@ pub(crate) struct InlineCursor<'a> {
     legacy_body_symbols: bool,
     /// 다음에 소비할 `tab_extended` 인덱스
     pub tab_idx: usize,
-    /// 문단의 제목 차례 표시 전체 (문자 인덱스 오름차순)
-    pub title_marks: &'a [TitleMark],
+    /// 자리에 이르러 다음 조각에 실을 제목 차례 표시 — (앞에 놓일 모델 글자 번호, `ignore`)
+    pub title_marks: std::collections::VecDeque<(usize, bool)>,
     /// [#6956] 문단의 형광펜 표지 전체 (문자 인덱스 오름차순)
     pub markpen_marks: &'a [crate::model::paragraph::MarkpenMark],
     /// 다음에 방출할 `markpen_marks` 인덱스
     pub markpen_idx: usize,
-    /// [#5537] `title_marks[i]` 가 **앞(닫히는) run 소유**인가 — char_shapes 경계
-    /// 유닛이 표시 끝 유닛과 일치하면 원본은 표시까지를 앞 run 에 뒀다는 증거다.
-    /// 비어 있으면 전부 false(종전 동작: 다음 run 머리 방출).
-    pub mark_owned_by_prev: &'a [bool],
-    /// 다음에 방출할 `title_marks` 인덱스
-    pub mark_idx: usize,
-    /// [#8305] 조각 말미의 앞 run 소유 표시 방출을 잠시 미룬다 — 표시 시작 유닛에
-    /// 글자 모양 경계가 있으면 글만 먼저 닫고 경계를 끊은 뒤 표시를 내야 한다.
-    pub hold_prev_owned_marks: bool,
     /// 지금까지 방출한 문단 텍스트의 문자 수
     pub char_idx: usize,
     /// [#4895] 이 문단의 소프트 하이픈을 `<hp:hypen/>` 요소로 내릴지 여부.
@@ -1571,45 +1532,21 @@ impl InlineCursor<'_> {
             }
             self.markpen_idx += 1;
         }
-        while let Some(m) = self.title_marks.get(self.mark_idx) {
-            if m.char_idx > self.source_char_idx() {
-                break;
-            }
+        let at = self.source_char_idx();
+        while let Some((_, ignore)) = (self.title_marks.front().copied()).filter(|m| m.0 <= at) {
+            self.title_marks.pop_front();
             flush_buf_with_storage(t_xml, buf, storage)?;
-            storage
-                .push_str(
-                    t_xml,
-                    &xml_value(
-                        storage,
-                        format_args!(
-                            r#"<hp:titleMark ignore="{}"/>"#,
-                            if m.ignore { 1 } else { 0 }
-                        ),
-                    )?,
-                )
-                .map_err(xml_error)?;
-            self.mark_idx += 1;
+            let ignore = u8::from(ignore);
+            let mark = xml_value(
+                storage,
+                format_args!(r#"<hp:titleMark ignore="{ignore}"/>"#),
+            )?;
+            storage.push_str(t_xml, &mark).map_err(xml_error)?;
         }
 
         Ok(())
     }
 
-    /// [#5537] 다음 미방출 표시가 현재 위치에 걸려 있고 **닫히는 run 소유**
-    /// (char_shapes 경계 유닛 == 표시 끝 유닛 — 원본이 표시를 앞 run 에 뒀다는
-    /// 증거)인가. 조각 말미 flush 의 발동 조건이다.
-    fn has_pending_prev_owned_mark(&self) -> bool {
-        self.title_marks
-            .get(self.mark_idx)
-            .is_some_and(|m| m.char_idx == self.source_char_idx())
-            && self
-                .mark_owned_by_prev
-                .get(self.mark_idx)
-                .copied()
-                .unwrap_or(false)
-    }
-
-    /// [#5537] 조각 말미에서 닫히는 run 소유의 표시만 방출한다 — 나머지는
-    /// 종전대로 다음 run 머리에서 flush 된다(한컴 실측 두 형태 공존).
     /// [#6956] 조각 말미에서 현재 문자 위치에 걸린 형광펜 표지를 마저 낸다.
     fn flush_markpen_at_fragment_end(&mut self, t_xml: &mut String, buf: &mut String) {
         self.flush_markpen_at_fragment_end_with_storage(t_xml, buf, &crate::storage::Unbounded)
@@ -1648,45 +1585,6 @@ impl InlineCursor<'_> {
                     .map_err(xml_error)?,
             }
             self.markpen_idx += 1;
-        }
-
-        Ok(())
-    }
-
-    fn flush_prev_owned_marks_at_fragment_end(&mut self, t_xml: &mut String, buf: &mut String) {
-        self.flush_prev_owned_marks_at_fragment_end_with_storage(
-            t_xml,
-            buf,
-            &crate::storage::Unbounded,
-        )
-        .expect("unbounded run XML")
-    }
-
-    fn flush_prev_owned_marks_at_fragment_end_with_storage<S: crate::storage::Storage>(
-        &mut self,
-        t_xml: &mut String,
-        buf: &mut String,
-        storage: &S,
-    ) -> Result<(), SerializeError>
-    where
-        S::Error: std::fmt::Display,
-    {
-        while self.has_pending_prev_owned_mark() {
-            let m = &self.title_marks[self.mark_idx];
-            flush_buf_with_storage(t_xml, buf, storage)?;
-            storage
-                .push_str(
-                    t_xml,
-                    &xml_value(
-                        storage,
-                        format_args!(
-                            r#"<hp:titleMark ignore="{}"/>"#,
-                            if m.ignore { 1 } else { 0 }
-                        ),
-                    )?,
-                )
-                .map_err(xml_error)?;
-            self.mark_idx += 1;
         }
 
         Ok(())
@@ -1845,12 +1743,8 @@ where
                 .map_err(xml_error)?,
         }
     }
-    // [#5537] 조각 말미 — 닫히는 run 소유의 표시(경계 유닛 = 표시 끝 유닛)는 여기서
-    // 방출한다. 다음 run 머리로 넘기면 재파싱 char_shapes 경계가 8유닛 무너진다.
-    if !cursor.hold_prev_owned_marks {
-        cursor
-            .flush_prev_owned_marks_at_fragment_end_with_storage(&mut t_xml, &mut buf, storage)?;
-    }
+    // 마지막 글자 뒤에 놓인 제목 차례 표시. run 경계는 표시의 자리에서 이미 끊었다.
+    cursor.flush_marks_at_cursor_with_storage(&mut t_xml, &mut buf, storage)?;
     // [#6956] 형광펜 닫는 표지는 런 **끝**에 오는 것이 한컴 실측 형태다. 문자 루프는
     // 글자 **앞**에서만 흘리므로 여기서 현재 위치에 걸린 것을 마저 낸다.
     cursor.flush_markpen_at_fragment_end_with_storage(&mut t_xml, &mut buf, storage)?;
@@ -2235,57 +2129,6 @@ where
     Ok(())
 }
 
-/// 문단 텍스트 전체를 char_shapes 경계로 분할하며 `splitter` 에 누적한다.
-///
-/// `char_offsets` 로 문자 idx → UTF-16 위치를 매핑하므로 IR 내 컨트롤(8 유닛 갭)이
-/// 있어도 경계 위치가 어긋나지 않는다.
-fn split_text_into(splitter: &mut RunSplitter, para: &Paragraph, cursor: &mut InlineCursor<'_>) {
-    split_text_into_with_storage(splitter, para, cursor, &crate::storage::Unbounded)
-        .expect("unbounded run XML")
-}
-
-fn split_text_into_with_storage<S: crate::storage::Storage>(
-    splitter: &mut RunSplitter,
-    para: &Paragraph,
-    cursor: &mut InlineCursor<'_>,
-    storage: &S,
-) -> Result<(), SerializeError>
-where
-    S::Error: std::fmt::Display,
-{
-    let mut text_buf = String::new();
-    let mut running_pos = 0u32;
-    for (idx, c) in para.text.chars().enumerate() {
-        let char_pos = para.char_offsets.get(idx).copied().unwrap_or(running_pos);
-        if splitter.needs_cut(char_pos) {
-            flush_text_fragment_before_cut_with_storage(
-                splitter,
-                &mut text_buf,
-                &para.tab_extended,
-                cursor,
-                char_pos,
-                storage,
-            )?;
-            splitter.cut_before_with_storage(char_pos, storage)?;
-        }
-        storage.push_char(&mut text_buf, c).map_err(xml_error)?;
-        running_pos = char_pos
-            .max(running_pos)
-            .saturating_add(char_utf16_width(c));
-    }
-    flush_text_fragment_with_storage(
-        &mut splitter.content,
-        &mut text_buf,
-        &para.tab_extended,
-        cursor,
-        storage,
-    )?;
-    // 마지막 문자 뒤에 남은 제목 차례 표시 — 빈 조각으로 한 번 더 낸다.
-    flush_trailing_title_marks_with_storage(splitter, cursor, running_pos, storage)?;
-
-    Ok(())
-}
-
 /// [#5943] 슬롯을 방출하되 **XML 을 한 글자도 내지 않았으면** 그 위치를 기록한다.
 ///
 /// HWP5 문단 축에서 확장 제어는 예외 없이 8유닛을 차지하지만, HWPX 에는 대응 요소가
@@ -2327,18 +2170,16 @@ where
     S::Error: std::fmt::Display,
 {
     let before = out.len();
-    // XML이 인라인에서 비어도 구역 머리 run이나 별도 secPr run으로 옮겨진
-    // 정의는 실제 출력에 남는다. 새 문단 축 계약에서 이를 삭제 슬롯으로 세지 않는다.
-    let relocated_definition = ctx.line_segs_on_paragraph_axis
-        && (matches!(control, Control::SectionDef(_))
-            || (matches!(control, Control::ColumnDef(_))
-                && ctx.sub_list_depth == 0
-                && ctx.body_coldef_template_pending));
+    // 구역 정의와 구역 첫 문단의 단 정의는 어디에 내든 HWPX 축에 자리가 없다. 새 문단 축 계약에서만 센다.
+    let definition = matches!(control, Control::SectionDef(_))
+        || (matches!(control, Control::ColumnDef(_))
+            && ctx.sub_list_depth == 0
+            && ctx.body_coldef_template_pending);
     // [#6871] 이 슬롯이 **우리가 접은 것**인지 미리 안다 — 두 번째 이후 쪽번호 위치.
     let collapses_here =
         matches!(control, Control::PageNumberPos(_)) && ctx.para_page_num_pos_emitted == Some(true);
     render_control_slot_with_storage(out, control, ctx, storage)?;
-    if out.len() == before && !relocated_definition {
+    if (out.len() == before || definition) && !(definition && ctx.line_segs_on_paragraph_axis) {
         if collapses_here {
             // [#6871] **출처와 무관하게** 축에서 빼야 한다 — 아래 호출부 주석.
             storage
@@ -2540,115 +2381,7 @@ where
         seg.1 = ctx.effective_char_shape_id(seg.1);
     }
 
-    let slot_count = inferred_control_slot_count(para);
-    let template_pending = ctx.body_coldef_template_pending;
-    // [#4778] U+FFFC 마커는 컨트롤이 없어도 위치 축의 정규 시민이다(HWP3 암호 변환본:
-    // 마커 리터럴이 그대로 방출돼 재파싱 고정점 유지 — #3739 --verify 계약). 억제는
-    // **마커로 설명되지 않는 8유닛 구멍**(차례표지 0x0008 등 파서 미수용 슬롯)에만 건다.
-    let marker_count = para.text.chars().filter(|c| *c == '\u{fffc}').count();
-    // slots 와 각 slot 의 para.controls 인덱스(slot_ctrl_indices)를 병행 수집 —
-    // [Task #1627] empty-text 문단의 bookmark in-order 방출에서 slot 사이 위치 계산에 사용.
-    let (slots, slot_ctrl_indices): (Vec<&Control>, Vec<usize>) =
-        if slot_count == para.controls.len() {
-            // 전 컨트롤이 위치 슬롯인 경로. 본문 첫 문단의 첫 ColumnDef 도 슬롯으로 남겨
-            // char-offset 정합을 보존하고, 그 XML 만 render_control_slot 의 consume-once
-            // 플래그로 억제한다(템플릿이 이미 방출 — 중복 방지). 2번째+ 는 인라인 방출.
-            (
-                storage.collect(para.controls.iter()).map_err(xml_error)?,
-                storage.collect(0..para.controls.len()).map_err(xml_error)?,
-            )
-        } else {
-            // [Task #1379] 셀·글상자 subList(depth>0) 경로에서는 ColumnDef 도 인라인 슬롯으로
-            // 취급한다 (원본 XML 에 <hp:ctrl><hp:colPr/></hp:ctrl> 인라인 존재).
-            // [Task #1584] 본문(depth 0) 경로에서도 ColumnDef 를 인라인 슬롯에 포함하되,
-            // 첫 문단의 첫 ColumnDef(섹션 템플릿 흡수분)는 슬롯에서 기본 제외한다.
-            // 2번째+ 본문 ColumnDef 는 포함하여 드롭을 방지한다.
-            let suppress_first_col = ctx.sub_list_depth == 0 && ctx.body_coldef_template_pending;
-            let mut col_seen = 0u32;
-            let mut s: Vec<&Control> = Vec::new();
-            let mut si: Vec<usize> = Vec::new();
-            // 제외된 hidden 슬롯 후보(SectionDef·템플릿 흡수 첫 ColumnDef)의 인덱스.
-            let mut hidden: Vec<usize> = Vec::new();
-            for (i, c) in para.controls.iter().enumerate() {
-                let keep = if matches!(c, Control::ColumnDef(_)) {
-                    col_seen += 1;
-                    if suppress_first_col && col_seen == 1 {
-                        storage.push(&mut hidden, i).map_err(xml_error)?;
-                        false
-                    } else {
-                        true
-                    }
-                } else if matches!(c, Control::SectionDef(_)) {
-                    storage.push(&mut hidden, i).map_err(xml_error)?;
-                    false
-                } else {
-                    // [#4677] 위치 축은 책갈피까지 포함한다(`occupies_hwpx_slot_axis`).
-                    let slot = occupies_hwpx_slot_axis(c);
-                    // [#4388] Unknown 은 슬롯이 아니므로 이 실제 배제 지점에서 직접
-                    // 경고한다. HWP3 Hyperlink은 occupies_hwpx_slot_axis가 HWPX field로
-                    // 승격해 보존한다. HiddenComment 등 다른 non-slot 컨트롤은 이 헬퍼가
-                    // 내부적으로 무시한다.
-                    if !slot {
-                        warn_if_unrepresentable_in_hwpx(c);
-                    }
-                    slot
-                };
-                if keep {
-                    storage.push(&mut s, c).map_err(xml_error)?;
-                    storage.push(&mut si, i).map_err(xml_error)?;
-                }
-            }
-            // [Task #1591 v2] hidden 슬롯 정합: cc 증거(slot_count)가 hidden 후보
-            // (secPr/템플릿 흡수 colPr — 원본 XML 에서 첫 run 이 점유하는 8유닛 슬롯)의
-            // 점유를 보여주면 위치 슬롯으로 편입한다. XML 은 방출되지 않고
-            // (SectionDef: 방출 arm 없음, 첫 ColumnDef: consume-once 억제) 위치 축만
-            // 8유닛씩 전진 — 첫 문단이 mismatch 폴백 대신 메인 경로(위치 정확)로
-            // 진입해 후위 슬롯(pageNum 등)·fieldEnd 가 char-offset 위치에 방출된다
-            // (Class C1 +8 시프트·C2 fieldEnd 드롭의 근원 교정). 증거 불일치(합성 IR,
-            // hidden 이 cc 를 점유하지 않는 문서)는 종전 동작 그대로.
-            if !hidden.is_empty() && slot_count == s.len() + hidden.len() {
-                let mut s2: Vec<&Control> = Vec::new();
-                let mut si2: Vec<usize> = Vec::new();
-                let mut keep_iter = si.iter().peekable();
-                for (i, c) in para.controls.iter().enumerate() {
-                    let kept = keep_iter.peek() == Some(&&i);
-                    if kept {
-                        keep_iter.next();
-                    }
-                    if kept || hidden.contains(&i) {
-                        storage.push(&mut s2, c).map_err(xml_error)?;
-                        storage.push(&mut si2, i).map_err(xml_error)?;
-                    }
-                }
-                // 첫 ColumnDef 를 슬롯으로 되살렸으므로 consume-once 플래그를 유지해
-                // render_control_slot 이 XML 방출만 1회 건너뛰게 한다(첫 분기와 동형).
-                (s2, si2)
-            } else {
-                if suppress_first_col {
-                    // 템플릿 흡수분을 슬롯에서 제외한 채 진행하므로, render_control_slot 의
-                    // consume-once 억제가 2번째 ColumnDef 를 잘못 건너뛰지 않도록 플래그 해제.
-                    ctx.body_coldef_template_pending = false;
-                }
-                (s, si)
-            }
-        };
-
-    // [#4677] 책갈피는 이제 위치 슬롯이라(`occupies_hwpx_slot_axis`) 슬롯 루프가 제자리에
-    // 방출한다. 종전의 별도 방출(문단 시작 hoist / slot 사이 in-order, Task #1591·#1627)은
-    // 슬롯 축이 책갈피를 잡지 못하던 시절의 우회였고, 그대로 두면 이중 방출이 된다.
-    // [#5537] 표시별 소유 run 판별 — 표시 끝 유닛(= 다음 문자의 char_offsets 값)에
-    // char_shapes 경계가 정확히 걸리면, 원본은 표시까지를 **앞 run** 에 뒀다
-    // (hwp3-sample10-hwp5 pi=14164: 유닛 7..15 표시 + 경계 15 = run(39) 소유.
-    // 다음 run 머리로 넘기면 재파싱 경계가 15→7 로 무너진다). 표시가 문자 갭
-    // 없이 놓인 합성 IR(char_offsets 에 8유닛 갭 없음)은 어느 경계에도 안 걸려
-    // 종전 동작(다음 run 머리) 그대로다.
-    let mark_owned_by_prev: Vec<bool> = storage
-        .collect(para.title_marks.iter().map(|m| {
-            para.char_offsets.get(m.char_idx).is_some_and(|&end_unit| {
-                end_unit >= 8 && para.char_shapes.iter().any(|cs| cs.start_pos == end_unit)
-            })
-        }))
-        .map_err(xml_error)?;
+    let axis = SlotAxis::of(para, ctx);
     let char_styles: Vec<Option<u32>> =
         if para.range_tags.iter().any(|t| t.char_style_id().is_some()) {
             storage
@@ -2659,10 +2392,8 @@ where
         };
     let mut cursor = InlineCursor {
         legacy_body_symbols: ctx.legacy_body_symbols,
-        title_marks: &para.title_marks,
         markpen_marks: &para.markpen_marks,
         markpen_idx: 0,
-        mark_owned_by_prev: &mark_owned_by_prev,
         char_styles: &char_styles,
         // [#4895] 출처가 제어 표기였던 문단만 `<hp:hypen/>` 로 되돌린다(#7993 철자).
         soft_hyphen_as_element: para.control_mask & (1u32 << 0x0018) != 0,
@@ -2673,95 +2404,44 @@ where
         ..Default::default()
     };
 
-    // fast path: 슬롯·필드·고아 fieldEnd·경계 없음 — 텍스트 전체를 단일 run 으로
-    if slots.is_empty()
-        && para.field_ranges.is_empty()
-        && para.orphan_field_ends.is_empty()
-        && splitter.single_run()
-    {
+    let mut faults = Vec::new();
+    let mut slots = para.stream_slots(&mut faults);
+    if gap_owner_is_unknown(para, &faults) {
+        let (end, pos) = (para.text.chars().count(), para.stream_len());
+        for entry in &mut slots {
+            if let StreamSlot::Control(ci) = entry.slot {
+                let definition = matches!(
+                    para.controls[ci],
+                    Control::SectionDef(_) | Control::ColumnDef(_)
+                );
+                if !entry.owns_char && !definition {
+                    (entry.char_idx, entry.pos) = (end, pos);
+                }
+            }
+        }
+        slots.sort_by_key(|entry| entry.char_idx);
+    }
+    storage
+        .bytes(std::mem::size_of_val(slots.as_slice()))
+        .map_err(xml_error)?;
+
+    // fast path: 자리·경계 없음 — 텍스트 전체를 단일 run 으로
+    if slots.is_empty() && splitter.single_run() {
         let t =
             render_hp_t_content_with_storage(&para.text, &para.tab_extended, &mut cursor, storage)?;
         storage
             .push_str(&mut splitter.content, &t)
             .map_err(xml_error)?;
-        let text_units: u32 = para.text.chars().map(char_utf16_width).sum();
-        flush_trailing_title_marks_with_storage(&mut splitter, &mut cursor, text_units, storage)?;
-        // 슬롯이 하나도 없는데 char_count 는 슬롯을 주장하면(파서가 못 읽은 컨트롤 —
-        // 예: 차례표지 0x0008) 방출 축이 원본보다 짧다 — 이때 lineseg 를 그대로 쓰면
-        // 한글이 그 문단부터 본문을 폐기한다(#4778). 축 붕괴를 호출부에 알린다.
-        // U+FFFC 마커가 슬롯 주장을 전부 설명하면 종전 계약 유지(#3739).
         return Ok((
             splitter.finish_with_storage(storage)?,
-            slot_count == 0 || marker_count >= slot_count,
+            axis.faithful(para),
             0,
             Vec::new(),
             Vec::new(),
         ));
     }
 
-    // mismatch 경로: 슬롯 위치 추정 불가 — 텍스트(경계 분할 포함) 후 슬롯 일괄 방출
-    if slot_count != slots.len() {
-        // 필드가 글을 덮고 있으면 말미 일괄 방출은 그 필드를 비운다. 필드 범위와 컨트롤 자리로 슬롯을 다시 놓고
-        // 제자리에 쓴다. 저장 줄은 옛 좌표라 쓰지 않는다.
-        if (para.field_ranges.iter()).any(|range| range.start_char_idx < range.end_char_idx) {
-            let mut placed = storage.clone_paragraph(para).map_err(xml_error)?;
-            placed.rebuild_char_offsets(&para.control_edit_positions());
-            if inferred_control_slot_count(&placed) == placed.controls.len() {
-                ctx.body_coldef_template_pending = template_pending;
-                let runs = render_runs_in_paragraph_scope_with_storage(&placed, ctx, storage)?.0;
-                return Ok((runs, false, 0, Vec::new(), Vec::new()));
-            }
-        }
-        split_text_into_with_storage(&mut splitter, para, &mut cursor, storage)?;
-        // [#3532] 본문 끝 zero-width 글자모양 경계(문단 마크 전용 모양)는 말미
-        // 컨트롤보다 앞에 적용한다 — 종전에는 컨트롤을 먼저 몰아써서 재파싱
-        // 경계가 컨트롤 슬롯 폭(8유닛×n)만큼 밀렸다(hwp3-sample10 실측:
-        // (50,80)→(66,80)). 경계를 먼저 끊으면 컨트롤이 마지막 run 안쪽(경계
-        // 뒤)에 실려 왕복이 고정점이 된다.
-        let text_units: u32 = para.text.chars().map(char_utf16_width).sum();
-        splitter.cut_before_with_storage(text_units, storage)?;
-        for slot in slots.iter() {
-            render_control_slot_with_storage(&mut splitter.content, slot, ctx, storage)?;
-        }
-        // [Task #1591 v2] 균형 field_ranges 의 닫는 fieldEnd 도 말미 복원 — 이 경로는
-        // fieldBegin(슬롯)만 방출하고 fieldEnd 방출 코드가 없어 same-para 균형 필드가
-        // 1/0 으로 깨지며 cc −8 (#1593). #1556 고아 복원과 동형(위치 대신 말미 일괄).
-        for fr in &para.field_ranges {
-            emit_field_end_with_storage(&mut splitter.content, para, fr, storage)?;
-        }
-        // [Task #1556] 위치 추정 불가 경로에서도 고아 fieldEnd 의 8유닛 슬롯은 복원한다
-        // (정확한 위치 대신 말미 일괄 — 최소한 char_count 보존).
-        for ofe in &para.orphan_field_ends {
-            emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
-        }
-        // 컨트롤을 말미로 몰았으므로 원본 lineseg 좌표계는 더 이상 유효하지 않다 —
-        // 호출부가 저장 lineseg 방출을 억제하게 한다(#4778). 단, 슬롯 부족분이
-        // U+FFFC 마커로 전부 설명되면 종전 계약(방출 유지, #3739 고정점)을 지킨다.
-        //
-        // [#3518] HWP3 는 컨트롤 페이로드 hchar 를 char_count/char_offsets 에
-        // 1유닛씩 쌓아 슬롯 추론이 부풀어 mismatch 로 떨어지지만, 본문 글자
-        // 자체는 0부터 연속이다(hwp3-sample16 문단 70: "1.추진목적" offs=0..5,
-        // cc=53). 그때는 말미 일괄 방출이 글자 좌표를 밀지 않으므로 저장
-        // lineseg 를 버려 reflow 하면 쪽이 +1 된다. 글자가 연속이고 textpos 가
-        // 본문 폭 안이면 축이 살아 있다.
-        let shortfall = slot_count.saturating_sub(slots.len());
-        let text_unshifted_and_in_range = text_positions_unshifted(para)
-            && para.line_segs.iter().all(|ls| ls.text_start <= text_units);
-        return Ok((
-            splitter.finish_with_storage(storage)?,
-            marker_count >= shortfall || text_unshifted_and_in_range,
-            0,
-            Vec::new(),
-            Vec::new(),
-        ));
-    }
-
-    // 슬롯으로 세어 놓고 XML 은 내지 않는 컨트롤이 섞여 있으면, 방출 축은 그만큼 짧다.
-    // 위치는 여전히 최선을 다해 맞추되 **축 정합을 주장하지는 않는다** — lineseg 를 그대로
-    // 쓰면 한글이 범위 밖 textpos 를 만나 파일을 아예 열지 못한다.
-    let axis_faithful = slots.iter().all(|c| emits_hwpx_slot_xml(c));
-
-    // 메인 경로 — UTF-16 위치 축 위에서 슬롯/필드/문자/경계를 함께 처리
+    // UTF-16 위치 축 위에서 자리/문자/경계를 함께 처리
     cursor.markpen_marks = &[];
     let mut markpens = PositionedMarkpens {
         marks: storage
@@ -2778,160 +2458,43 @@ where
         .map_err(xml_error)?;
     markpens.marks.sort_by_key(|(pos, _)| *pos);
     let mut text_buf = String::new();
-    let mut slot_idx = 0usize;
     let mut expected_utf16_pos = 0u32;
     // [#5943] XML 을 한 글자도 내지 않은 슬롯의 **HWP5 축** 위치. 저장 lineseg 의
     // `textpos` 를 HWPX 축으로 내릴 때 쓴다 — 아래 `render_control_slot_tracked` 주석.
     let mut hwp5_only_slot_positions: Vec<u32> = Vec::new();
     // [#6871] 우리가 접은 슬롯(중복 쪽번호)의 위치 — 출처와 무관하게 축에서 뺀다.
     let mut collapsed_slot_positions: Vec<u32> = Vec::new();
-    let mut field_end_emitted = storage.vec(para.field_ranges.len()).map_err(xml_error)?;
-    field_end_emitted.resize(para.field_ranges.len(), false);
-    // [Task #1556] 고아 fieldEnd 방출 추적.
-    let mut orphan_emitted = storage
-        .vec(para.orphan_field_ends.len())
-        .map_err(xml_error)?;
-    orphan_emitted.resize(para.orphan_field_ends.len(), false);
-    let text_char_count = para.text.chars().count();
-    let next_control = |slot: usize| {
-        slot_ctrl_indices
-            .get(slot)
-            .copied()
-            .unwrap_or(para.controls.len())
-    };
-
-    // 빈 문단(text == "")의 0-length 필드: 메인 루프가 실행되지 않아
-    // pre-char 검사를 통과하지 못한다. 따라서 슬롯마다 `inner_slot_count`를
-    // 확인해 fieldEnd를 제자리에 방출한다. 모든 슬롯 뒤에 fieldEnd를 몰면
-    // 연속 또는 중첩 필드의 닫는 순서가 뒤바뀐다.
-    if para.text.is_empty() && para.orphan_field_ends.is_empty() {
-        while slot_idx < slots.len() {
-            markpens.before_slot(
-                expected_utf16_pos,
-                &mut splitter,
-                &mut text_buf,
-                para,
-                &mut cursor,
-                storage,
-            )?;
-            render_control_slot_tracked_with_storage(
-                &mut splitter.content,
-                slots[slot_idx],
-                ctx,
-                expected_utf16_pos,
-                &mut hwp5_only_slot_positions,
-                &mut collapsed_slot_positions,
-                storage,
-            )?;
-            let emitted_ctrl_idx = slot_ctrl_indices[slot_idx];
-            slot_idx += 1;
-            expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-            for (i, fr) in para.field_ranges.iter().enumerate() {
-                if !field_end_emitted[i]
-                    && fr.start_char_idx == fr.end_char_idx
-                    && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
-                {
-                    // 빈 필드의 시작과 끝 표지 사이 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
-                    // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
-                    markpens.flush_with_storage(
-                        splitter.ir_pos(expected_utf16_pos),
-                        &mut splitter,
+    let mut slots = slots.into_iter().peekable();
+    let mut in_section_head = false;
+    let mut chars = para.text.chars();
+    for idx in 0..=para.text.chars().count() {
+        let mut owned = false;
+        while let Some(entry) = slots.next_if(|entry| entry.char_idx == idx) {
+            owned = entry.owns_char;
+            // 자리는 IR 축이고, 되살린 안내문 잔재만큼 앞선 것이 직렬화 축이다.
+            let serialized = entry.pos.saturating_add(splitter.residue_shift);
+            if let StreamSlot::TitleMark(index) = entry.slot {
+                // 글자와 한 `<hp:t>` 에 실리므로 run 경계가 있을 때만 쌓인 글을 먼저 닫는다.
+                if splitter.needs_cut(entry.pos) {
+                    flush_text_fragment_with_storage(
+                        &mut splitter.content,
                         &mut text_buf,
-                        para,
+                        &para.tab_extended,
                         &mut cursor,
                         storage,
                     )?;
-                    let guide_units = emit_field_end_at_with_storage(
-                        &mut splitter,
-                        para,
-                        fr,
-                        expected_utf16_pos,
-                        storage,
-                    )?;
-                    expected_utf16_pos = expected_utf16_pos
-                        .saturating_add(guide_units)
-                        .saturating_add(8);
-                    field_end_emitted[i] = true;
                 }
-            }
-        }
-    }
-
-    for (idx, c) in para.text.chars().enumerate() {
-        let char_pos = para
-            .char_offsets
-            .get(idx)
-            .copied()
-            .unwrap_or(splitter.ir_pos(expected_utf16_pos));
-        // [#1407] 이 idx 위치에서 닫혀야 할(미방출) fieldEnd 가 있으면, 그 8유닛 갭은
-        // 슬롯이 아니라 fieldEnd 소유다. 슬롯 방출을 양보해 텍스트-끝 슬롯(newNum 등)이
-        // fieldEnd 자리를 가로채지 못하게 한다 (0-length 필드는 아래 pre-char 경로가 처리).
-        // [#5173] 이 문자 앞 갭 중 제목 차례 표시(titleMark)가 차지하는 유닛은 슬롯 몫이
-        // 아니다. titleMark 는 `render_hp_t_content` 안 char_idx 위치에 방출되는데(슬롯이
-        // 아님), 슬롯 루프가 그 유닛까지 갭으로 보고 각주 등 슬롯을 먼저 가로채면 각주가
-        // 제목보다 앞서 나간다(08435: 각주가 문단 맨 앞으로). titleMark 유닛(각 8)을 갭에서
-        // 빼면 각주는 자기 실제 갭(제목·본문 뒤)으로 내려가 원본·h2h 순서(제목 → 본문 →
-        // 각주)가 산다.
-        let title_gap_units = cursor.title_marks[cursor.mark_idx..]
-            .iter()
-            .take_while(|m| m.char_idx == idx)
-            .count() as u32
-            * 8;
-        // char_pos 는 IR 축이고 expected_utf16_pos 는 되살린 안내문 잔재만큼 앞선 직렬화
-        // 축이다. 갭 비교는 직렬화 축에서 한다 — IR 축으로 비교하면 잔재가 한 갭(8)을
-        // 넘게 쌓인 뒤의 슬롯이 다음 글자 뒤로 밀려 fieldBegin/End 짝이 어긋난다
-        // (미기입 누름틀 여섯 개가 이어진 한컴 「주간 업무 보고」 서식: 다섯째부터 깨짐).
-        let serialized = |splitter: &RunSplitter| char_pos.saturating_add(splitter.residue_shift);
-        while slot_idx < slots.len()
-            && serialized(&splitter)
-                >= expected_utf16_pos
-                    .saturating_add(title_gap_units)
-                    .saturating_add(8)
-        {
-            // [Issue #1948] 이 갭(expected_utf16_pos)이 미방출 **고아(교차 문단)
-            // fieldEnd** 소유면 슬롯 방출을 양보한다. 종전엔 field_ranges 의 fieldEnd
-            // 만 갭을 지켰고(위 주석 #1407) 고아 fieldEnd 는 while 뒤(char_idx==idx)에서
-            // 방출돼, 말미 슬롯(표 등)이 고아 fieldEnd 의 8유닛 갭을 먼저 가로채
-            // char_offsets 가 +8 밀렸다(36380743 문단 0.10: 표가 fieldEnd 자리로 당겨짐).
-            // 갭 소유자인 고아 fieldEnd 를 먼저 방출하고 while 을 재평가한다.
-            //
-            // [#4902] 한 자리에서 이 문단의 fieldBegin 과 고아 end 가 겹치면 원본이 적은 차례를
-            // 지킨다. 08368 문단은 `<0x0003 %clk><0x0004><0x0004>해 도 별 목 차`라 고아를 앞세우면
-            // 한글이 그 지점에서 구역 파싱을 포기하고 이후 본문을 버린다(19쪽 → 2쪽). 거꾸로 앞
-            // 문단의 책갈피가 닫힌 바로 뒤에서 메모가 열리면 `<0x0004><0x0003>`이고, begin 을
-            // 앞세우면 다시 열 때 두 필드의 끝이 뒤바뀐다. 차례는 고아 end 의 `control_count`가 가린다.
-            if let Some(oi) = para
-                .orphan_field_ends
-                .iter()
-                .enumerate()
-                .position(|(i, ofe)| {
-                    ofe.char_idx == idx
-                        && !orphan_emitted[i]
-                        && !ofe.pending_control_end(para, next_control(slot_idx))
-                })
-            {
-                flush_text_fragment_with_storage(
-                    &mut splitter.content,
-                    &mut text_buf,
-                    &para.tab_extended,
-                    &mut cursor,
-                    storage,
-                )?;
                 markpens.before_slot(
-                    expected_utf16_pos,
+                    serialized,
                     &mut splitter,
                     &mut text_buf,
                     para,
                     &mut cursor,
                     storage,
                 )?;
-                emit_orphan_field_end_with_storage(
-                    &mut splitter.content,
-                    &para.orphan_field_ends[oi],
-                    storage,
-                )?;
-                expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-                orphan_emitted[oi] = true;
+                let ignore = para.title_marks[index].ignore;
+                cursor.title_marks.push_back((idx, ignore));
+                expected_utf16_pos = serialized.saturating_add(8);
                 continue;
             }
             flush_text_fragment_with_storage(
@@ -2941,151 +2504,11 @@ where
                 &mut cursor,
                 storage,
             )?;
-            // 슬롯 시작 위치의 경계 — 슬롯은 새 run 소속 (규칙 1)
-            markpens.before_slot(
-                expected_utf16_pos,
-                &mut splitter,
-                &mut text_buf,
-                para,
-                &mut cursor,
-                storage,
-            )?;
-            render_control_slot_tracked_with_storage(
-                &mut splitter.content,
-                slots[slot_idx],
-                ctx,
-                expected_utf16_pos,
-                &mut hwp5_only_slot_positions,
-                &mut collapsed_slot_positions,
-                storage,
-            )?;
-            let emitted_ctrl_idx = slot_ctrl_indices[slot_idx];
-            slot_idx += 1;
-            expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-            // [Task #1893] 이 슬롯이 0-length 필드(start==end==idx)의 fieldBegin 이면
-            // 그 fieldEnd 를 즉시 이어서 방출 — 같은 갭의 end 몫 8유닛을 다음 슬롯이
-            // 가로채 begin 들이 연속 배치되면 재파스 LIFO 페어링이 교차된다
-            // (fr(0,0)+(50,50) → fr(0,50)+(0,0), 빈 누름틀 placeholder 소실/줄바꿈 분기).
-            // 필드가 표·그림을 감쌌으면 안쪽 슬롯을 지나서 닫는다 — 자기 슬롯 직후에
-            // 닫으면 개체가 필드 밖으로 밀려 빈 누름틀이 되고, 한글이 안내문을 본문에
-            // 찍는다(G-순수증식). `inner_slot_count` 가 0 이면 종전과 동일하다.
-            for (i, fr) in para.field_ranges.iter().enumerate() {
-                if !field_end_emitted[i]
-                    && fr.end_char_idx == idx
-                    && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
-                {
-                    // 빈 필드의 시작과 끝 표지 사이 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
-                    // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
-                    markpens.flush_with_storage(
-                        splitter.ir_pos(expected_utf16_pos),
-                        &mut splitter,
-                        &mut text_buf,
-                        para,
-                        &mut cursor,
-                        storage,
-                    )?;
-                    let guide_units = emit_field_end_at_with_storage(
-                        &mut splitter,
-                        para,
-                        fr,
-                        expected_utf16_pos,
-                        storage,
-                    )?;
-                    expected_utf16_pos = expected_utf16_pos
-                        .saturating_add(guide_units)
-                        .saturating_add(8);
-                    field_end_emitted[i] = true;
-                }
-            }
-        }
-
-        // [Task #1556] 고아 fieldEnd (char_idx == idx): 문자 push 전에 8유닛 슬롯 방출.
-        for (i, ofe) in para.orphan_field_ends.iter().enumerate() {
-            if ofe.char_idx == idx && !orphan_emitted[i] {
-                flush_text_fragment_with_storage(
-                    &mut splitter.content,
-                    &mut text_buf,
-                    &para.tab_extended,
-                    &mut cursor,
-                    storage,
-                )?;
-                markpens.before_slot(
-                    expected_utf16_pos,
-                    &mut splitter,
-                    &mut text_buf,
-                    para,
-                    &mut cursor,
-                    storage,
-                )?;
-                emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
-                expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-                orphan_emitted[i] = true;
-            }
-        }
-
-        // HWP3 원본은 개체가 있는 위치를 U+FFFC 하나로 `text`에도 남기면서,
-        // char_offsets에서는 그 한 글자를 HWP5와 같은 8 UTF-16 단위 슬롯으로 센다.
-        // HWPX에서는 개체 태그 자체가 그 슬롯이므로 U+FFFC를 <hp:t>로 다시 쓰면
-        // 문자 1단위가 중복되고, 다음 문자까지는 슬롯이 감지되지 않아 제어가 문단
-        // 끝으로 밀린다. 현재 위치가 슬롯의 시작이고 소비할 control이 있을 때만
-        // 표시 문자를 그 control의 HWPX 표현으로 직접 바꾼다. 실제 리터럴 U+FFFC나
-        // 위치가 불명확한 합성 IR은 기존 텍스트 경로를 유지한다.
-        if c == '\u{fffc}'
-            && slot_idx < slots.len()
-            && serialized(&splitter) == expected_utf16_pos.saturating_add(title_gap_units)
-        {
-            flush_text_fragment_with_storage(
-                &mut splitter.content,
-                &mut text_buf,
-                &para.tab_extended,
-                &mut cursor,
-                storage,
-            )?;
-            flush_title_marks_before_placeholder(&mut splitter, &mut cursor, char_pos, storage)?;
-            expected_utf16_pos = serialized(&splitter);
-            splitter.cut_before_with_storage(char_pos, storage)?;
-            markpens.flush_with_storage(
-                splitter.ir_pos(expected_utf16_pos),
-                &mut splitter,
-                &mut text_buf,
-                para,
-                &mut cursor,
-                storage,
-            )?;
-            render_control_slot_tracked_with_storage(
-                &mut splitter.content,
-                slots[slot_idx],
-                ctx,
-                expected_utf16_pos,
-                &mut hwp5_only_slot_positions,
-                &mut collapsed_slot_positions,
-                storage,
-            )?;
-            slot_idx += 1;
-            expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-            cursor.nb_space_skipped_source_scalars += 1;
-            continue;
-        }
-
-        // 0-length 필드(start == end == idx): fieldBegin 방출 직후, 문자 push 전에 fieldEnd 방출.
-        // post-char 검사(next_idx 기준)는 end-1 번째 문자 처리 후 방출하므로 0-length 필드에서
-        // fieldEnd가 fieldBegin 앞에 나오거나 텍스트 뒤로 밀리는 문제가 생긴다.
-        for (i, fr) in para.field_ranges.iter().enumerate() {
-            if fr.start_char_idx == fr.end_char_idx
-                && fr.end_char_idx == idx
-                && !field_end_emitted[i]
-            {
-                flush_text_fragment_with_storage(
-                    &mut splitter.content,
-                    &mut text_buf,
-                    &para.tab_extended,
-                    &mut cursor,
-                    storage,
-                )?;
+            if let StreamSlot::FieldEnd(index) = entry.slot {
                 // 끝 표지 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
                 // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
                 markpens.flush_with_storage(
-                    splitter.ir_pos(expected_utf16_pos),
+                    entry.pos,
                     &mut splitter,
                     &mut text_buf,
                     para,
@@ -3095,35 +2518,72 @@ where
                 let guide_units = emit_field_end_at_with_storage(
                     &mut splitter,
                     para,
-                    fr,
-                    expected_utf16_pos,
+                    &para.field_ranges[index],
+                    serialized,
                     storage,
                 )?;
-                expected_utf16_pos = expected_utf16_pos
-                    .saturating_add(guide_units)
-                    .saturating_add(8);
-                field_end_emitted[i] = true;
+                expected_utf16_pos = serialized.saturating_add(guide_units).saturating_add(8);
+                continue;
+            }
+            // 자리 위치의 경계 — 자리는 새 run 소속 (규칙 1)
+            markpens.before_slot(
+                serialized,
+                &mut splitter,
+                &mut text_buf,
+                para,
+                &mut cursor,
+                storage,
+            )?;
+            let is = |slot, wanted: fn(&Control) -> bool| matches!(slot, StreamSlot::Control(ci) if wanted(&para.controls[ci]));
+            // 템플릿이 낸 구역 머리는 이미 자기 run 을 닫았다. 이어지는 단 정의에서 또 끊으면 다시 열 때 같은 모양의
+            // 경계가 하나 는다.
+            let head_in_template = ctx.sub_list_depth == 0
+                && ctx.body_secpr_template_pending
+                && !ctx.body_definitions_inline;
+            in_section_head |=
+                !head_in_template && is(entry.slot, |c| matches!(c, Control::SectionDef(_)));
+            match entry.slot {
+                StreamSlot::Control(ci) => render_control_slot_tracked_with_storage(
+                    &mut splitter.content,
+                    &para.controls[ci],
+                    ctx,
+                    serialized,
+                    &mut hwp5_only_slot_positions,
+                    &mut collapsed_slot_positions,
+                    storage,
+                )?,
+                StreamSlot::OrphanEnd(index) => emit_orphan_field_end_with_storage(
+                    &mut splitter.content,
+                    &para.orphan_field_ends[index],
+                    storage,
+                )?,
+                StreamSlot::FieldEnd(_) | StreamSlot::TitleMark(_) => {}
+            }
+            expected_utf16_pos = serialized.saturating_add(8);
+            // 한컴은 구역 정의와 이웃한 단 정의를 한 run 에 담고, 모양이 같아도 뒤 내용은 새 run 에 쓴다.
+            if in_section_head
+                && !(slots.peek())
+                    .is_some_and(|e| is(e.slot, |c| matches!(c, Control::ColumnDef(_))))
+            {
+                in_section_head = false;
+                if !splitter.content.is_empty() && !splitter.needs_cut(entry.pos + 8) {
+                    splitter.close_run_with_storage(storage)?;
+                }
             }
         }
-
-        // AutoNumber 슬롯 (#1382): placeholder 공백이 슬롯 8유닛의 첫 유닛을 점유
-        // (HWP5/HWPX 파서 공통 규약 — placeholder at P, 다음 문자 P+8). 슬롯 위치
-        // (char_pos == expected)의 placeholder 에서 ctrl 을 방출하고, placeholder 는
-        // 파서가 IR 에 합성한 문자이므로 텍스트로 내보내지 않는다 (한컴 원본 XML 동형:
-        // `<hp:ctrl><hp:autoNum/></hp:ctrl>` 뒤에 실제 텍스트만 이어진다).
-        // placeholder 판별: 일반 공백과 구분하기 위해 직후 offset 의 +8 jump 를 본다
-        // (마지막 문자면 jump 가 char_offsets 에 없으므로 placeholder 로 간주).
-        // 뒤에 필드 끝 같은 슬롯이 있는 일반 공백은 1 + 8k 만큼 떨어지므로 8의 배수일 때만이다.
-        let is_autonum_placeholder = c == ' '
-            && serialized(&splitter) == expected_utf16_pos.saturating_add(title_gap_units)
-            && para
-                .char_offsets
-                .get(idx + 1)
-                .is_none_or(|&next| next > char_pos && (next - char_pos).is_multiple_of(8));
-        if slot_idx < slots.len()
-            && matches!(slots[slot_idx], Control::AutoNumber(_))
-            && is_autonum_placeholder
-        {
+        let Some(c) = chars.next() else { break };
+        if owned {
+            // 자리표는 개체 태그가 대신한다. 글로 쓰면 문자 1단위가 중복된다.
+            cursor.nb_space_skipped_source_scalars += 1;
+            continue;
+        }
+        let char_pos = para
+            .char_offsets
+            .get(idx)
+            .copied()
+            .unwrap_or(splitter.ir_pos(expected_utf16_pos));
+        // 문자 위치의 경계 — 문자는 새 run 소속 (규칙 1)
+        if splitter.needs_cut(char_pos) {
             flush_text_fragment_with_storage(
                 &mut splitter.content,
                 &mut text_buf,
@@ -3131,45 +2591,8 @@ where
                 &mut cursor,
                 storage,
             )?;
-            flush_title_marks_before_placeholder(&mut splitter, &mut cursor, char_pos, storage)?;
-            expected_utf16_pos = serialized(&splitter);
-            splitter.cut_before_with_storage(char_pos, storage)?;
-            markpens.flush_with_storage(
-                splitter.ir_pos(expected_utf16_pos),
-                &mut splitter,
-                &mut text_buf,
-                para,
-                &mut cursor,
-                storage,
-            )?;
-            render_control_slot_tracked_with_storage(
-                &mut splitter.content,
-                slots[slot_idx],
-                ctx,
-                expected_utf16_pos,
-                &mut hwp5_only_slot_positions,
-                &mut collapsed_slot_positions,
-                storage,
-            )?;
-            slot_idx += 1;
-            expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-            cursor.nb_space_skipped_source_scalars += 1;
-            continue;
-        }
-
-        // 문자 위치의 경계 — 문자는 새 run 소속 (규칙 1)
-        if splitter.needs_cut(char_pos) {
-            flush_text_fragment_before_cut_with_storage(
-                &mut splitter,
-                &mut text_buf,
-                &para.tab_extended,
-                &mut cursor,
-                char_pos,
-                storage,
-            )?;
             splitter.cut_before_with_storage(char_pos, storage)?;
         }
-
         markpens.flush_with_storage(
             char_pos,
             &mut splitter,
@@ -3179,57 +2602,11 @@ where
             storage,
         )?;
         storage.push_char(&mut text_buf, c).map_err(xml_error)?;
-        let width = char_utf16_width(c);
-        if serialized(&splitter) >= expected_utf16_pos {
-            expected_utf16_pos = serialized(&splitter).saturating_add(width);
-        } else {
-            expected_utf16_pos = expected_utf16_pos.saturating_add(width);
-        }
-
-        // end_char_idx는 미포함(exclusive): 현재 문자가 필드 범위의 마지막이면 fieldEnd 삽입.
-        // 0-length 필드(start == end)는 위의 pre-char 검사에서 처리하므로 제외한다.
-        let next_idx = idx + 1;
-        for (i, fr) in para.field_ranges.iter().enumerate() {
-            if fr.end_char_idx == next_idx
-                && !field_end_emitted[i]
-                && fr.start_char_idx < fr.end_char_idx
-                && !fr.pending_inline_end(para, next_control(slot_idx))
-            {
-                flush_text_fragment_with_storage(
-                    &mut splitter.content,
-                    &mut text_buf,
-                    &para.tab_extended,
-                    &mut cursor,
-                    storage,
-                )?;
-                // 끝 표지 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
-                // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
-                markpens.flush_with_storage(
-                    splitter.ir_pos(expected_utf16_pos),
-                    &mut splitter,
-                    &mut text_buf,
-                    para,
-                    &mut cursor,
-                    storage,
-                )?;
-                let guide_units = emit_field_end_at_with_storage(
-                    &mut splitter,
-                    para,
-                    fr,
-                    expected_utf16_pos,
-                    storage,
-                )?;
-                // [#1407] fieldEnd 는 8유닛 슬롯을 소비한다. expected 를 +8 진행하지
-                // 않으면 다음 idx 에서 텍스트-끝 슬롯(newNum 등)이 이 8유닛 갭을
-                // 가로채 텍스트가 +8 밀린다 (143E 문단 0.14: char_offsets[3] 27→35).
-                expected_utf16_pos = expected_utf16_pos
-                    .saturating_add(guide_units)
-                    .saturating_add(8);
-                field_end_emitted[i] = true;
-            }
-        }
+        expected_utf16_pos = char_pos
+            .saturating_add(splitter.residue_shift)
+            .max(expected_utf16_pos)
+            .saturating_add(char_utf16_width(c));
     }
-
     flush_text_fragment_with_storage(
         &mut splitter.content,
         &mut text_buf,
@@ -3237,146 +2614,6 @@ where
         &mut cursor,
         storage,
     )?;
-    expected_utf16_pos = flush_trailing_title_marks_with_storage(
-        &mut splitter,
-        &mut cursor,
-        expected_utf16_pos,
-        storage,
-    )?;
-
-    // end_char_idx >= text.len() 인 경우 루프에서 감지되지 않으므로 루프 후에 처리.
-    // [Task #1893] 단, 문단 끝의 0-length 필드(start == end == text.len())는 자기
-    // fieldBegin 슬롯이 아직 아래 잔여 슬롯 루프에 남아 있다 — 여기서 먼저 방출하면
-    // fieldEnd 가 fieldBegin 앞에 놓여 재파스가 고아 end + 미닫힘 begin 으로 해석,
-    // field_range 가 소실된다(빈 누름틀 안내문 placeholder 미렌더 → 라운드트립 렌더
-    // 분기). begin 슬롯 방출 직후로 지연한다(중간 위치 0-length 는 pre-char 경로가
-    // 동일 규칙으로 처리 — #1407).
-    for (i, fr) in para.field_ranges.iter().enumerate() {
-        if !field_end_emitted[i] {
-            let begin_slot_pending = fr.start_char_idx == fr.end_char_idx
-                && slot_ctrl_indices[slot_idx..].contains(&fr.control_idx);
-            if begin_slot_pending || fr.pending_inline_end(para, next_control(slot_idx)) {
-                continue;
-            }
-            let guide_units = emit_field_end_at_with_storage(
-                &mut splitter,
-                para,
-                fr,
-                expected_utf16_pos,
-                storage,
-            )?;
-            expected_utf16_pos = expected_utf16_pos
-                .saturating_add(guide_units)
-                .saturating_add(8);
-            field_end_emitted[i] = true;
-        }
-    }
-
-    // [Task #1556] 텍스트 끝(char_idx == text_char_count) 의 고아 fieldEnd — para 0.16 케이스.
-    for (i, ofe) in para.orphan_field_ends.iter().enumerate() {
-        if !orphan_emitted[i] && !ofe.pending_control_end(para, next_control(slot_idx)) {
-            debug_assert!(
-                ofe.char_idx >= text_char_count,
-                "미방출 고아 fieldEnd 는 텍스트 끝이어야 함"
-            );
-            markpens.before_slot(
-                expected_utf16_pos,
-                &mut splitter,
-                &mut text_buf,
-                para,
-                &mut cursor,
-                storage,
-            )?;
-            emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
-            expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-            orphan_emitted[i] = true;
-        }
-    }
-
-    while slot_idx < slots.len() {
-        markpens.before_slot(
-            expected_utf16_pos,
-            &mut splitter,
-            &mut text_buf,
-            para,
-            &mut cursor,
-            storage,
-        )?;
-        render_control_slot_tracked_with_storage(
-            &mut splitter.content,
-            slots[slot_idx],
-            ctx,
-            expected_utf16_pos,
-            &mut hwp5_only_slot_positions,
-            &mut collapsed_slot_positions,
-            storage,
-        )?;
-        let emitted_ctrl_idx = slot_ctrl_indices[slot_idx];
-        slot_idx += 1;
-        expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-        // [Task #1893] 위에서 지연한 문단 끝 0-length 필드의 fieldEnd 를 자기
-        // fieldBegin 슬롯 **뒤**에 방출 — begin→end 순서 보존.
-        //
-        // 필드가 표·그림을 감싸면 텍스트 축은 0길이지만 안쪽에 컨트롤 슬롯이 있다.
-        // `inner_slot_count` 만큼 지나서 닫아야 개체가 필드 안에 남는다. 자기 슬롯
-        // 직후에 닫으면 개체가 밖으로 밀려 빈 누름틀이 되고, 한글이 안내문을 본문에
-        // 찍는다(G-순수증식 16경로).
-        for (i, fr) in para.field_ranges.iter().enumerate() {
-            if !field_end_emitted[i] && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx {
-                // 글을 모두 지운 필드의 숨은 글처럼 빈 필드 안의 표지는 끝 표지 앞이다.
-                markpens.flush_with_storage(
-                    splitter.ir_pos(expected_utf16_pos),
-                    &mut splitter,
-                    &mut text_buf,
-                    para,
-                    &mut cursor,
-                    storage,
-                )?;
-                let guide_units = emit_field_end_at_with_storage(
-                    &mut splitter,
-                    para,
-                    fr,
-                    expected_utf16_pos,
-                    storage,
-                )?;
-                expected_utf16_pos = expected_utf16_pos
-                    .saturating_add(guide_units)
-                    .saturating_add(8);
-                field_end_emitted[i] = true;
-            }
-        }
-        for (i, ofe) in para.orphan_field_ends.iter().enumerate() {
-            if !orphan_emitted[i] && !ofe.pending_control_end(para, next_control(slot_idx)) {
-                markpens.before_slot(
-                    expected_utf16_pos,
-                    &mut splitter,
-                    &mut text_buf,
-                    para,
-                    &mut cursor,
-                    storage,
-                )?;
-                emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
-                expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-                orphan_emitted[i] = true;
-            }
-        }
-    }
-    // [Task #1893] 방어: 지연분이 슬롯 루프에서 매칭되지 못했으면 말미에 방출(종전 동작).
-    for (i, fr) in para.field_ranges.iter().enumerate() {
-        if !field_end_emitted[i] {
-            let guide_units = emit_field_end_at_with_storage(
-                &mut splitter,
-                para,
-                fr,
-                expected_utf16_pos,
-                storage,
-            )?;
-            expected_utf16_pos = expected_utf16_pos
-                .saturating_add(guide_units)
-                .saturating_add(8);
-            field_end_emitted[i] = true;
-        }
-    }
     markpens.flush_with_storage(
         u32::MAX,
         &mut splitter,
@@ -3385,13 +2622,90 @@ where
         &mut cursor,
         storage,
     )?;
+    let runs = splitter.finish_with_storage(storage)?;
+    if !axis.aligned() {
+        return Ok((runs, axis.faithful(para), 0, Vec::new(), Vec::new()));
+    }
     Ok((
-        splitter.finish_with_storage(storage)?,
-        axis_faithful,
+        runs,
+        axis.faithful(para),
         expected_utf16_pos,
         hwp5_only_slot_positions,
         collapsed_slot_positions,
     ))
+}
+
+/// 글자 사이에 주인 없는 자리가 있어 컨트롤이 어느 틈의 것인지 모르는가. 읽지 못한 컨트롤이 어느 쪽인지 가릴 수 없으므로
+/// 글을 끊지 않고 컨트롤을 글 뒤에 낸다. 필드가 있는 문단은 표지가 글을 감싸므로 놓인 자리를 그대로 쓴다.
+fn gap_owner_is_unknown(para: &Paragraph, faults: &[StreamFault]) -> bool {
+    let last = para.char_offsets.last().copied().unwrap_or(0);
+    para.field_ranges.is_empty()
+        && para.orphan_field_ends.is_empty()
+        && (faults.iter()).any(
+            |fault| matches!(*fault, StreamFault::Hole(pos, width) if pos < last && width >= 8),
+        )
+}
+
+/// 저장 lineseg 의 좌표를 그대로 내도 되는지 가리는 자리 수.
+///
+/// 저장된 폭이 말하는 자리 수(`claimed`)와 방출할 자리 수(`emitted`)가 다르면 방출 축은 원본과 어긋난다. 그런
+/// 문단의 lineseg 를 그대로 내면 한글이 그 문단부터 본문을 폐기한다(#4778).
+struct SlotAxis {
+    claimed: usize,
+    emitted: usize,
+    all_controls: bool,
+    hidden: usize,
+}
+
+impl SlotAxis {
+    fn of(para: &Paragraph, ctx: &SerializeContext) -> Self {
+        let claimed = inferred_control_slot_count(para);
+        // 구역 정의와 본문 첫 문단에서 템플릿이 흡수한 첫 단 정의는 XML 을 따로 내지 않는다.
+        let mut suppress_col = ctx.sub_list_depth == 0 && ctx.body_coldef_template_pending;
+        let (mut kept, mut hidden) = (0, 0);
+        for control in &para.controls {
+            match control {
+                Control::ColumnDef(_) if std::mem::take(&mut suppress_col) => hidden += 1,
+                Control::ColumnDef(_) => kept += 1,
+                Control::SectionDef(_) => hidden += 1,
+                _ => kept += usize::from(occupies_hwpx_slot_axis(control)),
+            }
+        }
+        let all_controls = claimed == para.controls.len();
+        Self {
+            claimed,
+            emitted: match () {
+                _ if all_controls => claimed,
+                _ if claimed == kept + hidden => claimed,
+                _ => kept,
+            },
+            all_controls,
+            hidden,
+        }
+    }
+
+    fn aligned(&self) -> bool {
+        self.claimed == self.emitted
+    }
+
+    fn faithful(&self, para: &Paragraph) -> bool {
+        if self.aligned() {
+            // 슬롯으로 세어 놓고 XML 은 내지 않는 컨트롤이 섞여 있으면, 방출 축은 그만큼 짧다. lineseg 를
+            // 그대로 쓰면 한글이 범위 밖 textpos 를 만나 파일을 아예 열지 못한다.
+            return !self.all_controls || para.controls.iter().all(emits_hwpx_slot_xml);
+        }
+        // U+FFFC 표식이 부족분을 모두 설명하면 축은 살아 있다(#3739).
+        let markers = para.text.chars().filter(|&c| c == '\u{fffc}').count();
+        if markers >= self.claimed.saturating_sub(self.emitted) {
+            return true;
+        }
+        // [#3518] HWP3 는 컨트롤 페이로드 hchar 를 char_count/char_offsets 에 1유닛씩 쌓아 자리 수가
+        // 부풀지만 본문 글자는 0부터 연속이다. 글자가 연속이고 textpos 가 본문 폭 안이면 축이 살아 있다.
+        let text_units: u32 = para.text.chars().map(char_utf16_width).sum();
+        self.emitted > 0
+            && text_positions_unshifted(para)
+            && para.line_segs.iter().all(|ls| ls.text_start <= text_units)
+    }
 }
 
 fn inferred_control_slot_count(para: &Paragraph) -> usize {
@@ -3577,10 +2891,7 @@ fn flush_text_fragment_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    // [#5537] 닫히는 run 소유의 제목 차례 표시(경계 유닛 = 표시 끝 유닛)가 걸려
-    // 있으면 버퍼가 비어도 조각을 방출한다 — 건너뛰면 표시가 다음 run 머리로
-    // 넘어가 재파싱 char_shapes 경계가 표시 폭(8유닛)만큼 무너진다.
-    if !text_buf.is_empty() || cursor.has_pending_prev_owned_mark() {
+    if !text_buf.is_empty() || !cursor.title_marks.is_empty() {
         storage
             .push_str(
                 out,
@@ -3591,153 +2902,6 @@ where
     }
 
     Ok(())
-}
-
-/// 문자 위치 `char_pos` 의 글자 모양 경계를 적용하기 전에 쌓인 글을 방출한다.
-///
-/// [#8305] 이 문자 앞 갭에 **앞 run 소유** 제목 차례 표시가 있고(#5537) 그 표시의
-/// 시작 유닛에도 경계가 있으면(한컴 실측: `글 run | 표시만 담은 run | 다음 글 run`),
-/// 글 → 표시 시작 경계 → 표시 순으로 낸다. 함께 내면 두 경계가 `char_pos` 에서 한꺼번에
-/// 끊겨 표시 run 이 비고 재파싱 경계가 표시 폭(8유닛)만큼 밀린다.
-fn flush_text_fragment_before_cut_with_storage<S: crate::storage::Storage>(
-    splitter: &mut RunSplitter,
-    text_buf: &mut String,
-    tab_extended: &[[u16; 7]],
-    cursor: &mut InlineCursor<'_>,
-    char_pos: u32,
-    storage: &S,
-) -> Result<(), SerializeError>
-where
-    S::Error: std::fmt::Display,
-{
-    let idx = cursor.source_char_idx() + text_buf.chars().count();
-    let pending = cursor.title_marks[cursor.mark_idx..]
-        .iter()
-        .take_while(|m| m.char_idx == idx)
-        .count() as u32;
-    let owned_by_prev = cursor
-        .mark_owned_by_prev
-        .get(cursor.mark_idx)
-        .copied()
-        .unwrap_or(false);
-    let mark_start = char_pos.saturating_sub(pending * 8);
-    if pending > 0 && owned_by_prev && mark_start < char_pos && splitter.needs_cut(mark_start) {
-        if !text_buf.is_empty() {
-            cursor.hold_prev_owned_marks = true;
-            let t = render_hp_t_content_with_storage(text_buf, tab_extended, cursor, storage);
-            cursor.hold_prev_owned_marks = false;
-            storage
-                .push_str(&mut splitter.content, &t?)
-                .map_err(xml_error)?;
-            text_buf.clear();
-        }
-        splitter.cut_before_with_storage(mark_start, storage)?;
-    }
-    flush_text_fragment_with_storage(
-        &mut splitter.content,
-        text_buf,
-        tab_extended,
-        cursor,
-        storage,
-    )
-}
-
-/// 문단 끝에 남은 제목 차례 표시를 빈 `<hp:t>` 조각으로 방출한다.
-///
-/// 조각 경계에서 flush 를 건너뛰는 이유는 표시가 **다음** run 소속이기 때문인데,
-/// 다음 run 이 없는 문단 말미에서는 그 규칙이 그대로 유실이 된다.
-///
-/// [#8305] 표시는 UTF-16 축에서 8유닛을 차지한다. `pos` 는 첫 남은 표시의 시작
-/// 유닛이다. 표시마다 그 시작 유닛의 글자 모양 경계를 먼저 적용하고(규칙 1 — 경계와
-/// 같은 위치의 콘텐츠는 새 run 소속) 방출 뒤 8 을 진행한 위치를 돌려준다. 경계를 나중에
-/// 끊으면 표시가 앞 run 에 실려 재파싱 경계가 8 밀리고, 위치를 진행하지 않으면 표시
-/// 뒤 말미 슬롯(`newNum` 등)이 표시 끝 경계 앞 run 에 실린다(한컴 9.x HWPX 실측).
-fn flush_trailing_title_marks(
-    splitter: &mut RunSplitter,
-    cursor: &mut InlineCursor<'_>,
-    pos: u32,
-) -> u32 {
-    flush_trailing_title_marks_with_storage(splitter, cursor, pos, &crate::storage::Unbounded)
-        .expect("unbounded run XML")
-}
-
-fn flush_trailing_title_marks_with_storage<S: crate::storage::Storage>(
-    splitter: &mut RunSplitter,
-    cursor: &mut InlineCursor<'_>,
-    pos: u32,
-    storage: &S,
-) -> Result<u32, SerializeError>
-where
-    S::Error: std::fmt::Display,
-{
-    let end = cursor.title_marks.len();
-    flush_title_marks_until(splitter, cursor, pos, end, storage)
-}
-
-fn flush_title_marks_before_placeholder<S: crate::storage::Storage>(
-    splitter: &mut RunSplitter,
-    cursor: &mut InlineCursor<'_>,
-    char_pos: u32,
-    storage: &S,
-) -> Result<(), SerializeError>
-where
-    S::Error: std::fmt::Display,
-{
-    let count = cursor.title_marks[cursor.mark_idx..]
-        .iter()
-        .take_while(|mark| mark.char_idx == cursor.source_char_idx())
-        .count();
-    let end = cursor.mark_idx + count;
-    flush_title_marks_until(
-        splitter,
-        cursor,
-        char_pos.saturating_sub(count as u32 * 8),
-        end,
-        storage,
-    )?;
-    Ok(())
-}
-
-fn flush_title_marks_until<S: crate::storage::Storage>(
-    splitter: &mut RunSplitter,
-    cursor: &mut InlineCursor<'_>,
-    mut pos: u32,
-    mark_end: usize,
-    storage: &S,
-) -> Result<u32, SerializeError>
-where
-    S::Error: std::fmt::Display,
-{
-    while cursor.mark_idx < mark_end {
-        splitter.cut_before_with_storage(pos, storage)?;
-        let mut t_xml = storage.string("<hp:t>").map_err(xml_error)?;
-        let mut buf = String::new();
-        cursor.flush_markpen_at_fragment_end_with_storage(&mut t_xml, &mut buf, storage)?;
-        while let Some(m) = cursor.title_marks[..mark_end].get(cursor.mark_idx) {
-            if splitter.needs_cut(pos) {
-                break;
-            }
-            storage
-                .push_str(
-                    &mut t_xml,
-                    &xml_value(
-                        storage,
-                        format_args!(
-                            r#"<hp:titleMark ignore="{}"/>"#,
-                            if m.ignore { 1 } else { 0 }
-                        ),
-                    )?,
-                )
-                .map_err(xml_error)?;
-            cursor.mark_idx += 1;
-            pos = pos.saturating_add(8);
-        }
-        storage.push_str(&mut t_xml, "</hp:t>").map_err(xml_error)?;
-        storage
-            .push_str(&mut splitter.content, &t_xml)
-            .map_err(xml_error)?;
-    }
-    Ok(pos)
 }
 
 fn render_control_slot(out: &mut String, control: &Control, ctx: &mut SerializeContext) {
@@ -4009,10 +3173,21 @@ where
         // - 본문(depth 0): 첫 문단의 첫 ColumnDef 1개는 섹션 템플릿 colPr 앵커가 이미
         //   방출했으므로(중복 방지) consume-once 플래그로 XML 만 건너뛴다. 슬롯 자체는
         //   상위(render_runs)에서 유지하므로 char-offset 위치 정합은 보존된다.
+        Control::SectionDef(sd) => {
+            let first =
+                ctx.sub_list_depth == 0 && std::mem::take(&mut ctx.body_secpr_template_pending);
+            if !first {
+                storage
+                    .push_str(out, &build_secpr_with_storage(sd, ctx, storage)?)
+                    .map_err(xml_error)?;
+            } else if ctx.body_definitions_inline {
+                storage.push_str(out, SECPR_SLOT).map_err(xml_error)?;
+            }
+        }
         Control::ColumnDef(cd) => {
-            if ctx.sub_list_depth == 0 && ctx.body_coldef_template_pending {
-                ctx.body_coldef_template_pending = false;
-            } else {
+            let first =
+                ctx.sub_list_depth == 0 && std::mem::take(&mut ctx.body_coldef_template_pending);
+            if !first || ctx.body_definitions_inline {
                 storage
                     .push_str(out, &render_col_pr_ctrl_with_storage(cd, storage)?)
                     .map_err(xml_error)?;
@@ -4024,12 +3199,8 @@ where
         // 위쪽 934행 부근과 동일 호출). 이 함수 아래 catch-all 이 처리한다.
         //
         // [#4388 census] catch-all `_`(warn 호출 포함)에 실제로 도달하는 나머지
-        // `Control` 변형은 세 가지 — 새 변형을 추가할 때 이 목록을 갱신할 것:
+        // `Control` 변형은 두 가지 — 새 변형을 추가할 때 이 목록을 갱신할 것:
         //   - `Unknown`: 위 참조. 조용히 버리지 않도록 경고.
-        //   - `SectionDef`: 의도적 무해 no-op. 위치 슬롯 축(hidden 슬롯 정합, 이 함수
-        //     966행 근처 주석)만 소비하고 XML 은 별도 경로(`<hp:secPr>` 섹션 템플릿)가
-        //     방출한다 — 여기서 다시 방출하면 중복이 된다. warn 헬퍼도 이 변형은
-        //     무시한다.
         //   - `HiddenComment`: 이제 위 `render_hidden_comment` arm 이 방출한다.
         //     종전 주석은 "폭이 0이라 이 함수에 거의 도달하지 않는다"고 봤지만 그건
         //     **HWPX 파서 기준**이었다. HWP5 에서 `tcmt` 는 8유닛 확장 컨트롤이라
@@ -6280,10 +5451,7 @@ mod tests {
     #[test]
     fn title_mark_is_emitted_inside_hp_t() {
         let mut cursor = InlineCursor {
-            title_marks: &[TitleMark {
-                char_idx: 0,
-                ignore: true,
-            }],
+            title_marks: [(0, true)].into(),
             ..Default::default()
         };
         let xml = render_hp_t_content("가나", &[], &mut cursor);
@@ -6294,10 +5462,7 @@ mod tests {
     #[test]
     fn title_mark_ignore_off_round_trips() {
         let mut cursor = InlineCursor {
-            title_marks: &[TitleMark {
-                char_idx: 1,
-                ignore: false,
-            }],
+            title_marks: [(1, false)].into(),
             ..Default::default()
         };
         let xml = render_hp_t_content("가나", &[], &mut cursor);
@@ -6316,6 +5481,7 @@ mod tests {
             title_marks: vec![TitleMark {
                 char_idx: 0,
                 ignore: true,
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -7888,7 +7054,7 @@ mod tests {
         ];
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 2,
-            control_count: 0,
+            pos: 2,
             begin_id_ref: 1_878_228_493,
             field_id: 627_272_811,
             begin_ctrl_id: 0,
@@ -7964,7 +7130,7 @@ mod tests {
         para.char_count = 10; // 1 + 8 + 1
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 1,
-            control_count: 0,
+            pos: 1,
             begin_id_ref: 42,
             field_id: 0,
             begin_ctrl_id: 0,
@@ -7997,8 +7163,8 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 2,
             control_idx: 0,
+            end_pos: 10,
             end_field_id: 100,
-            inner_slot_count: 0,
         });
         let (doc, section) = make_doc_with_paragraph(para);
         let mut ctx = SerializeContext::collect_from_document(&doc);
@@ -8055,6 +7221,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 1,
             control_idx: 0,
+            end_pos: 9,
             ..Default::default()
         });
 
@@ -8098,8 +7265,8 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 1,
             control_idx: 0,
+            end_pos: 9,
             end_field_id: 0,
-            inner_slot_count: 0,
         });
 
         let (doc, section) = make_doc_with_paragraph(para);
@@ -8127,6 +7294,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 1,
             control_idx: 0,
+            end_pos: 9,
             ..Default::default()
         });
         let (doc, section) = make_doc_with_paragraph(para);
@@ -8156,6 +7324,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 5,
             control_idx: 0,
+            end_pos: 13,
             ..Default::default()
         });
 
@@ -8199,6 +7368,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 3, // == text.len() → 루프 후 처리 경로
             control_idx: 0,
+            end_pos: 11,
             ..Default::default()
         });
 
@@ -8233,6 +7403,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 0, // 0-length
             control_idx: 0,
+            end_pos: 8,
             ..Default::default()
         });
 
@@ -8281,6 +7452,7 @@ mod tests {
             start_char_idx: 3,
             end_char_idx: 3, // 0-length mid-text
             control_idx: 0,
+            end_pos: 11,
             ..Default::default()
         });
 
@@ -8331,6 +7503,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 0,
             control_idx: 0,
+            end_pos: 8,
             ..Default::default()
         });
 
@@ -8385,6 +7558,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 3, // "ABC" 래핑
             control_idx: 0,
+            end_pos: 11,
             ..Default::default()
         });
 
@@ -8463,14 +7637,14 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 0,
             control_idx: 0,
+            end_pos: 8,
             end_field_id: 1_867_945_538,
-            inner_slot_count: 0,
         }];
         // ① 여는 짝이 **있는** 고아 — 종전 계약대로 방출하되 begin 이 먼저다.
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 0,
             // 고아 end 는 이 문단의 begin 뒤에 있다.
-            control_count: 1,
+            pos: 16,
             begin_id_ref: 1_867_945_539,
             field_id: 0,
             begin_ctrl_id: crate::parser::tags::FIELD_CLICKHERE,
@@ -8492,7 +7666,7 @@ mod tests {
         //    linesegarray 가 축을 넘겨 그 문단부터 본문이 통째로 폐기된다.
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 0,
-            control_count: 0,
+            pos: 16,
             begin_id_ref: 0,
             field_id: 0,
             begin_ctrl_id: 0,
@@ -8522,11 +7696,11 @@ mod tests {
         para.controls = vec![Control::Table(Box::default())];
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 0,
-            control_count: 0,
             begin_id_ref: 2_031_845_287,
             field_id: 0,
             begin_ctrl_id: crate::parser::tags::FIELD_CLICKHERE,
             memo_index: 0,
+            ..Default::default()
         }];
 
         let runs = runs_of(&para);
@@ -8552,7 +7726,7 @@ mod tests {
                     char_count: 25 + text.chars().count() as u32,
                     controls: vec![Control::Table(Box::default()); 2],
                     orphan_field_ends: vec![OrphanFieldEnd {
-                        control_count,
+                        pos: 8 * control_count as u32,
                         begin_id_ref: 2_031_845_287,
                         begin_ctrl_id: crate::parser::tags::FIELD_CLICKHERE,
                         ..Default::default()
@@ -8758,6 +7932,7 @@ mod tests {
             start_char_idx: 0,
             end_char_idx: 3,
             control_idx: 0,
+            end_pos: 11,
             ..Default::default()
         });
         para.char_shapes = vec![cs(0, 1), cs(19, 2)];

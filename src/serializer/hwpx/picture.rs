@@ -23,10 +23,7 @@
 //! `<hc:img binaryItemIDRef>` 에 쓸 manifest id 는 반드시 `ctx.bin_data_map` 에 등록돼
 //! 있어야 한다. 등록되지 않은 bin_data_id 참조 시 `SerializeError::XmlError` 반환.
 
-use super::section::{
-    build_secpr_run_with_storage, render_hp_p_open_with_storage,
-    render_paragraph_parts_with_storage,
-};
+use super::section::{render_hp_p_open_with_storage, render_paragraph_parts_with_storage};
 use super::shape::color_to_hex_with_storage;
 use super::table::write_caption_with_storage;
 use super::utils::{

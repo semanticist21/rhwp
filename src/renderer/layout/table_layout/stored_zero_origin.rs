@@ -262,8 +262,10 @@ impl LayoutEngine {
                     let start = prefix.iter().sum::<f64>()
                         + crate::renderer::hwpunit_to_px(table.cell_spacing as i32, self.dpi)
                             * row as f64;
-                    let frame =
-                        crate::renderer::hwpunit_to_px(table.common.height as i32, self.dpi);
+                    let frame = crate::renderer::hwpunit_to_px(
+                        table.rows_frame_height_hu() as i32,
+                        self.dpi,
+                    );
                     start < frame && frame < start + height
                 });
         if measured_opening {
@@ -281,7 +283,7 @@ impl LayoutEngine {
         }
         let start = prefix.iter().map(|&height| i64::from(height)).sum::<i64>()
             + i64::from(table.cell_spacing) * row as i64;
-        let frame = i64::from(table.common.height);
+        let frame = table.rows_frame_height_hu();
         // The first object box cannot bound every later page of a table.
         // An original in-paragraph return to zero in the same text column
         // still owns a line-frame boundary after that opening box. The raw

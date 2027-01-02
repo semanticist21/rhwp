@@ -38,20 +38,13 @@ fn properties(core: &DocumentCore, at: usize) -> Value {
     serde_json::from_str(&core.get_char_properties_at_native(0, PARA, at).unwrap()).unwrap()
 }
 
-fn styles(
-    core: &DocumentCore,
-    field: (usize, usize),
-    number: usize,
-    place: Place,
-    italic_new: Option<(usize, usize)>,
-) {
+fn styles(core: &DocumentCore, field: (usize, usize), number: usize, place: Place) {
     let p = paragraph(core);
     for at in 0..p.text.chars().count() {
         let actual = properties(core, at);
-        // 새 글자만 원시 입력점의 run을 이어받는다. 원문 A/B/尾의 기대는 그대로 둔다.
-        let new_italic = italic_new.is_some_and(|(start, end)| (start..end).contains(&at));
-        let in_field = (field.0..field.1).contains(&at) && !new_italic;
-        let after_field = at >= field.1 || new_italic;
+        // 필드 안에 넣은 글은 필드의 서식을 잇는다.
+        let in_field = (field.0..field.1).contains(&at);
+        let after_field = at >= field.1;
         assert_eq!(actual["bold"], in_field, "{place:?} at={at}: {actual}");
         assert_eq!(actual["italic"], after_field, "{place:?} at={at}: {actual}");
         assert_eq!(
@@ -200,7 +193,7 @@ fn assert_source(core: &DocumentCore, number: Number, place: Place) {
         (1, 3)
     };
     let at = if matches!(place, Place::First) { 0 } else { 3 };
-    styles(core, field, at, place, None);
+    styles(core, field, at, place);
 }
 
 fn save(core: &DocumentCore) -> [DocumentCore; 2] {
@@ -271,16 +264,7 @@ fn assert_edited(core: &DocumentCore, number: Number, place: Place, edit: Edit) 
             (Number::New, Place::Last, _) => (format!("P{value}"), &[0, 9, 10, 11], 29, (1, 4), 4),
         };
     assert_model(core, &text, value, offsets, count, field, at, place);
-    // 뒤 글자가 있고 번호를 먼저 건너뛰면 뒤 run, 번호·끝 갭 앞이면 필드 run이다.
-    // 원문 필드 값과 다른 서식을 선택하는 앱 입력은 이 native primitive와 별도이다.
-    let inherits_suffix =
-        matches!(place, Place::First) || matches!((number, place), (Number::New, Place::AfterEnd));
-    let italic_new = match edit {
-        Edit::SetValue if inherits_suffix => Some(field),
-        Edit::ActiveEnd if inherits_suffix => Some((field.1 - 1, field.1)),
-        _ => None,
-    };
-    styles(core, field, at, place, italic_new);
+    styles(core, field, at, place);
 }
 
 fn exercise(number: Number, place: Place, edit: Edit) {

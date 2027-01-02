@@ -240,6 +240,7 @@ impl Bands {
         axis: crate::model::table::CellSizeAxis,
         block: (u16, u16, u16, u16),
         bounds: Option<&[i64]>,
+        needs: &[i64],
     ) -> Result<Option<(Vec<usize>, Vec<usize>)>, HwpError> {
         let own: Vec<[u32; 4]> = table
             .cells
@@ -247,7 +248,7 @@ impl Bands {
             .map(|c| self.cells.get(&(c.row, c.col)).copied().ok_or_else(error))
             .collect::<Result<_, _>>()?;
         let Some((moved_to, widened)) = table
-            .equalize_cell_block_for_edit(axis, block, bounds)
+            .equalize_cell_block_for_edit(axis, block, bounds, needs)
             .map_err(HwpError::RenderError)?
         else {
             return Ok(None);
@@ -317,11 +318,7 @@ fn error() -> HwpError {
     HwpError::RenderError("연속 실선 경계 띠의 구조 편집 범위를 표현할 수 없습니다".into())
 }
 pub(super) fn append(p: &mut Paragraph, c: Control) {
-    let mut positions = p.logical_control_positions();
-    positions.push(p.text.chars().count());
-    p.controls.push(c);
-    p.control_mask |= 0x800;
-    p.rebuild_char_offsets(&positions);
+    p.insert_control(p.controls.len(), p.text.chars().count(), c);
 }
 fn rectangle(
     id: u32,
