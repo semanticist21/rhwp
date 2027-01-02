@@ -870,11 +870,12 @@ pub(crate) fn next_cell_paragraph_top(
     let pair = paragraphs.get(index..=index + 1)?;
     let para = &pair[0];
     let (first, last) = (para.line_segs.first()?, para.line_segs.last()?);
+    let gap = cell_paragraph_gap(pair, styles, dpi, is_hwp3_variant);
     let line_end = last
         .vertical_pos
         .saturating_add(last.line_height)
         .saturating_add(last.line_spacing)
-        .saturating_add(cell_paragraph_gap(pair, styles, dpi, is_hwp3_variant));
+        .saturating_add(gap);
     let style = styles.para_styles.get(para.para_shape_id as usize);
     let before = crate::renderer::hwp3_variant_flow_spacing_before(
         style.map_or(0.0, |style| style.spacing_before),
@@ -882,9 +883,14 @@ pub(crate) fn next_cell_paragraph_top(
     );
     let before = crate::renderer::px_to_hwpunit(before, dpi);
     let own = (first.vertical_pos - before).max(0);
-    let above = objects_above_pushed_lines(paragraphs, index, styles, dpi, is_hwp3_variant);
-    let above = above.unwrap_or(own);
-    let objects = cell_block_objects_bottom(para, above);
+    let pushed = objects_above_pushed_lines(paragraphs, index, styles, dpi, is_hwp3_variant);
+    let above = pushed.unwrap_or(own);
+    let mut objects = cell_block_objects_bottom(para, above);
+    if pushed.is_none() && crate::renderer::float_placement::whitespace_follows_block_table(para) {
+        // 표 뒤 공백은 글줄이라 표 아래에 따로 선다. 줄 자리가 아직 표 위에 있으면 그 줄만큼 더 내려간다.
+        let line = last.line_height.saturating_add(last.line_spacing);
+        objects = objects.map(|bottom| bottom.saturating_add(line).saturating_add(gap));
+    }
     let captioned = crate::renderer::float_placement::reflow_picture_host_advance(para, dpi)
         .map(|advance| above.saturating_add(crate::renderer::px_to_hwpunit(advance, dpi)));
     [objects, captioned]
