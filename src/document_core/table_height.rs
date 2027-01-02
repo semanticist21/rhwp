@@ -66,7 +66,7 @@ fn rows_of(table: &Table, height: impl Fn(&Cell) -> i64) -> Vec<i64> {
 /// 측정과 그리기가 함께 쓰는 행 높이(px). 규칙이 표에 적힌 높이를 설명하는 표는 규칙의 행을 그대로 그린다. 편집한 표는
 /// 쪽을 나누기 앞에서 규칙으로 높이를 정하므로 늘 그렇다. 줄 자리를 모르는 칸이 있거나 높이가 맞지 않으면 None이다.
 pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
-    if !states_heights(table) {
+    if !table.height_settled || !states_heights(table) {
         return None;
     }
     let rows = row_heights(table);
@@ -88,7 +88,7 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
 /// 행을 쪽에서 자른 표에는 첫 쪽 조각의 높이만 적혀 있다. 그 높이에 맞추느라 눌린 행을 칸에 적힌 높이로 돌린다. 쪽 끝에
 /// 글 없이 남은 1282 이하는 한컴이 버린 자리이므로 눌린 채 둔다.
 pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64) {
-    if !states_first_piece(table) {
+    if !table.height_settled || !states_first_piece(table) {
         return;
     }
     let dropped = i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU);
@@ -104,6 +104,9 @@ pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64
 
 /// 표에 첫 쪽 조각의 높이만 적혀 있는가. 칸에 적힌 높이의 합이 그보다 크면 쪽에서 자른 표다.
 pub(crate) fn states_first_piece(table: &Table) -> bool {
+    if !table.height_settled {
+        return table.spaced_first_page_height();
+    }
     let declared = rows_of(table, |cell| cell.height.into());
     states_heights(table)
         && !table.common.treat_as_char
@@ -592,6 +595,7 @@ impl Settle<'_> {
 fn settlement(table: &mut Table) -> Option<(u32, u32)> {
     let old = table.common.height;
     if table.height_edited() {
+        table.height_settled = true;
         return Some((old, u32::try_from(table_height(table)).ok()?));
     }
     let mut caption = (table.caption.iter()).flat_map(|caption| &caption.paragraphs);

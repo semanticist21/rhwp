@@ -450,6 +450,9 @@ pub(crate) fn stored_object_cell_closes_within(
 /// 행을 쪽에서 자르는 표의 높이는 첫 쪽 조각의 높이다. 행의 합보다 `lack`(HWPUNIT)만큼 작을 때, 한컴이 쪽 끝에서 버리는
 /// 몫보다 크면 나머지는 다음 쪽으로 이어진다(한컴 2024의 126경우). 그런 표의 행은 줄이지 않는다.
 pub(crate) fn stored_height_is_first_piece(table: &Table, lack: f64) -> bool {
+    if !table.height_settled {
+        return table.spaced_first_page_height();
+    }
     let dropped = crate::renderer::layout::table_layout::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
     table.layout_page_break() == crate::model::table::TablePageBreak::RowBreak
         && lack > f64::from(dropped) + 0.75

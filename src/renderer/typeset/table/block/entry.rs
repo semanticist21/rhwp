@@ -1302,6 +1302,7 @@ impl TypesetEngine {
             && table.row_count == 1
             && table.col_count == 1
             && table.cells.len() == 1
+            && (table.height_settled || !table.spaced_first_page_height())
             && matches!(
                 table.layout_page_break(),
                 crate::model::table::TablePageBreak::RowBreak
@@ -3618,6 +3619,48 @@ impl TypesetEngine {
         };
 
         let declared_table_height = (declared_object_total - host_spacing_total).max(0.0);
+        let declared_table_does_not_fit_remaining =
+            declared_table_height > 0.0 && st.current_height + declared_table_height > available;
+        let single_cell_uses_table_padding_center = table.cells.first().is_some_and(|cell| {
+            !cell.apply_inner_margin
+                && matches!(
+                    cell.vertical_align,
+                    crate::model::table::VerticalAlign::Center
+                )
+        });
+        if !table.height_settled
+            && !table.common.treat_as_char
+            && table.row_count == 1
+            && matches!(
+                table.layout_page_break(),
+                crate::model::table::TablePageBreak::RowBreak
+            )
+            && !para_has_stored_line_seg
+            && !para_has_visible_text(para)
+            && single_cell_uses_table_padding_center
+            && declared_table_does_not_fit_remaining
+            && !st.current_items.is_empty()
+            && st.current_height + table_total > available
+            && table_total <= available
+        {
+            st.advance_column_or_new_page();
+            self.place_table_with_text(
+                st,
+                para_idx,
+                ctrl_idx,
+                para,
+                table,
+                fmt,
+                para_start_height,
+                table_total,
+                is_first_placed,
+                is_last_placed,
+                ft.strict_following_plain_text_fit,
+                styles,
+            );
+            return None;
+        }
+
         // [#2097] 쪽나눔=None 표는 fresh 쪽보다 커도 행 분할하지 않는다 — 한글은
         // 통째 배치 후 본문 아래(꼬리말·하단 여백)로 오버플로한다 (3023771 위촉장:
         // 선언=실측 1005px > 본문 933.5px 인 4x2/3x1 표 2건, 한글 PDF 각 1쪽 통째

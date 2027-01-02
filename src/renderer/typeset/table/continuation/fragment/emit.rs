@@ -3608,7 +3608,7 @@ impl TypesetEngine {
                     0.0
                 };
                 (remaining > content + 0.5
-                    && (complete_physical_end_cut
+                    && (table.height_settled && complete_physical_end_cut
                         || remaining + repeated_header <= st.available_height() + 0.5))
                     .then_some(remaining)
                 })

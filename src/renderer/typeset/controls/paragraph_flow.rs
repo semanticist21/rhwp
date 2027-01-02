@@ -466,6 +466,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                 layout_engine.advance_row_cut_for_physical_band(table, 0, &[], budget, styles);
             cut.end_cut.iter().any(|&units| units > 0)
                 && layout_engine.row_content_fits_page_rest(
+                    table,
                     cut.consumed_height + measured.max_padding_for_row(0),
                     budget,
                 )

@@ -506,7 +506,9 @@ impl LayoutEngine {
         }
         let height = frame?;
         // 자른 표에는 첫 쪽 조각의 높이만 적혀 있다. 한컴은 1282 이하의 빈 나머지만 버리고 더 큰 것은 다음 쪽에 잇는다.
-        if !self.complete_row_blank_tail_is_absorbed(natural_height - height) {
+        if table.height_settled
+            && !self.complete_row_blank_tail_is_absorbed(natural_height - height)
+        {
             return None;
         }
         // 내용 완료가 위 정렬 행의 물리 빈 밴드까지 소진한 것은 아니다.

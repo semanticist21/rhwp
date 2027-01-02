@@ -880,7 +880,8 @@ impl TypesetEngine {
         // 다시 연 문서의 자른 표에도 첫 쪽 조각의 높이만 적혀 있다.
         let session_grown_measured_fit = ft.effective_height > declared_object_total + 8.0
             && (self.profile.get().session_edited()
-                || crate::document_core::table_height::states_first_piece(table));
+                || table.height_settled
+                    && crate::document_core::table_height::states_first_piece(table));
         let declared_fit_height = if hwpx_noninline_tac_measured_fit || session_grown_measured_fit {
             ft.effective_height
         } else {
@@ -914,7 +915,10 @@ impl TypesetEngine {
                 crate::renderer::float_placement::whole_table_bottom_inset_hu(table),
                 self.dpi,
             );
+        // 첫 쪽 조각의 높이는 언제나 이 쪽에 들어가므로 표 전체가 들어간다는 근거가 아니다.
+        let declares_first_page_only = !table.height_settled && table.spaced_first_page_height();
         let near_measured_rowbreak_fits = !table.common.treat_as_char
+            && !declares_first_page_only
             && matches!(
                 table.layout_page_break(),
                 crate::model::table::TablePageBreak::RowBreak
@@ -1030,6 +1034,7 @@ impl TypesetEngine {
             && ft.table_footnotes.is_empty()
             && signed_hwpunit(table.common.vertical_offset) <= 0
             && next_starts_new_page
+            && !declares_first_page_only
             // [#7336] 저장 object frame 은 **현재 쪽**의 소유권만 말한다. 선언
             // `common.height` 가 첫 조각만 뜻할 수 있다는 위 계약은 그대로 두되,
             // 실측 표가 본문 한 쪽에도 들어가지 않으면 그 표는 반드시 여러 조각으로

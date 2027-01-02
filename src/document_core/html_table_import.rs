@@ -1036,6 +1036,7 @@ impl DocumentCore {
             layout_page_break_cache: Default::default(),
             loaded_frame: None,
             loaded_height: 0,
+            height_settled: false,
             label: None,
         };
         // 새 표의 공개 배치 값과 HWP 헤더 비트를 맞춰 두 형식에서 같은 값을 읽는다.

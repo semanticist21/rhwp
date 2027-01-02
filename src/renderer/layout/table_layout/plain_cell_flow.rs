@@ -129,8 +129,18 @@ impl super::LayoutEngine {
     /// 이 쪽에 두고, 같거나(0HU) 작으면 다음 쪽으로 넘긴다. 10pt(1282HU)도 같은 경계다. 그 남은 공간은 쪽 끝에서
     /// 100을 뺀 값이었고 한컴이 비우는 자리는 101이라, 101을 뺀 `rest`에는 같은 높이까지 든다(한/글 2024도 같다).
     /// 선언 높이·줄간격·저장 줄 유무(한/글이 HWP 로 다시 저장한 입력)와 무관했다.
-    pub(crate) fn row_content_fits_page_rest(&self, content: f64, rest: f64) -> bool {
-        nearest_hu(content, self.dpi) <= nearest_hu(rest, self.dpi)
+    /// 불러온 그대로인 표는 쪽 끝에서 100을 뺀 자리에서 닫으므로 그 1을 여기서 본다.
+    pub(crate) fn row_content_fits_page_rest(
+        &self,
+        table: &crate::model::table::Table,
+        content: f64,
+        rest: f64,
+    ) -> bool {
+        if table.height_settled {
+            return nearest_hu(content, self.dpi) <= nearest_hu(rest, self.dpi);
+        }
+        crate::renderer::px_to_hwpunit(content, self.dpi)
+            < crate::renderer::px_to_hwpunit(rest, self.dpi)
     }
 
     /// 현재 행을 넘어 계속되는 병합 칸의 독립적인 빈 최소 공간.
