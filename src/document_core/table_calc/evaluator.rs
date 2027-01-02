@@ -187,6 +187,8 @@ fn collect_references(
     missing: &mut bool,
 ) -> Result<(), String> {
     match node {
+        // 0행에는 셀이 없다. 한글 2024는 표에 든 `=A0+1`을 다시 계산할 때 "잘못된 계산식"을 쓴다.
+        FormulaNode::CellRef { row: 0, .. } if exists.is_some() => *missing = true,
         FormulaNode::CellRef { col, row } if exists.is_some() => {
             let at = cell_address(col, *row, ctx)?;
             if exists.is_some_and(|exists| exists(at.0, at.1)) {
@@ -433,47 +435,32 @@ fn eval_function(
     get_cell: &Cells,
 ) -> Result<f64, String> {
     validate_function_args(name, args.len())?;
-    // 범위만 받았는데 그 안에 숫자가 없으면(빈 셀·글 셀·없는 셀) AVERAGE만 오류고 나머지는 0이다(한글 2024).
-    if is_list_function(name)
-        && !args.is_empty()
-        && args
-            .iter()
-            .all(|arg| matches!(arg, FormulaNode::Range { .. }))
-        && collect_values(args, ctx, get_cell, false)?.is_empty()
-    {
-        return match name {
-            "AVERAGE" => Err(DIVIDE_BY_ZERO.into()),
-            _ => Ok(0.0),
-        };
+    if is_list_function(name) {
+        let skip_same_direction = matches!(name, "AVERAGE" | "AVG");
+        let values = collect_values(args, ctx, get_cell, skip_same_direction)?;
+        // 범위만 받았는데 그 안에 숫자가 없으면(빈 셀·글 셀·없는 셀) AVERAGE만 오류고 나머지는 0이다(한글 2024).
+        if values.is_empty()
+            && !args.is_empty()
+            && args
+                .iter()
+                .all(|arg| matches!(arg, FormulaNode::Range { .. }))
+        {
+            return match name {
+                "AVERAGE" => Err(DIVIDE_BY_ZERO.into()),
+                _ => Ok(0.0),
+            };
+        }
+        return Ok(match name {
+            "SUM" => values.iter().sum(),
+            "PRODUCT" => values.iter().product(),
+            "MIN" => values.iter().copied().fold(f64::INFINITY, f64::min),
+            "MAX" => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            "COUNT" => values.len() as f64,
+            _ if values.is_empty() => 0.0,
+            _ => values.iter().sum::<f64>() / values.len() as f64,
+        });
     }
     match name {
-        "SUM" => {
-            let vals = collect_values(args, ctx, get_cell, false)?;
-            Ok(vals.iter().sum())
-        }
-        "AVERAGE" | "AVG" => {
-            let vals = collect_values(args, ctx, get_cell, true)?;
-            if vals.is_empty() {
-                return Ok(0.0);
-            }
-            Ok(vals.iter().sum::<f64>() / vals.len() as f64)
-        }
-        "PRODUCT" => {
-            let vals = collect_values(args, ctx, get_cell, false)?;
-            Ok(vals.iter().product())
-        }
-        "MIN" => {
-            let vals = collect_values(args, ctx, get_cell, false)?;
-            Ok(vals.iter().cloned().fold(f64::INFINITY, f64::min))
-        }
-        "MAX" => {
-            let vals = collect_values(args, ctx, get_cell, false)?;
-            Ok(vals.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
-        }
-        "COUNT" => {
-            let vals = collect_values(args, ctx, get_cell, false)?;
-            Ok(vals.len() as f64)
-        }
         // 단항 수학 함수
         "ABS" => unary_fn(args, ctx, get_cell, f64::abs),
         "SQRT" => unary_fn(args, ctx, get_cell, f64::sqrt),
@@ -725,6 +712,35 @@ mod tests {
         let ctx = make_ctx();
         let r = evaluate_formula("=1/0", &ctx, &sample_cell);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn a_stored_row_zero_address_is_a_missing_cell() {
+        let ctx = make_ctx();
+        for formula in ["=A0+1", "=SUM(A1,A0)", "=IF(1,A1,-A0)"] {
+            let result = evaluate_formula_in_table(
+                formula,
+                &ctx,
+                &sample_cell,
+                &|_, _, _| false,
+                &|_, _| true,
+            );
+            assert_eq!(result.unwrap_err(), MISSING_CELL, "{formula}");
+        }
+    }
+
+    #[test]
+    fn a_list_function_reads_each_cell_once() {
+        let ctx = make_ctx();
+        for name in ["SUM", "AVERAGE", "AVG", "PRODUCT", "MIN", "MAX", "COUNT"] {
+            let reads = std::cell::Cell::new(0);
+            evaluate_formula(&format!("={name}(A1:E3)"), &ctx, &|col, row| {
+                reads.set(reads.get() + 1);
+                sample_cell(col, row)
+            })
+            .unwrap();
+            assert_eq!(reads.get(), 15, "{name}");
+        }
     }
 
     #[test]

@@ -415,12 +415,28 @@ fn typed_signs_are_stored_in_the_form_hancom_reads() {
 }
 
 #[test]
-fn self_and_circular_references_are_refused() {
+fn a_new_formula_that_reads_its_own_cell_is_invalid() {
     let (mut doc, pi, ci) = new_table(&[&["", "", ""]]);
-    // 값을 낼 수 없는 식도 자기 셀을 참조하면 받지 않는다.
-    assert!(doc
-        .set_table_cell_formula(0, pi, ci, 2, "=C1+1/B1", "%g,")
-        .is_err());
+    // 한글 2024(pc-0102a): 표에 든 `=SUM(A1:A3)`@A3처럼 자기 셀을 읽는 식은 "잘못된 계산식"이다. 넣을 때도 같은 결과를 쓴다.
+    for formula in ["=C1+1/B1", "=SUM(A1:C1)", "=COUNT(C1)"] {
+        let set: Value = serde_json::from_str(
+            &doc.set_table_cell_formula(0, pi, ci, 2, formula, "%g,")
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(set["result"].is_null(), "{formula}");
+        assert_eq!(cell(&doc, "C1").1, "잘못된 계산식", "{formula}");
+        recalculate(&mut doc);
+        assert_eq!(
+            formula_commands(&doc),
+            [format!("{formula}??%g,;;잘못된 계산식")]
+        );
+    }
+}
+
+#[test]
+fn circular_references_are_refused() {
+    let (mut doc, pi, ci) = new_table(&[&["", "", ""]]);
     doc.set_table_cell_formula(0, pi, ci, 0, "=B1+1", "%g,")
         .unwrap();
     assert!(doc
@@ -433,6 +449,26 @@ fn self_and_circular_references_are_refused() {
         .set_table_cell_formula(0, pi, ci, 2, "=SUM(LEFT)", "%g,")
         .is_err());
     assert_eq!(formula_commands(&doc).len(), 2);
+}
+
+/// 한글 2024(pc-1231f `x-fk`): A1=2인 표에 든 C1 `=A0+1`(5)을 다시 계산하면 "잘못된 계산식"이 된다.
+#[test]
+fn a_stored_row_zero_reference_becomes_invalid() {
+    let (mut doc, pi, ci) = new_table(&[&["2", "3", ""]]);
+    doc.set_table_cell_formula(0, pi, ci, 2, "=A1+1", "%g,")
+        .unwrap();
+    let Control::Table(table) = &mut doc.document_mut().sections[0].paragraphs[pi].controls[ci]
+    else {
+        unreachable!()
+    };
+    for control in &mut table.cells[2].paragraphs[0].controls {
+        if let Control::Field(field) = control {
+            field.command = field.command.replace("A1", "A0");
+        }
+    }
+    recalculate(&mut doc);
+    assert_eq!(cell(&doc, "C1").1, "잘못된 계산식");
+    assert_eq!(formula_commands(&doc), ["=A0+1??%g,;;잘못된 계산식"]);
 }
 
 #[test]

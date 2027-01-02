@@ -534,8 +534,8 @@ impl DocumentCore {
     /// 셀에 계산식 필드를 넣거나 그 셀 계산식을 바꾼다(한/글 표 > 계산식·쉬운 계산식·블록 계산식).
     ///
     /// 셀 첫 문단의 글은 계산 결과로 바뀐다. 결과 형식은 `%g`(기본)·`%.Nf`(소수 N자리)에 세 자리
-    /// 쉼표면 `,`를 붙인다. 0으로 나누기처럼 값을 낼 수 없으면 "잘못된 계산식"을 쓴다. 자기 셀을
-    /// 참조하거나 다른 계산식과 서로 참조하는 식은 받지 않는다. 넣은 뒤 표의 계산식을 다시 계산한다.
+    /// 쉼표면 `,`를 붙인다. 0으로 나누기처럼 값을 낼 수 없거나 자기 셀을 참조하면 "잘못된 계산식"을 쓴다.
+    /// 다른 계산식과 서로 참조하는 식은 받지 않는다. 넣은 뒤 표의 계산식을 다시 계산한다.
     pub fn set_table_cell_formula(
         &mut self,
         section_idx: usize,
@@ -715,11 +715,8 @@ impl DocumentCore {
         };
         let refs = formula_references(formula, &ctx)
             .map_err(|e| HwpError::RenderError(format!("계산식 오류: {e}")))?;
-        if refs.iter().any(|&r| covers(table, cell_idx, r)) {
-            return Err(HwpError::RenderError(
-                "계산식 오류: 결과 셀을 참조하는 계산식입니다".into(),
-            ));
-        }
+        // 자기 셀을 참조하는 식은 다시 계산할 때와 같이 "잘못된 계산식"을 쓴다.
+        let to_itself = refs.iter().any(|&r| covers(table, cell_idx, r));
         // 새 식을 이 셀의 식으로 두고 서로 참조하는 계산식이 생기는지 본다.
         let mut graph: Vec<TableFormula> = table_formulas(table)
             .into_iter()
@@ -742,17 +739,21 @@ impl DocumentCore {
                 missing: false,
             }),
         });
-        if cyclic_formulas(&graph).last() == Some(&true) {
+        if !to_itself && cyclic_formulas(&graph).last() == Some(&true) {
             return Err(HwpError::RenderError(
                 "계산식 오류: 서로 참조하는 계산식입니다".into(),
             ));
         }
 
-        let (value, text) = result_text(
-            self.evaluate_formula_at(section_idx, parent_para_idx, path, row, col, formula),
-            result_format,
-        )
-        .map_err(|e| HwpError::RenderError(format!("계산식 오류: {e}")))?;
+        let (value, text) = if to_itself {
+            (None, INVALID_RESULT_TEXT.to_string())
+        } else {
+            result_text(
+                self.evaluate_formula_at(section_idx, parent_para_idx, path, row, col, formula),
+                result_format,
+            )
+            .map_err(|e| HwpError::RenderError(format!("계산식 오류: {e}")))?
+        };
 
         // 입력값과 순환 참조를 먼저 검사한다. 식이 올바를 때만 나뉜 결과를 합친다.
         let existing = if let Some(span) = span {
