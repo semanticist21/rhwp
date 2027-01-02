@@ -74,8 +74,8 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
     let rows = row_heights(table);
     let height = sum(table, &rows);
     // 쪽에서 잘라 저장한 표에는 첫 조각의 높이만 있다. 다시 열어도 편집한 화면과 같은 행으로 그린다.
-    let explained = height.abs_diff(table.common.height.into()) <= 2
-        || runs_past_stated_height(table, height);
+    let explained =
+        height.abs_diff(table.common.height.into()) <= 2 || runs_past_stated_height(table, height);
     let mut text = (table.cells.iter())
         .filter(|cell| cell.text_direction == 0)
         .map(|cell| &cell.paragraphs);
@@ -131,8 +131,7 @@ pub(crate) fn states_first_piece(table: &Table) -> bool {
 fn runs_past_stated_height(table: &Table, height: i64) -> bool {
     !table.common.treat_as_char
         && table.layout_page_break() == TablePageBreak::RowBreak
-        && height
-            > i64::from(table.common.height) + i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU)
+        && height > i64::from(table.common.height) + i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU)
 }
 
 /// 쪽 끝을 넘는 행을 글 아래 빈 자리에서 자르는가. 글로 꽉 찬 행은 줄에서 나뉘고 다음 쪽에는 남은 글의 높이만
