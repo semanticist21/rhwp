@@ -813,7 +813,7 @@ fn an_empty_paragraph_with_only_shapes_takes_one_line_like_hancom() {
 }
 
 /// 자리차지가 아닌 띄운 표만 든 빈 문단도 제 줄 하나를 차지한다(한컴 PDF의 뒤 문단 첫 줄 6400).
-/// 편집 화면에서 새로 만든 바탕쪽 문단은 글자 모양을 적지 않는다. 개체를 넣어도 빈 줄의 캐럿은 그 자리에 있다.
+/// 편집 화면에서 새로 만든 바탕쪽에 개체를 넣어도 빈 줄의 캐럿은 그 자리에 있다.
 #[test]
 fn the_caret_of_a_new_master_page_stays_when_a_shape_is_added() {
     for wrap in ["InFrontOfText", "BehindText", "Square", "TopAndBottom"] {

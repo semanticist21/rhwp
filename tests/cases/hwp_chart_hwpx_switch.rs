@@ -248,51 +248,93 @@ fn a_linked_chart_keeps_its_link_in_hwpx() {
 
 #[test]
 fn a_chart_in_a_group_stays_in_the_group_in_hwpx() {
-    let hwp = edited_hwp(|core, para, control| {
-        core.set_shape_properties_native(
-            0,
-            para,
-            control,
-            r#"{"treatAsChar":false,"textWrap":"InFrontOfText"}"#,
-        )
-        .unwrap();
-        let made = core
-            .create_shape_control_native(
-                0,
-                para,
-                0,
-                3000,
-                3000,
-                0,
-                0,
-                false,
-                "InFrontOfText",
-                "rectangle",
-                false,
-                false,
-                &[],
-            )
-            .unwrap();
-        let made = json(&made);
-        let number = |key: &str| made[key].as_u64().unwrap() as usize;
-        let rectangle = (number("paraIdx"), number("controlIdx"));
-        let (para, control, _) = chart(core);
-        core.group_shapes_native(0, &[(para, control), rectangle])
-            .unwrap();
-    });
-    let place = |core: &DocumentCore| {
-        let shape = &chart(core).2.drawing.shape_attr;
-        assert_eq!(shape.group_level, 1);
-        (shape.offset_x, shape.offset_y, chart(core).2.common.width)
+    fn grouped(core: &DocumentCore) -> &OleShape {
+        (core.document().sections[0].paragraphs.iter())
+            .flat_map(|p| &p.controls)
+            .find_map(|control| match control {
+                Control::Shape(shape) => match shape.as_ref() {
+                    ShapeObject::Group(group) => group.children.iter().find_map(|child| {
+                        let ShapeObject::Ole(ole) = child else {
+                            return None;
+                        };
+                        Some(ole.as_ref())
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("묶음 안 차트")
+    }
+    let hwp = {
+        let mut core = open(&fixture("rchart-body.hwp"));
+        let mut made = Vec::new();
+        for x in [0, 20000] {
+            let shape = core
+                .create_shape_control_native(
+                    0,
+                    0,
+                    0,
+                    9000,
+                    6000,
+                    x,
+                    0,
+                    false,
+                    "InFrontOfText",
+                    "rectangle",
+                    false,
+                    false,
+                    &[],
+                )
+                .unwrap();
+            made.push(json(&shape)["paraIdx"].as_u64().unwrap() as usize);
+        }
+        let para = made[0];
+        let rectangles: Vec<_> = (core.document().sections[0].paragraphs[para].controls.iter())
+            .enumerate()
+            .filter(|(_, control)| {
+                matches!(control, Control::Shape(shape) if matches!(**shape, ShapeObject::Rectangle(_)))
+            })
+            .map(|(control, _)| (para, control))
+            .collect();
+        core.group_shapes_native(0, &rectangles).unwrap();
+        // 묶음의 둘째 개체를 차트로 바꾼다.
+        let mut ole = chart(&core).2.clone();
+        for control in &mut core.document_mut().sections[0].paragraphs[para].controls {
+            let Control::Shape(shape) = control else {
+                continue;
+            };
+            let ShapeObject::Group(group) = shape.as_mut() else {
+                continue;
+            };
+            let place = group.children[1].shape_attr();
+            let own = &mut ole.drawing.shape_attr;
+            (own.offset_x, own.offset_y) = (place.offset_x, place.offset_y);
+            own.group_level = place.group_level;
+            own.is_two_ctrl_id = false;
+            group.children[1] = ShapeObject::Ole(Box::new(ole.clone()));
+        }
+        core
     };
     let hwpx = open(&hwp.export_hwpx_native().unwrap());
-    assert_eq!(place(&hwpx), place(&hwp));
-    assert_ne!(chart(&hwpx).2.bin_data_id, 0);
+    let place = |ole: &OleShape| {
+        let shape = &ole.drawing.shape_attr;
+        (shape.group_level, shape.offset_x, shape.offset_y)
+    };
+    assert_eq!(place(grouped(&hwp)), (1, 20000, 0));
+    assert_eq!(place(grouped(&hwpx)), place(grouped(&hwp)));
+    let storage = |core: &DocumentCore| {
+        let slot = usize::try_from(grouped(core).bin_data_id).unwrap() - 1;
+        core.document().bin_data_content[slot].data.load().to_vec()
+    };
+    assert!(!storage(&hwp).is_empty());
+    assert_eq!(storage(&hwpx), storage(&hwp));
+    // 묶음 밖의 같은 차트는 한컴의 `<hp:chart>`로 쓴다.
+    assert!(chart(&hwpx).2.chart_id_ref.is_some());
 }
 
 #[test]
 fn a_hancom_hwpx_chart_keeps_what_the_hwp_chart_carried() {
-    let look = r#"{"treatAsChar":false,"textWrap":"Tight","textFlow":"LeftOnly","numberingType":"Table",
+    let look = r#"{"treatAsChar":false,"textWrap":"TopAndBottom","textFlow":"LeftOnly","numberingType":"Table",
         "description":"매출 차트","sizeProtect":true,"allowOverlap":true,"restrictInPage":false,
         "outerMarginLeft":100,"outerMarginTop":200,"outerMarginRight":300,"outerMarginBottom":400,
         "vertOffset":1500,"horzOffset":2500,"lineType":1,"borderColor":255,"borderWidth":100,

@@ -2048,9 +2048,12 @@ impl DocumentCore {
     }
 }
 
-fn empty_hf_paragraph() -> Paragraph {
+/// 새 머리말·꼬리말·바탕쪽의 빈 문단. 글자 모양이 없으면 개체를 넣을 때 줄 높이를 그리는 글자(0번)가 아니라 대체
+/// 크기로 재므로 0번을 적어 둔다.
+pub(super) fn empty_hf_paragraph() -> Paragraph {
     Paragraph {
         char_count: 1,
+        char_shapes: vec![Default::default()],
         ..Default::default()
     }
 }

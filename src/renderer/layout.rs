@@ -7606,10 +7606,6 @@ impl LayoutEngine {
                             })))
                     .then(|| {
                         let mut copy = para.clone();
-                        if copy.char_shapes.is_empty() {
-                            // 글자 모양을 적지 않은 문단은 그릴 때처럼 첫 글자 모양으로 줄 높이를 잰다.
-                            copy.char_shapes.push(Default::default());
-                        }
                         let width = columns
                             .get(column)
                             .map_or(text_area.width, |area| area.width);

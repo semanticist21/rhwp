@@ -8,7 +8,6 @@ use crate::document_core::{
 };
 use crate::error::HwpError;
 use crate::model::header_footer::{HeaderFooterApply, MasterPage};
-use crate::model::paragraph::Paragraph;
 use crate::parser::tags::HWPTAG_LIST_HEADER;
 
 /// 구역이 아직 HWP 원본 레코드로 바탕쪽을 저장하는가(구역 정의 자식의 기본 바탕쪽이나 구역 끝 목록의
@@ -500,10 +499,7 @@ impl DocumentCore {
                 page_front: json_bool(options_json, "front").unwrap_or(false),
                 optional_page_number: extension.flatten(),
                 // 머리말처럼 글자 수에 문단 끝 1칸을 센다(HWPX 저장기가 글 뒤 슬롯을 이 수로 센다).
-                paragraphs: vec![Paragraph {
-                    char_count: 1,
-                    ..Default::default()
-                }],
+                paragraphs: vec![super::header_footer_ops::empty_hf_paragraph()],
                 text_width,
                 text_height,
                 hwpx_page_number: Some(extension.flatten().unwrap_or(0)),
