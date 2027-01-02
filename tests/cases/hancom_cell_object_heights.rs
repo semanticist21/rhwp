@@ -166,7 +166,7 @@ fn an_object_in_a_cell_sets_the_row_height_hancom_gives() {
             .collect();
         // `p7-square-a-base`부터 `p7-square-h-deleted`까지는 한 문서를 이어서 고친다.
         let sequence =
-            (case.starts_with("p7-")).then(|| case.splitn(3, '-').nth(1).expect("이어지는 사례"));
+            (case.starts_with("p7-")).then(|| case.split('-').nth(1).expect("이어지는 사례"));
         let (mut doc, para, control) = match kept.take() {
             Some((name, opened)) if Some(name) == sequence => opened,
             _ => table(paragraphs),
