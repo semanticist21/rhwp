@@ -40,9 +40,9 @@ fn issue_2137_small_float_anchor_stays_on_page_1() {
 }
 
 /// [#2137 후속] tac(글자처럼) TopAndBottom 도형 변형 — 156637323 통일교육원 보도자료.
-/// 문서 마지막 pi19 = 빈 문단 + 소형 tac TopAndBottom 도형(배너, 61.4px).
-/// 저장 lineseg vpos 895.2 + lh 61.4 = 956.6 > 본문 933.6 — 한글은 하단 여백으로
-/// 스필해 1쪽 유지. 수정 전 rhwp 는 tac 개체가 신뢰 경로(controls 게이트)와
+/// 문서 마지막 pi19 = 빈 문단 + 소형 tac TopAndBottom 도형(배너).
+/// 저장 lineseg vpos 895.2 + lh 57.2 = 952.4 ≤ 본문 952.5 — 본문 안에 들어가
+/// 한글은 1쪽에 둔다. 수정 전 rhwp 는 tac 개체가 신뢰 경로(controls 게이트)와
 /// #409 atomic top-fit(#1027-E2 의 TopAndBottom Shape 제외) 양쪽에서 배제되어
 /// 2쪽으로 밀었다 (10k r12 OVER+SHAPE 대표 잔존).
 #[test]
@@ -55,6 +55,6 @@ fn issue_2137_small_tac_topbottom_shape_spills_on_page_1() {
     assert_eq!(
         doc.page_count(),
         1,
-        "저장 page-last 증거가 있는 소형 tac TopAndBottom 도형은 1쪽 하단 스필 (#2137)"
+        "저장 page-last 증거가 있는 소형 tac TopAndBottom 도형은 1쪽에 남는다 (#2137)"
     );
 }

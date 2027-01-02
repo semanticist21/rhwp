@@ -203,7 +203,7 @@ pub(super) fn inspect(
             .is_some_and(|bounds| {
                 // 글자처럼 취급한 개체의 줄도 본문 안에 저장된 만큼만 믿는다. #2137 의 156637323
                 // pi=19 는 vpos 67140 + lh 4287 = 71427 로 본문 71435 안이다. 본문을 넘게 저장된
-                // 도형 줄(30269 문단 99)은 한/글 PDF가 다음 쪽 맨 위에 그린다.
+                // 도형 줄(30269 pi=99)은 한/글 PDF가 다음 쪽 맨 위에 그린다.
                 saved_bounds_fit_at_flow_tail(
                     bounds,
                     page.current_height,

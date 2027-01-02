@@ -2,8 +2,8 @@
 
 use super::super::{
     line_seg_visible_bounds_px, paragraph_forces_page_boundary_after,
-    single_line_visible_bounds_px, stored_vpos_overflow_defers_paragraph,
-    stored_zero_vpos_after_near_full_line,
+    saved_bounds_fit_at_flow_tail, single_line_visible_bounds_px,
+    stored_vpos_overflow_defers_paragraph, stored_zero_vpos_after_near_full_line,
 };
 use super::metrics::FormattedParagraph;
 use crate::model::{
@@ -33,12 +33,9 @@ pub(in crate::renderer::typeset) fn atomic_overflow_fits(
     stored_vpos_rewind_overflow_break: bool,
     dpi: f64,
 ) -> bool {
-    // [Task #409 v3] atomic TAC top-fit:
-    // 단일 라인 + TAC Picture/Shape (분할 불가능) 항목은 시작점이 본문 안이면
-    // 현재 페이지에 배치하고 하단 일부는 하단 여백 (15mm) 으로 흘림 허용.
-    // HWP 시멘틱 — atomic 항목은 strict bottom-fit 대신 top-fit 으로 판정.
-    // (대상 샘플 23페이지 차트 pi=208: lh=316px, 시작 y=721.4 < 1028(본문 끝),
-    //  끝 y=1037.4 가 9.4px 초과하지만 하단 여백 56.7px 안이므로 HWP 가 23페이지 배치.)
+    // [Task #409 v3] atomic TAC top-fit: 글자처럼 취급한 개체만 있는 한 줄은 나눌 수 없다. 한/글은
+    // 이 줄도 본문 안에 들어갈 때만 이 쪽에 두고, 하단 여백으로 흘리지 않는다. 여기서 넘침을 받는
+    // 것은 한/글이 이 쪽 본문 안에 저장한 줄이 우리 흐름의 작은 오차로 밀렸을 때뿐이다.
     // [Task #1027 Stage E2] atomic top-fit 스필은 진짜 인라인 atomic 개체(차트/그림 등,
     // #409)에만 적용한다. 위아래(TopAndBottom) 글상자(Shape)는 한컴이 본문 항목처럼
     // 다음 페이지로 넘기므로(예: AI 184p box pi=142 → 10쪽) 스필 대상에서 제외 —
@@ -67,15 +64,18 @@ pub(in crate::renderer::typeset) fn atomic_overflow_fits(
     // 334px 에 27px 넘친 채 19쪽에 남아 984.7px 로 본문을 넘쳤고, 한/글 PDF 는 20쪽
     // 첫머리에 둔다.
     // 한/글은 글자처럼 취급한 개체의 줄(캡션 포함)도 글줄처럼 본문을 넘으면 다음 쪽으로 보낸다.
-    // 0.7px(50 HU)만 넘쳐도(1480000-201900698 구역 5 문단 65), 캡션 몫만 넘쳐도
-    // (prism-1140100-201300006 구역 4 문단 565: 그림 43465 + 캡션 2450) 그렇다. 저장 줄이 쪽 중간에서
-    // 시작해 본문 바닥을 넘는 30269 문단 99도 한/글 PDF는 다음 쪽 맨 위에 그린다. 그러므로 스필은
-    // 이 줄이 이 쪽 본문 안에 저장됐는데 우리 흐름이 조금 앞선 경우에만 쓴다.
-    let stored_inside_body =
+    // 0.7px(50 HU)만 넘쳐도(1480000-201900698 s4 pi=64), 캡션 몫만 넘쳐도
+    // (prism-1140100-201300006 s3 pi=564: 그림 43465 + 캡션 2450) 그렇다. 저장 줄이 쪽 중간에서
+    // 시작해 본문 바닥을 넘는 30269 pi=99 도 한/글 PDF는 다음 쪽 맨 위에 그린다. 그러므로 저장 줄이
+    // 지금 흐름 자리에 있고 각주를 뺀 본문 안에서 끝날 때만 넘침을 받는다. 각주가 늘어 좁아진 쪽과
+    // 편집으로 흐름이 떠난 낡은 저장 줄은 근거가 아니다.
+    let stored_line_fits =
         single_line_visible_bounds_px(para, page.current_page_vpos_base.unwrap_or(0), dpi)
-            .is_some_and(|(_, bottom)| bottom <= page.body_height);
+            .is_some_and(|bounds| {
+                saved_bounds_fit_at_flow_tail(bounds, page.current_height, available, 0.0)
+            });
     if is_atomic_tac_singleton
-        && stored_inside_body
+        && stored_line_fits
         && !stored_next_page_atomic
         && !stored_vpos_rewind_overflow_break
         && page.current_height < available

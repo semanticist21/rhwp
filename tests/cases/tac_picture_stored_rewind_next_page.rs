@@ -147,7 +147,7 @@ fn picture_stored_inside_the_body_keeps_the_top_fit_spill() {
 #[test]
 fn picture_stored_past_the_body_bottom_starts_the_next_page() {
     // 앞 줄 끝(45,620)에 이으면 본문을 2,398 HU 넘는다. 되감지 않은 사다리는 한/글 배치가 아니라
-    // 편집이 이은 좌표다. 한/글은 50 HU만 넘쳐도 다음 쪽에 둔다(1480000-201900698 구역 5 문단 65).
+    // 편집이 이은 좌표다. 한/글은 50 HU만 넘쳐도 다음 쪽에 둔다(1480000-201900698 s4 pi=64).
     let core = document(24_000, 45_620);
 
     assert!(!page_has_paragraph(&core, 0, 2));

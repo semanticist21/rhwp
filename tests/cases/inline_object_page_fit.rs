@@ -1,8 +1,8 @@
 //! 글자처럼 취급한 개체가 놓인 줄은 본문 바닥을 넘으면 캡션까지 통째로 다음 쪽(단)으로 간다.
 //!
-//! 한/글이 저장한 줄이 기준이다. prism-1140100-201300006(`samples/issue8480`) 구역 4 문단 565는 앞 줄 끝이
+//! 한/글이 저장한 줄이 기준이다. prism-1140100-201300006(`samples/issue8480`) s3 pi=564는 앞 줄 끝이
 //! 22000이고 본문이 65764다. 그림(43465)만 이으면 들어가지만 캡션(2450)까지 이으면 2151이 넘쳐, 한/글은 그
-//! 줄을 다음 쪽 맨 위에 두었다. 1480000-201900698 구역 5 문단 65의 그림은 50(0.7px)만 넘쳐도 다음 쪽이다.
+//! 줄을 다음 쪽 맨 위에 두었다. 1480000-201900698 s4 pi=64의 그림은 50(0.7px)만 넘쳐도 다음 쪽이다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
@@ -139,11 +139,20 @@ fn drawn(doc: &HwpDocument) -> Vec<Vec<(&'static str, f64, f64)>> {
         .collect()
 }
 
+/// HWP와 HWPX로 저장해 다시 연 문서.
+fn reopened(doc: &HwpDocument) -> [HwpDocument; 2] {
+    [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ]
+    .map(|bytes| HwpDocument::from_bytes(&bytes).unwrap())
+}
+
 /// 앞에 빈 문단 `blank`개가 있을 때 개체 줄이 놓일 쪽에 모두 그려지고 본문을 넘지 않는다.
 fn assert_moves_whole(doc: &HwpDocument, blank: usize, para: usize, object: &str, name: &str) {
     let fits = blank as i32 * BLANK + line_height(doc, para) <= BODY;
-    let reopened = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
-    for (when, doc) in [("편집 화면", doc), ("다시 연 화면", &reopened)] {
+    let [hwp, hwpx] = reopened(doc);
+    for (when, doc) in [("편집 화면", doc), ("HWP", &hwp), ("HWPX", &hwpx)] {
         let pages = drawn(doc);
         assert_eq!(pages.len(), if fits { 1 } else { 2 }, "{name} {when} 쪽수");
         let last = pages.last().unwrap();
@@ -227,6 +236,56 @@ fn inline_picture_taller_than_a_page_is_drawn_once() {
         .map(|page| page.iter().filter(|(kind, _, _)| *kind == "그림").count())
         .collect();
     assert_eq!(pictures, [0, 1], "{pages:?}");
+}
+
+#[test]
+fn captioned_picture_as_tall_as_the_body_fills_one_page() {
+    for blank in [0, 1, 3] {
+        let mut doc = blank_document(blank);
+        // 캡션이 줄을 1850 높여 줄 높이가 본문과 같다.
+        let para = add_picture(&mut doc, blank, 0, (22_500, 63_916), Some("Bottom"));
+        assert_eq!(line_height(&doc, para), BODY);
+        assert_moves_whole(&doc, blank, para, "그림", &format!("본문 높이 {blank}"));
+    }
+}
+
+/// 쪽 끝 개체는 본문 안에 저장됐어도, 위 문단에 단 각주가 그 자리를 차지하면 다음 쪽으로 간다.
+#[test]
+fn footnote_above_moves_the_page_end_object() {
+    // 22개면 개체 아래에 82px 넘게 남아 각주가 들어가고, 25개면 44px 아래로 남아 들어가지 않는다.
+    for (blank, page) in [(22, 0), (25, 1)] {
+        for object in [
+            "그림",
+            "캡션 그림",
+            "TopAndBottom",
+            "Square",
+            "InFrontOfText",
+        ] {
+            let mut doc = blank_document(blank);
+            let kind = match object {
+                "그림" | "캡션 그림" => {
+                    let caption = (object == "캡션 그림").then_some("Bottom");
+                    add_picture(&mut doc, blank, 0, (22_500, 22_500), caption);
+                    "그림"
+                }
+                wrap => {
+                    add_shape(&mut doc, blank, wrap, None);
+                    "도형"
+                }
+            };
+            let at = |doc: &HwpDocument| {
+                drawn(doc)
+                    .iter()
+                    .position(|page| page.iter().any(|(drawn, _, _)| *drawn == kind))
+            };
+            assert_eq!(at(&doc), Some(0), "{object} {blank} 각주 전");
+            doc.insert_footnote_native(0, 0, 0).unwrap();
+            let [hwp, hwpx] = reopened(&doc);
+            for (when, doc) in [("편집 화면", &doc), ("HWP", &hwp), ("HWPX", &hwpx)] {
+                assert_eq!(at(doc), Some(page), "{object} {blank} {when}");
+            }
+        }
+    }
 }
 
 #[test]
