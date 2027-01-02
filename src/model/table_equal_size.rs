@@ -80,6 +80,11 @@ impl Table {
 
     /// 열 번호마다 정해지는 경계 위치. 차례는 검사하지 않으므로 격자로 쓸 때는 `column_bounds`를 쓴다.
     pub(crate) fn column_line_positions(&self) -> Option<Vec<i64>> {
+        self.column_lines_with_gap(0)
+    }
+
+    /// 셀마다 너비에 `gap`을 더해 잰 칸 경계 위치. 셀 간격을 주면 경계 사이는 셀 너비와 그 뒤 간격이다.
+    pub(crate) fn column_lines_with_gap(&self, gap: i64) -> Option<Vec<i64>> {
         let cols = usize::from(self.col_count);
         let mut bounds: Vec<Option<i64>> = vec![None; cols + 1];
         for row in 0..self.row_count {
@@ -95,14 +100,14 @@ impl Table {
                 if usize::from(cell.col) != col || end > cols {
                     return None;
                 }
-                for (at, pos) in [(col, x), (end, x + i64::from(cell.width))] {
+                for (at, pos) in [(col, x), (end, x + i64::from(cell.width) + gap)] {
                     match bounds[at] {
                         Some(known) if (known - pos).abs() > 2 => return None,
                         Some(_) => {}
                         None => bounds[at] = Some(pos),
                     }
                 }
-                x += i64::from(cell.width);
+                x += i64::from(cell.width) + gap;
                 col = end;
             }
             if col != cols {
