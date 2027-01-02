@@ -206,6 +206,24 @@ fn note_run_boundaries(text_run: &TextRunNode, width: f64) -> Vec<f64> {
     text_run.replay_positions_for(&text_run.text).into_owned()
 }
 
+/// 글 없는 주석 문단에서 개체 앞이나 뒤에 세울 캐럿.
+struct NoteObjectCaret {
+    x: f64,
+    y: f64,
+    height: f64,
+    /// 개체 뒤 자리인가.
+    after: bool,
+}
+
+impl NoteObjectCaret {
+    fn into_json(self, page_num: u32) -> String {
+        format!(
+            "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
+            page_num, self.x, self.y, self.height
+        )
+    }
+}
+
 /// 표 셀 안 편집 캐럿과 IME 조합창이 공유하는 가시 경계다.
 ///
 /// TextRun의 실제 좌표가 고정 높이 셀 밖으로 이어져도 문서 모델의 offset은 보존한다.
@@ -7836,12 +7854,87 @@ impl DocumentCore {
             .sum()
     }
 
+    /// 글 없이 글자처럼 둔 개체만 있는 주석 문단에서 캐럿이 닿은 개체 가장자리. 그런 문단은 글줄을 그리지
+    /// 않거나(표) 개체 앞에만 그려, 글 런으로는 캐럿 자리를 알 수 없다. `path`는 주석 번호가 든 문단까지의 셀 경로다.
+    fn note_object_caret(
+        &self,
+        root: &crate::renderer::render_tree::RenderNode,
+        (section_idx, host): (usize, usize),
+        path: &[(usize, usize, usize)],
+        note_control: usize,
+        note_para_idx: usize,
+        char_offset: usize,
+    ) -> Option<NoteObjectCaret> {
+        use crate::renderer::render_tree::{doc_path_for_node, RenderNode};
+        use crate::renderer::{hwpunit_to_px, DEFAULT_DPI};
+
+        fn find<'a>(node: &'a RenderNode, address: &[u32]) -> Option<&'a RenderNode> {
+            if doc_path_for_node(node).is_some_and(|path| path == address) {
+                return Some(node);
+            }
+            node.children.iter().find_map(|child| find(child, address))
+        }
+
+        let owner = self.resolve_control_para(section_idx, host, path).ok()?;
+        let paragraphs = match owner.controls.get(note_control)? {
+            Control::Footnote(note) => &note.paragraphs,
+            Control::Endnote(note) => &note.paragraphs,
+            _ => return None,
+        };
+        let para = paragraphs.get(note_para_idx)?;
+        if !para.text.is_empty() {
+            return None;
+        }
+        let positions = find_logical_control_positions(para);
+        let objects = || {
+            (0..para.controls.len()).filter(|&i| is_treat_as_char_object_control(&para.controls[i]))
+        };
+        let (index, after) = match objects()
+            .filter(|&i| positions[i] < char_offset)
+            .next_back()
+        {
+            Some(index) => (index, true),
+            None => (objects().next()?, false),
+        };
+        let mut address = vec![section_idx as u32, host as u32];
+        for &(control, cell, cell_para) in path.iter().chain([&(note_control, 0, note_para_idx)]) {
+            address.extend([control as u32, cell as u32, cell_para as u32]);
+        }
+        let px = |hwpunit: i32| hwpunit_to_px(hwpunit, DEFAULT_DPI);
+        let (margin_top, margin_bottom) = match &para.controls[index] {
+            // 표 노드의 경로는 표 자신으로 끝난다.
+            Control::Table(table) => {
+                address.extend([index as u32, 0, 0]);
+                (table.outer_margin_top, table.outer_margin_bottom)
+            }
+            _ => (0, 0),
+        };
+        address.push(index as u32);
+        let bbox = &find(root, &address)?.bbox;
+        // 본문의 글자처럼 둔 표와 같이 바깥 여백까지의 높이 85%에 글줄을 세운다.
+        let top = bbox.y - px(margin_top.into());
+        let height = bbox.height + px(i32::from(margin_top) + i32::from(margin_bottom));
+        let shape = self
+            .document
+            .doc_info
+            .char_shapes
+            .get(para.char_shape_id_at(0)? as usize)?;
+        let font_size = px(shape.base_size);
+        Some(NoteObjectCaret {
+            x: bbox.x + if after { bbox.width } else { 0.0 },
+            y: top + height * 0.85 - font_size * 0.8,
+            height: font_size,
+            after,
+        })
+    }
+
     fn cursor_rect_for_render_paragraph(
         &self,
         page_num: u32,
         section_idx: usize,
         para_idx: usize,
         char_offset: usize,
+        object: impl Fn(&crate::renderer::render_tree::RenderNode) -> Option<NoteObjectCaret>,
     ) -> Result<Option<String>, HwpError> {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
@@ -7900,7 +7993,7 @@ impl DocumentCore {
                 })
         });
         if runs.is_empty() {
-            return Ok(None);
+            return Ok(object(&tree.root).map(|caret| caret.into_json(page_num)));
         }
 
         for run in &runs {
@@ -7928,6 +8021,9 @@ impl DocumentCore {
         } else {
             last.bbox_x
         };
+        let cursor_x = object(&tree.root)
+            .filter(|caret| caret.after)
+            .map_or(cursor_x, |caret| caret.x);
         let ascent = last.font_size * 0.8;
         let cursor_y = last.bbox_y + last.baseline - ascent;
         Ok(Some(format!(
@@ -8205,6 +8301,16 @@ impl DocumentCore {
                     render_section_idx,
                     virtual_para_idx,
                     render_char_offset,
+                    |root| {
+                        self.note_object_caret(
+                            root,
+                            (section_idx, para_idx),
+                            &[],
+                            control_idx,
+                            note_para_idx,
+                            char_offset,
+                        )
+                    },
                 )?
                 .ok_or_else(|| {
                     HwpError::RenderError("미주 커서 위치를 찾을 수 없습니다".to_string())
@@ -8267,6 +8373,16 @@ impl DocumentCore {
             render_section_idx,
             virtual_para_idx,
             render_char_offset,
+            |root| {
+                self.note_object_caret(
+                    root,
+                    (section_idx, parent_para_idx),
+                    path,
+                    control_idx,
+                    note_para_idx,
+                    char_offset,
+                )
+            },
         )?
         .ok_or_else(|| HwpError::RenderError("미주 커서 위치를 찾을 수 없습니다".to_string()))
     }
@@ -8406,7 +8522,22 @@ impl DocumentCore {
             collect_cursor_runs(fn_node, footnote_index, marker_para, &mut runs);
         }
 
+        let object = || {
+            let (page, _, _) = self.find_page(page_num).ok()?;
+            let (host, path, control) = page.footnotes.get(footnote_index)?.source.note_owner();
+            self.note_object_caret(
+                &tree.root,
+                (page.section_index, host),
+                &path,
+                control,
+                fn_para_idx,
+                char_offset,
+            )
+        };
         if runs.is_empty() {
+            if let Some(caret) = object() {
+                return Ok(caret.into_json(page_num));
+            }
             // 폴백: 번호 TextRun(char_start=None) 뒤의 위치를 찾기
             // 번호 run은 section_index=footnote_index, para_index=marker_para, char_start=None
             fn find_number_run_end(
@@ -8476,6 +8607,9 @@ impl DocumentCore {
         } else {
             last.bbox_x
         };
+        let cursor_x = object()
+            .filter(|caret| caret.after)
+            .map_or(cursor_x, |caret| caret.x);
         let ascent = last.font_size * 0.8;
         let cursor_y = last.bbox_y + last.baseline - ascent;
         Ok(format!(
