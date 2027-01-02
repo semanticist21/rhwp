@@ -127,6 +127,15 @@ pub(crate) fn states_first_piece(table: &Table) -> bool {
             > i64::from(table.common.height) + i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU)
 }
 
+/// 적힌 높이가 쪽 끝을 넘는 행을 자르는 표인가. 첫 쪽 조각의 높이를 적어 둔 표와, 저장하면 그렇게 적힐 편집한 표다.
+pub(crate) fn cuts_rows_at_page_end(table: &Table) -> bool {
+    let edited = table.loaded_frame.is_none()
+        && states_heights(table)
+        && !table.common.treat_as_char
+        && table.layout_page_break() == TablePageBreak::RowBreak;
+    edited || states_first_piece(table)
+}
+
 fn px(height: i64, dpi: f64) -> f64 {
     height as f64 * dpi / HWPUNIT_PER_INCH
 }

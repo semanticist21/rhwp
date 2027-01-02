@@ -280,6 +280,8 @@ pub(in crate::renderer::typeset) fn ordinary_band_row_shape(
 /// = 1506px: 한/글 인쇄 57.3 · 867.8 · 581.0px 로 세 쪽에 걸쳐 그린다).
 /// 칸 그림이 이 쪽에 남은 높이(`rest`) 안에 다 들어가면 같은 띠에서 자른다(한/글 12.30도
 /// 그런 칸에 그림을 넣으면 표를 쪽 아래에서 자르고 남은 띠를 다음 쪽으로 잇는다).
+/// 새 쪽에 들어가는 행도 표 높이가 첫 쪽 조각이면 같다. 한컴이 저장한 표(aift 표 높이 8464, 칸 11753)의 다음 문단은
+/// 나머지 3289 아래에서 시작한다. 그런 표는 `rest`보다 큰 행만 본다(`f64::MAX`는 이미 자른 행을 묻는 것이다).
 pub(in crate::renderer::typeset) fn declared_row_exceeds_page(
     table: &crate::model::table::Table,
     row: usize,
@@ -314,7 +316,12 @@ pub(in crate::renderer::typeset) fn declared_row_exceeds_page(
         .iter()
         .filter(|cell| cell.row as usize == row)
         .all(|cell| cell.row_span == 1 && cell.height < 0x8000_0000)
-        && declared_row_height_px(table, row, dpi) > fresh_budget + 0.5
+        && {
+            let declared = declared_row_height_px(table, row, dpi);
+            declared > fresh_budget + 0.5
+                || (declared > rest || rest == f64::MAX)
+                    && crate::document_core::table_height::cuts_rows_at_page_end(table)
+        }
 }
 
 /// 행의 선언 높이 — 이 행에서 시작해 이 행에서 끝나는 칸의 저장 높이 중 최댓값(px).
