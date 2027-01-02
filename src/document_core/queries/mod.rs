@@ -1,5 +1,5 @@
 mod body_page_fields;
-mod bookmark_query;
+pub(in crate::document_core) mod bookmark_query;
 mod column_zone_reflow;
 pub(crate) use bookmark_query::index_mark_keys;
 pub use bookmark_query::{parse_bookmark_place, BookmarkHeaderFooter, BookmarkPlace};

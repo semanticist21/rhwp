@@ -6,6 +6,7 @@ use super::super::helpers::{
     logical_to_text_offset, utf16_pos_to_char_idx,
 };
 use super::text_editing::logical_boundary;
+use crate::document_core::hyperlink_spans::{divide_links, drop_cut_links, opened_link};
 use crate::document_core::{ClipboardData, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::{AutoNumberType, Control, FieldType};
@@ -525,6 +526,7 @@ fn clip_paragraph_text_range_for_clipboard(
     source: &Paragraph,
     start_char_offset: usize,
     end_char_offset: usize,
+    continues: bool,
 ) -> Paragraph {
     // 글자 위치 경계는 시작 자리의 개체를 담고, 끝이 문단 끝이면 뒤에 붙은 개체도 담는다.
     let end_after_control = end_char_offset >= source.text.chars().count();
@@ -533,7 +535,7 @@ fn clip_paragraph_text_range_for_clipboard(
         (start_char_offset, 0),
         (end_char_offset, passed_objects(end_after_control)),
         false,
-        (true, true),
+        (true, !continues),
     )
 }
 
@@ -624,8 +626,12 @@ fn clip_caret_range(
     if !(end >= text_len && end_passed == ALL_OBJECTS) {
         let _ = clipped.split_fragment(end_logical);
     }
+    // 다음 문단으로 이어지는 범위는 여러 문단 링크의 시작을 담는다. 끝이 범위 밖이면 `drop_cut_links`가 뺀다.
+    let opens_link =
+        |para: &Paragraph, index: usize| !edges.1 && opened_link(para, index).is_some();
     let inside_field = |para: &Paragraph, index: usize| match para.controls.get(index) {
         Some(Control::Field(field)) if !logical || field.is_memo() => true,
+        Some(Control::Field(_)) if opens_link(para, index) => true,
         Some(Control::Field(_)) => para.field_ranges.iter().any(|range| {
             range.control_idx == index
                 && inside_fields.contains(&(range.start_char_idx, range.end_char_idx))
@@ -642,6 +648,9 @@ fn clip_caret_range(
     let control_positions = clamped_control_positions(&clipped);
     let slot_ranks: Vec<usize> = (0..clipped.controls.len())
         .map(|idx| split_slot_rank(&clipped, &control_positions, idx))
+        .collect();
+    let opening_links: Vec<bool> = (0..clipped.controls.len())
+        .map(|index| opens_link(&clipped, index))
         .collect();
     let old_controls = clipped.controls.clone();
     let old_records = clipped.ctrl_data_records.clone();
@@ -664,10 +673,12 @@ fn clip_caret_range(
     }
 
     for (idx, ctrl) in old_controls.iter().enumerate() {
+        let link = opening_links[idx];
         if matches!(
             ctrl,
             Control::SectionDef(_) | Control::ColumnDef(_) | Control::Field(_)
-        ) {
+        ) && !link
+        {
             continue;
         }
         let pos = control_positions.get(idx).copied().unwrap_or(text_len);
@@ -676,6 +687,7 @@ fn clip_caret_range(
         // 지우기(`mark_inside`)처럼 순위로 견준다. 그 밖의 컨트롤은 글자 자리 경계에서만.
         let at_start = if Paragraph::is_split_movable_control(ctrl)
             || matches!(ctrl, Control::Bookmark(_) | Control::HiddenComment(_))
+            || link
         {
             slot_ranks[idx] >= start_passed
         } else {
@@ -945,7 +957,7 @@ impl DocumentCore {
                 (false, false),
             ));
         }
-        Ok(self.store_clipboard(selected, true))
+        self.store_clipboard(selected, true)
     }
 
     fn copy_logical_range(
@@ -1044,7 +1056,7 @@ impl DocumentCore {
                     ));
                 }
             }
-            return Ok(self.store_clipboard(selected, for_table));
+            return self.store_clipboard(selected, for_table);
         }
         // 지우기와 같은 경계다. 문단 끝에 붙은 개체(글자처럼 취급하지 않는 도형·그림·표 등)는 논리
         // 오프셋에 칸이 없어 경계 규칙이 담을지 정한다.
@@ -1150,7 +1162,7 @@ impl DocumentCore {
                 strip_header_footer_definitions(para);
             }
         }
-        Ok(self.store_clipboard(clip_paragraphs, for_table))
+        self.store_clipboard(clip_paragraphs, for_table)
     }
 
     /// 붙일 조각. 복사한 글의 변경 기록이 문서에 아직 있으면 지운 글과 기록을 빼고 보이는 글만 붙인다. 함께 붙이면
@@ -1182,7 +1194,7 @@ impl DocumentCore {
         &mut self,
         mut clip_paragraphs: Vec<Paragraph>,
         moves_history: bool,
-    ) -> String {
+    ) -> Result<String, HwpError> {
         // 구조적 컨트롤(SectionDef, ColumnDef 등) 제거 — 텍스트 복사에 불필요. 한컴 12.30처럼 둘째 문단부터의
         // 다단 설정 나누기(구역 정의 없는 단 정의)는 글과 함께 옮긴다. 첫 문단의 정의는 붙일 자리의 것을 쓴다.
         for (index, para) in clip_paragraphs.iter_mut().enumerate() {
@@ -1190,6 +1202,14 @@ impl DocumentCore {
                 continue;
             }
             strip_structural_controls_for_text_clipboard(para);
+        }
+        drop_cut_links(&mut clip_paragraphs);
+        // 표로 옮길 글은 문단마다 다른 칸에 들어가므로 링크도 문단마다 나눈다.
+        if moves_history {
+            let mut next_id = self.next_click_here_field_id();
+            for at in 1..clip_paragraphs.len() {
+                divide_links(&mut clip_paragraphs, at, &mut next_id)?;
+            }
         }
 
         // 플레인 텍스트 추출
@@ -1210,7 +1230,10 @@ impl DocumentCore {
             resources: None,
         });
 
-        super::super::helpers::json_ok_with(&format!("\"text\":\"{}\"", escaped))
+        Ok(super::super::helpers::json_ok_with(&format!(
+            "\"text\":\"{}\"",
+            escaped
+        )))
     }
 
     /// 표 셀 내부 선택 영역을 내부 클립보드에 복사한다.
@@ -1260,6 +1283,7 @@ impl DocumentCore {
                 &cell_paragraphs[start_cell_para_idx],
                 start_char_offset,
                 end_char_offset,
+                false,
             ));
         } else {
             let first_text_len = cell_paragraphs[start_cell_para_idx].text.chars().count();
@@ -1267,6 +1291,7 @@ impl DocumentCore {
                 &cell_paragraphs[start_cell_para_idx],
                 start_char_offset,
                 first_text_len,
+                true,
             ));
 
             for i in (start_cell_para_idx + 1)..end_cell_para_idx {
@@ -1277,34 +1302,11 @@ impl DocumentCore {
                 &cell_paragraphs[end_cell_para_idx],
                 0,
                 end_char_offset,
+                false,
             ));
         }
 
-        for para in &mut clip_paragraphs {
-            strip_structural_controls_for_text_clipboard(para);
-        }
-
-        let plain_text: String = clip_paragraphs
-            .iter()
-            .map(|p| p.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let escaped = super::super::helpers::json_escape(&plain_text);
-
-        self.clipboard = Some(ClipboardData {
-            paragraphs: clip_paragraphs,
-            plain_text: plain_text.clone(),
-            copied_table_text_reflowed: false,
-            from_other_document: false,
-            moves_history: false,
-            resources: None,
-        });
-
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"text\":\"{}\"",
-            escaped
-        )))
+        self.store_clipboard(clip_paragraphs, false)
     }
 
     /// 전체 cellPath가 가리키는 중첩 셀의 선택 영역을 내부 클립보드에 복사한다(#4272).
@@ -1342,31 +1344,15 @@ impl DocumentCore {
             } else {
                 para.text.chars().count()
             };
-            clip_paragraphs.push(clip_paragraph_text_range_for_clipboard(para, start, end));
+            clip_paragraphs.push(clip_paragraph_text_range_for_clipboard(
+                para,
+                start,
+                end,
+                cell_para_idx != end_cell_para_idx,
+            ));
         }
 
-        for para in &mut clip_paragraphs {
-            strip_structural_controls_for_text_clipboard(para);
-        }
-        let plain_text = clip_paragraphs
-            .iter()
-            .map(|para| para.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let escaped = super::super::helpers::json_escape(&plain_text);
-        self.clipboard = Some(ClipboardData {
-            paragraphs: clip_paragraphs,
-            plain_text,
-            copied_table_text_reflowed: false,
-            from_other_document: false,
-            moves_history: false,
-            resources: None,
-        });
-
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"text\":\"{}\"",
-            escaped
-        )))
+        self.store_clipboard(clip_paragraphs, false)
     }
 
     /// cellPath가 가리키는 셀의 논리 캐럿(글자와 글자처럼 취급한 개체가 한 칸씩) 범위를 내부
@@ -1441,7 +1427,7 @@ impl DocumentCore {
                 ),
             ));
         }
-        Ok(self.store_clipboard(clip_paragraphs, false))
+        self.store_clipboard(clip_paragraphs, false)
     }
 
     /// 컨트롤 객체(표, 이미지, 도형)를 내부 클립보드에 복사한다.

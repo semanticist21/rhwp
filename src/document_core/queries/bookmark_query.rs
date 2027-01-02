@@ -1148,6 +1148,18 @@ fn crosses(
     !(apart || outer || inner)
 }
 
+/// `para` 문단의 `start..end` 글자가 여러 문단에 걸친 필드의 한쪽 끝만 덮는가.
+pub(in crate::document_core) fn cuts_spanning_field(
+    paragraphs: &[Paragraph],
+    para: usize,
+    start: usize,
+    end: usize,
+) -> bool {
+    field_spans(paragraphs, false)
+        .into_iter()
+        .any(|span| span.0 .0 != span.1 .0 && crosses(span, ((para, start), (para, end))))
+}
+
 /// 캐럿이 지나온 개체 수가 주어지면 그 다음 개체 앞에 둔다. 글자 좌표만 있으면 같은 자리 개체 뒤다.
 fn insert_point_bookmark(
     paragraph: &mut Paragraph,
