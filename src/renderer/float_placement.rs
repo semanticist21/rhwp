@@ -1387,6 +1387,8 @@ pub(crate) struct ReflowPictureCellFrame {
     /// 줄이 개체를 피한 자리를 이미 담고 있다. 그림은 앵커 문단에 놓고 줄은 자기 vpos 자리에 그린다.
     /// `pictures` 의 `y` 는 문단 첫 줄이 아닌 앵커 줄에 걸린 개체의 그 줄 위끝이다.
     pub rows_are_placed: bool,
+    /// 서로 겹쳐 쌓인 개체를 행 높이 규칙이 놓은 프레임이다. `pictures` 의 `y` 는 개체의 위끝이다.
+    pub stacked: bool,
 }
 
 impl ReflowPictureCellFrame {
@@ -1394,7 +1396,15 @@ impl ReflowPictureCellFrame {
     pub(crate) fn placed_anchor_top(&self, para: usize, control: usize) -> Option<f64> {
         self.pictures
             .iter()
-            .find(|&&(p, c, _)| self.rows_are_placed && (p, c) == (para, control))
+            .find(|&&(p, c, _)| self.rows_are_placed && !self.stacked && (p, c) == (para, control))
+            .map(|(_, _, rect)| rect.y)
+    }
+
+    /// 쌓인 칸에서 이 개체의 위끝.
+    pub(crate) fn stacked_top(&self, para: usize, control: usize) -> Option<f64> {
+        self.pictures
+            .iter()
+            .find(|&&(p, c, _)| self.stacked && (p, c) == (para, control))
             .map(|(_, _, rect)| rect.y)
     }
 }
@@ -1407,6 +1417,16 @@ pub(crate) fn placed_area_rows_frame(
     dpi: f64,
 ) -> Option<ReflowPictureCellFrame> {
     cell_wrap_rows::frame(paragraphs, inner_width, styles, dpi)
+}
+
+/// 행 높이를 규칙으로 정한 표에서 개체가 겹쳐 쌓인 칸의 배치 프레임.
+pub(crate) fn stacked_cell_frame(
+    table: &Table,
+    cell: &crate::model::table::Cell,
+    styles: &super::style_resolver::ResolvedStyleSet,
+    dpi: f64,
+) -> Option<ReflowPictureCellFrame> {
+    cell_wrap_rows::stacked_frame(table, cell, styles, dpi)
 }
 
 struct ReflowPictureParagraphFrame {
@@ -1462,6 +1482,7 @@ pub(crate) fn reflow_picture_cell_frame(
         content_height,
         text_paragraph_offsets: None,
         rows_are_placed: false,
+        stacked: false,
         host_text: false,
     })
 }
@@ -1531,6 +1552,7 @@ fn reflow_picture_and_text_frame(
         content_height,
         text_paragraph_offsets: Some(text_paragraph_offsets),
         rows_are_placed: false,
+        stacked: false,
         host_text: false,
     })
 }
@@ -1678,6 +1700,7 @@ fn reflow_text_host_picture_frame(
         content_height,
         text_paragraph_offsets: Some(text_paragraph_offsets),
         rows_are_placed: false,
+        stacked: false,
         host_text: true,
     })
 }

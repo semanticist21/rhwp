@@ -217,6 +217,49 @@ pub(super) fn frame(
         content_height: hwpunit_to_px(content_end, dpi),
         text_paragraph_offsets: Some(origins),
         rows_are_placed: true,
+        stacked: false,
+        host_text: false,
+    })
+}
+
+/// 행 높이를 규칙으로 정한 표에서 개체가 겹쳐 쌓인 칸의 배치 프레임. 개체와 줄을 행 높이를 정한 자리에 둔다.
+pub(super) fn stacked_frame(
+    table: &crate::model::table::Table,
+    cell: &crate::model::table::Cell,
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    dpi: f64,
+) -> Option<ReflowPictureCellFrame> {
+    let stacked = crate::document_core::table_height::stacked_cell(table, cell)?;
+    let px = |hu: i64| hu as f64 * dpi / crate::renderer::HWPUNIT_PER_INCH;
+    let pictures = (stacked.tops.iter())
+        .map(|&(para, control, top)| {
+            let rect = super::LayoutRect {
+                x: 0.0,
+                y: px(top),
+                width: 0.0,
+                height: 0.0,
+            };
+            (para, control, rect)
+        })
+        .collect();
+    let origins = (cell.paragraphs.iter().enumerate())
+        .map(|(index, para)| {
+            let style = styles.para_styles.get(para.para_shape_id as usize);
+            let before = crate::renderer::cell_paragraph_spacing_before(
+                para,
+                index,
+                style.map_or(0.0, |style| style.spacing_before),
+            );
+            let first = para.line_segs.first()?;
+            Some(hwpunit_to_px(first.vertical_pos, dpi) - before)
+        })
+        .collect::<Option<Vec<f64>>>()?;
+    Some(ReflowPictureCellFrame {
+        pictures,
+        content_height: px(stacked.bottom),
+        text_paragraph_offsets: Some(origins),
+        rows_are_placed: true,
+        stacked: true,
         host_text: false,
     })
 }

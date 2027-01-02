@@ -2619,6 +2619,7 @@ struct HorizontalCellVars {
     /// [Task #2211] 저장 LINE_SEG 흐름이 자체 스택 합보다 압축된 셀 —
     /// 문단 배치를 저장 vpos 스냅으로 강제한다 (valign 무관).
     trust_stored_cell_flow: bool,
+    reflow_picture_frame: Option<crate::renderer::float_placement::ReflowPictureCellFrame>,
     has_nested_table: bool,
     section_index: usize,
     outline_numbering_id: u16,
@@ -8568,6 +8569,25 @@ impl LayoutEngine {
         )
     }
 
+    /// 개체가 겹쳐 쌓인 칸의 배치 프레임. 행 높이를 규칙으로 정한 표이고 그린 칸이 그 내용을 담을 때만 쓴다. `ruled`는 표마다
+    /// 한 번만 셈한다.
+    pub(super) fn stacked_cell_frame(
+        &self,
+        table: &crate::model::table::Table,
+        cell: &crate::model::table::Cell,
+        styles: &ResolvedStyleSet,
+        inner_height: f64,
+        ruled: &std::cell::OnceCell<bool>,
+    ) -> Option<crate::renderer::float_placement::ReflowPictureCellFrame> {
+        crate::renderer::float_placement::stacked_cell_frame(table, cell, styles, self.dpi)
+            .filter(|frame| frame.content_height <= inner_height + 0.5)
+            .filter(|_| {
+                *ruled.get_or_init(|| {
+                    crate::document_core::table_height::rule_rows_px(table, self.dpi).is_some()
+                })
+            })
+    }
+
     fn layout_horizontal_cell_paragraphs(
         &self,
         tree: &mut PageLayoutContext,
@@ -8610,6 +8630,7 @@ impl LayoutEngine {
             use_top_vpos_anchor,
             upper_clip_line_reservation,
             trust_stored_cell_flow,
+            reflow_picture_frame,
             has_nested_table,
             section_index,
             outline_numbering_id,
@@ -8634,16 +8655,6 @@ impl LayoutEngine {
             .then(|| self.stored_inline_content_frame(cell, table))
             .flatten();
         let single_column_flow = self.stored_single_column_cell_flow(&cell.paragraphs);
-        let reflow_picture_frame = (row_filter.is_none() && !single_row_fragment)
-            .then(|| {
-                crate::renderer::float_placement::reflow_picture_cell_frame(
-                    cell,
-                    inner_width,
-                    styles,
-                    self.dpi,
-                )
-            })
-            .flatten();
         let placed_rows = reflow_picture_frame
             .as_ref()
             .filter(|frame| frame.rows_are_placed)
@@ -10790,6 +10801,10 @@ content_cell_y + pad_top + match cell.vertical_align {
                                 .map_or((pic_x, pic_y), |(_, _, rect)| {
                                     (inner_x + rect.x, text_y_start + rect.y)
                                 });
+                            let pic_y = reflow_picture_frame
+                                .as_ref()
+                                .and_then(|frame| frame.stacked_top(cp_idx, ctrl_idx))
+                                .map_or(pic_y, |top| text_y_start + top);
                             let pic_area = LayoutRect {
                                 x: pic_x,
                                 y: pic_y,
@@ -11148,6 +11163,13 @@ content_cell_y + pad_top + match cell.vertical_align {
                                 .and_then(|frame| frame.placed_anchor_top(cp_idx, ctrl_idx))
                             {
                                 text_y_start + top
+                            } else if let Some(top) = reflow_picture_frame
+                                .as_ref()
+                                .and_then(|frame| frame.stacked_top(cp_idx, ctrl_idx))
+                            {
+                                // 도형은 기준 자리에 제 세로 오프셋을 더한다.
+                                let offset = topbottom_flow_vertical_offset_hu(shape.common());
+                                text_y_start + top - hwpunit_to_px(offset, self.dpi)
                             } else if matches!(
                                 shape.common().vert_rel_to,
                                 crate::model::shape::VertRelTo::Para
@@ -12651,6 +12673,7 @@ content_cell_y + pad_top + match cell.vertical_align {
         nested_non_tac_cell_margin_compat: bool,
     ) {
         let mut independent_border_nodes: Vec<RenderNode> = Vec::new();
+        let ruled = std::cell::OnceCell::new();
         for (cell_idx, cell) in table.cells.iter().enumerate() {
             let c = cell.col as usize;
             let r = cell.row as usize;
@@ -13485,16 +13508,26 @@ content_cell_y + pad_top + match cell.vertical_align {
                 .filter(|frame| {
                     hwpunit_to_px(frame.content_height_hu, self.dpi) <= inner_height + 0.5
                 });
-            let reflow_picture_frame = (row_filter.is_none() && !single_row_fragment)
-                .then(|| {
-                    crate::renderer::float_placement::reflow_picture_cell_frame(
-                        source_cell,
-                        inner_width,
-                        styles,
-                        self.dpi,
-                    )
-                })
+            // 이 조각에 온전히 든 칸만 행 높이를 정한 자리에 쌓는다.
+            let whole_cell = !single_row_fragment
+                && row_filter.is_none_or(|(start, end)| {
+                    start <= r && r + usize::from(source_cell.row_span) <= end
+                });
+            let stacked_frame = whole_cell
+                .then(|| self.stacked_cell_frame(table, source_cell, styles, inner_height, &ruled))
                 .flatten();
+            let reflow_picture_frame =
+                (stacked_frame.is_none() && row_filter.is_none() && !single_row_fragment)
+                    .then(|| {
+                        crate::renderer::float_placement::reflow_picture_cell_frame(
+                            source_cell,
+                            inner_width,
+                            styles,
+                            self.dpi,
+                        )
+                    })
+                    .flatten()
+                    .or(stacked_frame);
             let total_content_height = reflow_picture_frame
                 .as_ref()
                 .map(|frame| frame.content_height)
@@ -13781,6 +13814,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                         use_top_vpos_anchor,
                         upper_clip_line_reservation: upper_page_clip_line_reservation,
                         trust_stored_cell_flow,
+                        reflow_picture_frame,
                         has_nested_table,
                         section_index,
                         outline_numbering_id,

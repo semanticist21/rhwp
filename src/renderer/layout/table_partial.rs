@@ -1159,6 +1159,7 @@ impl LayoutEngine {
             (is_continuation && !is_block_split && !start_cut_is_block && end_cut.is_empty())
                 .then(|| self.stored_wrapper_closing_height(table, start_cut, styles))
                 .flatten();
+        let ruled = std::cell::OnceCell::new();
         for (cell_idx, cell) in table.cells.iter().enumerate() {
             // [#4149] 프로브: 대상 셀만 방출. 셀 방출 루프는 셀-간 캐리가 없어
             // (실측 muts 0, 외부 sink = table_node 단일) 생략이 대상 셀 좌표를 바꾸지 않는다.
@@ -2233,10 +2234,16 @@ impl LayoutEngine {
                         || (frame.content_height <= inner_height + self.dpi / 7200.0
                             && owns_physical_rows)
                 });
+            // 이 조각에 온전히 든 칸의 겹쳐 쌓인 개체. 온전한 표와 같은 자리에 둔다.
+            let stacked_frame = (!windowed_composition && (cut_units.is_none() || whole_cell_cut))
+                .then(|| self.stacked_cell_frame(table, cell, styles, inner_height, &ruled))
+                .flatten();
             // [#4149] windowed 프로브: 아래에서 effective_align 이 Top 으로 확정되므로
             // (cell_was_split=true 사전 증명) total_content_height 는 미사용 — 0 고정.
             let total_content_height = if windowed_composition {
                 0.0
+            } else if let Some(frame) = &stacked_frame {
+                frame.content_height
             } else if let Some(frame) = &stored_picture_cut_frame {
                 frame.content_height
             } else if let Some(height) = atomic_suffix_content_height {
@@ -2923,6 +2930,16 @@ impl LayoutEngine {
                         + frame.paragraph_origin_offset_px(inner_height, effective_align, self.dpi)
                 })
                 .unwrap_or(text_y_start);
+            let text_y_start = stacked_frame.as_ref().map_or(text_y_start, |frame| {
+                let free = (align_inner_height - frame.content_height).max(0.0);
+                cell_y
+                    + pad_top
+                    + match cell.vertical_align {
+                        VerticalAlign::Top => 0.0,
+                        VerticalAlign::Center => free / 2.0,
+                        VerticalAlign::Bottom => free,
+                    }
+            });
 
             super::table_layout::unit_diagnostics::trace_alignment(
                 cell,
@@ -3708,6 +3725,11 @@ impl LayoutEngine {
 
                 // 인라인 이미지가 있는 문단: compose 전 위치를 저장
                 let paragraph_has_preceding_content = has_preceding_text;
+                if let Some(origins) =
+                    (stacked_frame.as_ref()).and_then(|frame| frame.text_paragraph_offsets.as_ref())
+                {
+                    para_y = text_y_start + origins[cp_idx];
+                }
                 if start_line < end_line {
                     if let Some(frame) = &stored_picture_cut_frame {
                         if let Some(line) = para.line_segs.get(start_line) {
@@ -4043,7 +4065,8 @@ impl LayoutEngine {
                         picture_closing_line.map(|(origin, _)| {
                             cell_y + pad_top + origin
                                 - hwpunit_to_px(para.line_segs[0].vertical_pos, self.dpi)
-                        }),
+                        })
+                        .or_else(|| stacked_frame.as_ref().map(|_| text_y_start)),
                         cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
                     );
                     if start_line == 0 && end_line > start_line {
@@ -5059,6 +5082,10 @@ cell_y + pad_top + match cell.vertical_align {
                                     let host_origin =
                                         self.cell_object_host_origin(&pic.common, pic_w);
                                     let (pic_x, pic_y) = host_origin.unwrap_or((pic_x, pic_y));
+                                    let pic_y = stacked_frame
+                                        .as_ref()
+                                        .and_then(|frame| frame.stacked_top(cp_idx, ctrl_idx))
+                                        .map_or(pic_y, |top| text_y_start + top);
                                     let pic_area = LayoutRect {
                                         x: pic_x,
                                         y: pic_y,
@@ -5218,7 +5245,15 @@ cell_y + pad_top + match cell.vertical_align {
                                     inline_x = shape_x - margin_left + occupied_width;
                                 } else {
                                     // 비인라인 도형: 기존 동작
-                                    let shape_anchor_y = if matches!(
+                                    let shape_anchor_y = if let Some(top) = stacked_frame
+                                        .as_ref()
+                                        .and_then(|frame| frame.stacked_top(cp_idx, ctrl_idx))
+                                    {
+                                        // 도형은 기준 자리에 제 세로 오프셋을 더한다.
+                                        let offset =
+                                            topbottom_flow_vertical_offset_hu(shape.common());
+                                        text_y_start + top - hwpunit_to_px(offset, self.dpi)
+                                    } else if matches!(
                                         shape.common().vert_rel_to,
                                         crate::model::shape::VertRelTo::Para
                                     ) {

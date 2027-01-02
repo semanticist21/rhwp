@@ -72,11 +72,12 @@ impl ObjectBox {
         self.bottom += by;
     }
 
-    /// 앞서 놓인 개체와 겹치면 그 아래 끝으로 내려간다. 위에 있는 개체부터 본다.
-    pub(crate) fn stack_below(&mut self, placed: &[Self]) {
+    /// 앞서 놓인 개체와 겹치면 그 아래 끝으로 내려간다. 위에 있는 개체부터 본다. 내려갔으면 true다.
+    pub(crate) fn stack_below(&mut self, placed: &[Self]) -> bool {
         if !self.stacks {
-            return;
+            return false;
         }
+        let top = self.top;
         let mut earlier: Vec<&Self> = placed.iter().filter(|earlier| earlier.stacks).collect();
         earlier.sort_by_key(|earlier| earlier.top);
         for earlier in earlier {
@@ -84,6 +85,7 @@ impl ObjectBox {
                 self.move_down(earlier.bottom - self.top);
             }
         }
+        self.top > top
     }
 
     pub(crate) fn beside(&self, left: i64, right: i64) -> bool {
@@ -102,7 +104,7 @@ pub(crate) fn draws_cell_border(common: &CommonObjAttr) -> bool {
 }
 
 /// 개체의 바깥 여백(왼쪽, 오른쪽, 위, 아래). 표는 제 자리에 적는다.
-fn outer_margin(control: &Control) -> Option<[i16; 4]> {
+pub(crate) fn outer_margin(control: &Control) -> Option<[i16; 4]> {
     if let Control::Table(table) = control {
         return Some([
             table.outer_margin_left,

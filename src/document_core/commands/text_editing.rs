@@ -867,6 +867,39 @@ pub(crate) fn next_cell_paragraph_top(
     dpi: f64,
     is_hwp3_variant: bool,
 ) -> Option<i32> {
+    let top = cell_paragraph_top(paragraphs, index, styles, dpi, is_hwp3_variant);
+    cell_paragraph_top_after(paragraphs, index, top, styles, dpi, is_hwp3_variant)
+}
+
+/// 앞 문단들이 정하는 칸 문단 `index`의 첫 줄 자리. 자리 차지 개체가 없는 문단의 끝은 제 줄만으로 정해지므로 그런 문단까지만
+/// 거슬러 올라갔다가 차례로 내려온다.
+fn cell_paragraph_top(
+    paragraphs: &[Paragraph],
+    index: usize,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) -> Option<i32> {
+    let known = (paragraphs.get(..index)?.iter())
+        .rposition(|para| cell_block_objects_bottom(para, 0).is_none());
+    let first = paragraphs.first()?;
+    let first = || paragraph_space_before(first, styles, dpi, is_hwp3_variant);
+    let mut top = known.is_none().then(first);
+    for before in known.unwrap_or(0)..index {
+        top = cell_paragraph_top_after(paragraphs, before, top, styles, dpi, is_hwp3_variant);
+    }
+    top
+}
+
+/// [`next_cell_paragraph_top`]과 같다. 문단 `index`의 첫 줄 자리 `top`을 이미 아는 곳에서 앞 문단을 다시 재지 않는다.
+fn cell_paragraph_top_after(
+    paragraphs: &[Paragraph],
+    index: usize,
+    top: Option<i32>,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) -> Option<i32> {
     let pair = paragraphs.get(index..=index + 1)?;
     let para = &pair[0];
     let (first, last) = (para.line_segs.first()?, para.line_segs.last()?);
@@ -876,15 +909,9 @@ pub(crate) fn next_cell_paragraph_top(
         .saturating_add(last.line_height)
         .saturating_add(last.line_spacing)
         .saturating_add(gap);
-    let style = styles.para_styles.get(para.para_shape_id as usize);
-    let before = crate::renderer::hwp3_variant_flow_spacing_before(
-        style.map_or(0.0, |style| style.spacing_before),
-        is_hwp3_variant,
-    );
-    let before = crate::renderer::px_to_hwpunit(before, dpi);
-    let own = (first.vertical_pos - before).max(0);
-    let pushed = objects_above_pushed_lines(paragraphs, index, styles, dpi, is_hwp3_variant);
-    let above = pushed.unwrap_or(own);
+    let before = paragraph_space_before(para, styles, dpi, is_hwp3_variant);
+    let pushed = top.and_then(|top| block_objects_origin(para, top, before));
+    let above = pushed.unwrap_or((first.vertical_pos - before).max(0));
     let mut objects = cell_block_objects_bottom(para, above);
     if pushed.is_none() && crate::renderer::float_placement::whitespace_follows_block_table(para) {
         // 표 뒤 공백은 글줄이라 표 아래에 따로 선다. 줄 자리가 아직 표 위에 있으면 그 줄만큼 더 내려간다.
@@ -909,28 +936,37 @@ pub(crate) fn objects_above_pushed_lines(
     is_hwp3_variant: bool,
 ) -> Option<i32> {
     let para = paragraphs.get(index)?;
-    let first = para.line_segs.first()?;
-    cell_block_objects_bottom(para, first.vertical_pos)?;
+    let before = paragraph_space_before(para, styles, dpi, is_hwp3_variant);
+    let top = cell_paragraph_top(paragraphs, index, styles, dpi, is_hwp3_variant)?;
+    block_objects_origin(para, top, before)
+}
+
+/// `top`에서 시작해야 할 문단의 첫 줄이 자리 차지 개체 아래에 있으면 그 개체를 재는 자리. 개체는 문단 위 간격 앞에 놓이고,
+/// 글은 그 간격과 개체 높이 가운데 큰 쪽만큼 내려간다. 그래서 간격을 빼지 않은 줄 자리와 견준다.
+fn block_objects_origin(para: &Paragraph, top: i32, before: i32) -> Option<i32> {
+    let first = para.line_segs.first()?.vertical_pos;
+    // 되감긴 줄 위에는 앞 문단이 없다.
+    let above = if top > first + 2 {
+        0
+    } else {
+        (top - before).clamp(0, (first - before).max(0))
+    };
+    (cell_block_objects_bottom(para, above)? <= first).then_some(above)
+}
+
+/// 문단 위 간격(HWPUNIT).
+fn paragraph_space_before(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) -> i32 {
     let style = styles.para_styles.get(para.para_shape_id as usize);
     let before = crate::renderer::hwp3_variant_flow_spacing_before(
         style.map_or(0.0, |style| style.spacing_before),
         is_hwp3_variant,
     );
-    let before = crate::renderer::px_to_hwpunit(before, dpi);
-    let own = (first.vertical_pos - before).max(0);
-    let above = match index.checked_sub(1) {
-        Some(previous) => {
-            next_cell_paragraph_top(paragraphs, previous, styles, dpi, is_hwp3_variant)?
-        }
-        None => before,
-    };
-    // 되감긴 줄 위에는 앞 문단이 없다.
-    let above = if above > first.vertical_pos + 2 {
-        0
-    } else {
-        (above - before).clamp(0, own)
-    };
-    (cell_block_objects_bottom(para, above)? <= own).then_some(above)
+    crate::renderer::px_to_hwpunit(before, dpi)
 }
 
 /// `above`에서 잰 칸 문단의 자리 차지 개체의 아래 끝.
@@ -1017,21 +1053,15 @@ pub(super) fn wrap_area_text_around_objects(
         .map(|para| para.layout_float_band)
         .collect();
     let (mut wrapped, mut below, mut index) = (false, None, 0);
+    // 앞 문단들이 정한 자리. 한컴 12.30은 칸 첫 문단의 위 간격도 둔다(간격 1000 → `vertpos=1000`).
+    let mut flow_top = cell_paragraph_top(paragraphs, 0, styles, dpi, is_hwp3_variant);
+    let mut placed = 0;
     while index < paragraphs.len() {
-        let top = below.take().unwrap_or_else(|| {
-            let Some(previous) = index.checked_sub(1) else {
-                // 한컴 12.30은 칸 첫 문단의 위 간격도 둔다(간격 1000 → `vertpos=1000`).
-                let style = styles.para_styles.get(paragraphs[0].para_shape_id as usize);
-                return crate::renderer::px_to_hwpunit(
-                    crate::renderer::hwp3_variant_flow_spacing_before(
-                        style.map_or(0.0, |style| style.spacing_before),
-                        is_hwp3_variant,
-                    ),
-                    dpi,
-                );
-            };
-            next_cell_paragraph_top(paragraphs, previous, styles, dpi, is_hwp3_variant).unwrap_or(0)
-        });
+        for done in std::mem::replace(&mut placed, index)..index {
+            flow_top =
+                cell_paragraph_top_after(paragraphs, done, flow_top, styles, dpi, is_hwp3_variant);
+        }
+        let top = below.take().or(flow_top).unwrap_or(0);
         let last = index + 1 == paragraphs.len();
         let host = paragraphs[index].controls.iter().any(wraps_cell_text)
             && (!last || has_flow(&paragraphs[index]));
@@ -1237,9 +1267,9 @@ pub(crate) fn apply_cell_vpos_ladder(
         return;
     }
 
+    let mut top = cell_paragraph_top(paragraphs, start_para, styles, dpi, is_hwp3_variant);
     let mut next_vpos = if start_para > 0 {
-        next_cell_paragraph_top(paragraphs, start_para - 1, styles, dpi, is_hwp3_variant)
-            .unwrap_or(0)
+        top.unwrap_or(0)
     } else {
         paragraphs[0]
             .line_segs
@@ -1252,10 +1282,11 @@ pub(crate) fn apply_cell_vpos_ladder(
         shift_paragraph_vpos_origin(&mut paragraphs[para_idx], next_vpos);
         if let Some(pair) = paragraphs.get(para_idx..=para_idx + 1) {
             // 줄이 없는 문단은 간격만 차지한다.
-            next_vpos = next_cell_paragraph_top(paragraphs, para_idx, styles, dpi, is_hwp3_variant)
-                .unwrap_or_else(|| {
-                    next_vpos + cell_paragraph_gap(pair, styles, dpi, is_hwp3_variant)
-                });
+            let gap = cell_paragraph_gap(pair, styles, dpi, is_hwp3_variant);
+            next_vpos =
+                cell_paragraph_top_after(paragraphs, para_idx, top, styles, dpi, is_hwp3_variant)
+                    .unwrap_or(next_vpos + gap);
+            top = Some(next_vpos);
         }
     }
 }

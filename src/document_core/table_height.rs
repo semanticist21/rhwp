@@ -20,7 +20,8 @@ use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{Caption, CaptionDirection, ShapeObject};
 use crate::model::table::{Cell, Table, TablePageBreak};
-use crate::renderer::cell_object_box::ObjectBox;
+use crate::model::Padding;
+use crate::renderer::cell_object_box::{outer_margin, ObjectBox};
 use crate::renderer::composer::{
     caption_height_px_in_context, inline_control_occupied_size_hwp, reflow_line_segs,
 };
@@ -191,17 +192,64 @@ pub(crate) fn cell_height(table: &Table, cell: &Cell) -> i64 {
     if cell.text_direction != 0 {
         return declared;
     }
-    // 음수 여백도 적힌 대로 센다.
-    let padding = if cell.apply_inner_margin {
+    let padding = padding(table, cell);
+    let need = content_bottom(
+        &cell.paragraphs,
+        inner_width(table, cell),
+        cuts_cells(table),
+        |_, _, _, _| {},
+    ) + i64::from(padding.top)
+        + i64::from(padding.bottom);
+    declared.max(need)
+}
+
+/// 칸의 안 여백. 음수 여백도 적힌 대로 센다.
+fn padding<'a>(table: &'a Table, cell: &'a Cell) -> &'a Padding {
+    if cell.apply_inner_margin {
         &cell.padding
     } else {
         &table.padding
-    };
-    let width = i64::from(cell.width) - i64::from(padding.left) - i64::from(padding.right);
-    let need = content_bottom(&cell.paragraphs, width, cuts_cells(table))
-        + i64::from(padding.top)
-        + i64::from(padding.bottom);
-    declared.max(need)
+    }
+}
+
+fn inner_width(table: &Table, cell: &Cell) -> i64 {
+    let padding = padding(table, cell);
+    i64::from(cell.width) - i64::from(padding.left) - i64::from(padding.right)
+}
+
+/// 칸 높이를 정한 규칙이 개체를 쌓은 자리. 서로 겹쳐 아래로 내려간 개체가 있는 칸만 낸다. 행 높이를 규칙으로 정한
+/// 표([`rule_rows_px`])는 그 개체를 이 자리에 그려야 행 안에 들고 서로 가리지 않는다.
+pub(crate) fn stacked_cell(table: &Table, cell: &Cell) -> Option<StackedCell> {
+    let stacking = (cell.paragraphs.iter().flat_map(|para| &para.controls))
+        .filter(|control| ObjectBox::new(control, 0).is_some_and(|object| object.stacks))
+        .count();
+    if stacking < 2 || cell.text_direction != 0 {
+        return None;
+    }
+    let (mut moved, mut tops) = (false, Vec::new());
+    let width = inner_width(table, cell);
+    let bottom = content_bottom(
+        &cell.paragraphs,
+        width,
+        false,
+        |para, control, object, down| {
+            moved |= down;
+            let margin = outer_margin(&cell.paragraphs[para].controls[control]);
+            tops.push((
+                para,
+                control,
+                object.top + margin.map_or(0, |margin| margin[2].into()),
+            ));
+        },
+    );
+    moved.then_some(StackedCell { tops, bottom })
+}
+
+/// 쌓인 개체의 자리와 내용의 아래 끝(칸 안쪽 위에서 잰 HWPUNIT).
+pub(crate) struct StackedCell {
+    /// (문단, 컨트롤, 바깥 여백 아래에서 시작하는 개체의 위 끝).
+    pub(crate) tops: Vec<(usize, usize, i64)>,
+    pub(crate) bottom: i64,
 }
 
 /// 칸을 쪽 사이에서 나눌 수 있는 표인가.
@@ -210,12 +258,18 @@ fn cuts_cells(table: &Table) -> bool {
 }
 
 /// 칸 위에서 잰 내용의 아래 끝. 글줄의 끝과, 문단에 붙어 칸 안에 놓이는 개체 상자의 끝 가운데 가장 아래다. 행을 쪽에서
-/// 자르는 표(`cut`)의 칸은 쪽마다 줄 자리를 0에서 다시 세므로 조각의 높이를 더한다.
-fn content_bottom(paragraphs: &[Paragraph], width: i64, cut: bool) -> i64 {
+/// 자르는 표(`cut`)의 칸은 쪽마다 줄 자리를 0에서 다시 세므로 조각의 높이를 더한다. 놓은 개체마다 `placed_at`에 문단,
+/// 컨트롤, 상자와 앞 개체에 밀려 내려갔는지를 알린다.
+fn content_bottom(
+    paragraphs: &[Paragraph],
+    width: i64,
+    cut: bool,
+    mut placed_at: impl FnMut(usize, usize, &ObjectBox, bool),
+) -> i64 {
     let (mut before, mut bottom, mut above) = (0, 0, 0);
     let mut last: Option<&LineSeg> = None;
     let mut placed: Vec<ObjectBox> = Vec::new();
-    for para in paragraphs {
+    for (para_index, para) in paragraphs.iter().enumerate() {
         let first = para.line_segs.first();
         if first.is_some_and(|first| i64::from(first.vertical_pos) < above) {
             // 줄 자리가 되감기면 다음 쪽에 놓인 조각이다. 앞 쪽 개체와는 겹치지 않는다.
@@ -235,7 +289,8 @@ fn content_bottom(paragraphs: &[Paragraph], width: i64, cut: bool) -> i64 {
                 continue;
             };
             object.move_down(anchor_top(para, index, above, &object));
-            object.stack_below(&placed);
+            let down = object.stack_below(&placed);
+            placed_at(para_index, index, &object, down);
             bottom = bottom.max(object.bottom);
             placed.push(object);
         }
