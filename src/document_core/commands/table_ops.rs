@@ -314,19 +314,16 @@ impl DocumentCore {
         col_idx: u16,
         right: bool,
     ) -> Result<String, HwpError> {
-        let path = [(control_idx, 0, 0)];
-        let measurer = self.table_content_measurer();
-        let heights = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
         let edit = super::border_paint_structure::StructureEdit::InsertColumn(col_idx, right);
         let (row_count, col_count) =
             self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
         // 새 칸에 걸친 병합 셀은 넓어진다. 한글 2024는 그 글을 새 너비로 다시 짜고 줄이 준 만큼 표를 낮춘다.
-        let reflow = super::table_path_ops::Reflow::Lines(edit);
-        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-        if !Self::reflow_targets(table, reflow).is_empty() {
-            self.reflow_body_cells(section_idx, parent_para_idx, control_idx, reflow);
-            self.settle_path_heights(section_idx, parent_para_idx, &path, &measurer, &heights);
-        }
+        self.reflow_body_cells(
+            section_idx,
+            parent_para_idx,
+            control_idx,
+            super::table_path_ops::Reflow::Lines(edit),
+        );
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_cell_host(section_idx, parent_para_idx);
