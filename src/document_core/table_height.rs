@@ -118,13 +118,13 @@ pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64
     }
 }
 
-/// 표에 첫 쪽 조각의 높이만 적혀 있는가. 규칙으로 정한 높이가 그보다 크면 쪽에서 자른 표다. 칸 높이는 그대로 두고 그림이나
-/// 글이 자란 표도 그렇다.
+/// 표에 첫 쪽 조각의 높이만 적혀 있는가. 칸에 적힌 높이의 합이 그보다 크면 쪽에서 자른 표다.
 pub(crate) fn states_first_piece(table: &Table) -> bool {
+    let declared = rows_of(table, |cell| cell.height.into());
     states_heights(table)
         && !table.common.treat_as_char
         && table.layout_page_break() == TablePageBreak::RowBreak
-        && table_height(table)
+        && sum(table, &declared)
             > i64::from(table.common.height) + i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU)
 }
 
