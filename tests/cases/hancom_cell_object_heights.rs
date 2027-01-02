@@ -410,3 +410,35 @@ fn a_cell_table_without_the_page_limit_stands_at_the_body_paragraph() {
         }
     }
 }
+
+/// 그림 문단이 많은 칸의 글 한 자는 문단 수에 비례하는 시간만 쓴다. 문단마다 앞 문단을 처음부터 다시 훑으면 문단이 여덟
+/// 배일 때 예순네 배가 된다.
+#[test]
+fn typing_in_a_cell_of_many_pictures_grows_with_the_paragraphs() {
+    let typing = |count: usize| {
+        let (mut doc, para, control) = table("가");
+        let path = [(control, 0, 0)];
+        doc.insert_picture_in_cell_native(
+            0, para, 0, &path, &PNG, 3000, 1500, 1, 1, "png", "", None, None,
+        )
+        .expect("그림 넣기");
+        let object = Object::parse("TOP_AND_BOTTOM 1 0 PARA PARA 0 0 0 0 3000 1500 0 0");
+        set(&mut doc, (para, control), 0, &object);
+        let body = &mut doc.document_mut().sections[0].paragraphs[para];
+        let Control::Table(table) = &mut body.controls[control] else {
+            unreachable!();
+        };
+        let paragraphs = &mut table.cells[0].paragraphs;
+        *paragraphs = vec![paragraphs[0].clone(); count];
+        let mut type_one = || {
+            let start = std::time::Instant::now();
+            doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "나")
+                .expect("글 넣기");
+            start.elapsed()
+        };
+        type_one();
+        (0..3).map(|_| type_one()).min().expect("세 번")
+    };
+    let (few, many) = (typing(100), typing(800));
+    assert!(many < few * 24, "100개 {few:?}, 800개 {many:?}");
+}
