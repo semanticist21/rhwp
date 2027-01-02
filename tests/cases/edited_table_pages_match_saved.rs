@@ -591,6 +591,13 @@ fn an_edited_table_is_cut_where_its_saved_file_is_cut() {
             1,
             "합치기",
         ),
+        // 칸 높이는 그대로인데 그림으로 자라 첫 쪽 조각의 높이만 적힌 표.
+        (
+            "samples/pr9042/nested-tail-single-line-hancom.hwp",
+            (0, 3),
+            1,
+            "그림",
+        ),
         (ORDER, (2, 0), 5, "12000"),
         (ORDER, (2, 1), 5, "80000"),
         (
@@ -619,6 +626,23 @@ fn an_edited_table_is_cut_where_its_saved_file_is_cut() {
                     core.split_paragraph_in_cell_native(0, para, control, cell, 0, 0, None)
                         .unwrap();
                 }
+            }
+            "그림" => {
+                let png = include_bytes!("../../assets/logo/logo-16.png");
+                let path = [(control, cell, 0)];
+                let at = format!(
+                    r#"[{{"controlIndex":{control},"cellIndex":{cell},"cellParaIndex":0}}]"#
+                );
+                let made = core
+                    .insert_picture_in_cell_native(
+                        0, para, 0, &path, png, 9000, 15000, 16, 16, "png", "", None, None,
+                    )
+                    .unwrap();
+                let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+                let picture = made["controlIdx"].as_u64().unwrap() as usize;
+                let props = r#"{"treatAsChar":false,"textWrap":"TopAndBottom"}"#;
+                core.set_cell_picture_properties_by_path_native(0, para, &at, picture, props)
+                    .unwrap();
             }
             height => {
                 let json = format!(r#"[{{"cellIdx":{cell},"height":{height}}}]"#);
