@@ -318,3 +318,95 @@ fn space_before_is_not_added_to_the_object_above_the_text() {
         assert_eq!(measured(&doc, at), before, "{name} 지움");
     }
 }
+
+/// `쪽 영역 안으로 제한`을 끈 자리 차지 표는 행 높이에 들지 않고 칸에서 잘리지도 않는다. 바깥 표를 둔 본문 문단에서 잰
+/// 자리에 놓여 칸의 그림과 겹친다(한컴 2024, 2027-01-02).
+#[test]
+fn a_cell_table_without_the_page_limit_stands_at_the_body_paragraph() {
+    // 그림 높이, 제한, 바깥 표 높이, 바깥 표의 왼쪽 위에서 잰 안쪽 표의 (왼쪽, 위).
+    for (picture, limit, height, place) in [
+        (0, false, 2564, (144.0, 144.0)),
+        (0, true, 8694, (792.0, 420.0)),
+        (45000, false, 47564, (144.0, 144.0)),
+        (45000, true, 54694, (792.0, 45419.0)),
+    ] {
+        let (mut doc, para, control) = table("");
+        let at = (para, control);
+        let path = [(control, 0, 0)];
+        if picture > 0 {
+            doc.insert_picture_in_cell_native(
+                0, para, 0, &path, &PNG, 6000, picture, 1, 1, "png", "", None, None,
+            )
+            .expect("그림 넣기");
+            let object = format!("TOP_AND_BOTTOM 1 0 PARA PARA 0 0 0 0 6000 {picture} 0 0");
+            set(&mut doc, at, 0, &Object::parse(&object));
+        }
+        let end = usize::from(picture > 0);
+        let (widths, heights) = ([11020], [3282; 2]);
+        doc.create_table_in_cell_by_path_native(
+            0,
+            para,
+            &path,
+            end,
+            2,
+            1,
+            Some(&widths),
+            Some(&heights),
+            false,
+        )
+        .expect("안쪽 표");
+        let inner = (table_at(&doc, para, control).cells[0].paragraphs[0]
+            .controls
+            .iter())
+        .position(|control| matches!(control, Control::Table(_)))
+        .expect("안쪽 표");
+        let inner_path = [(control, 0, 0), (inner, 0, 0)];
+        let props = format!(
+            r#"{{"treatAsChar":false,"textWrap":"TopAndBottom","restrictInPage":{limit},"outerLeft":283,"outerRight":283,"outerTop":283,"outerBottom":283}}"#
+        );
+        doc.set_table_properties_by_path_native(0, para, &inner_path, &props)
+            .expect("안쪽 표 속성");
+        doc.insert_text_in_cell_by_path(0, para, &inner_path, 0, "안1")
+            .expect("안쪽 글");
+        let hwp = doc.export_hwp_native().expect("HWP");
+        let hwpx = doc.export_hwpx_native().expect("HWPX");
+        let open = |bytes: &[u8]| DocumentCore::from_bytes(bytes).expect("다시 열기");
+        for (name, doc) in [("화면", doc), ("HWP", open(&hwp)), ("HWPX", open(&hwpx))] {
+            let name = format!("그림 {picture} 제한 {limit} {name}");
+            assert_eq!(measured(&doc, at).0, height, "{name}");
+            // 글이 든 모든 칸의 아래 끝 안에 있어야 보인다.
+            fn read<'a>(
+                node: &'a RenderNode,
+                mut clip: f64,
+                tables: &mut Vec<&'a RenderNode>,
+                shown: &mut bool,
+            ) {
+                let bottom = node.bbox.y + node.bbox.height;
+                match &node.node_type {
+                    RenderNodeType::Table(_) => tables.push(node),
+                    RenderNodeType::TableCell(cell) if cell.clip => clip = clip.min(bottom),
+                    RenderNodeType::TextRun(run) if run.text == "안1" => {
+                        *shown = bottom <= clip + 0.5;
+                    }
+                    _ => {}
+                }
+                for child in &node.children {
+                    read(child, clip, tables, shown);
+                }
+            }
+            let (mut tables, mut shown) = (Vec::new(), false);
+            let page = doc.build_page_render_tree(0).expect("첫 쪽");
+            read(&page.root, f64::MAX, &mut tables, &mut shown);
+            assert!(shown, "{name}: 안쪽 글이 잘린다");
+            let [outer, inner] = tables[..] else {
+                panic!("{name}: 표 {}개", tables.len());
+            };
+            let left = (inner.bbox.x - outer.bbox.x) * 75.0;
+            let top = (inner.bbox.y - outer.bbox.y) * 75.0;
+            assert!(
+                (left - place.0).abs() < 20.0 && (top - place.1).abs() < 20.0,
+                "{name}: {left:.0}, {top:.0}, 한컴 {place:?}"
+            );
+        }
+    }
+}

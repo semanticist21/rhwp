@@ -2600,7 +2600,7 @@ struct SequentialNestedCellLayout {
 
 /// [#2089] 가로쓰기 셀 본문 배치의 셀-스코프 스칼라 묶음.
 #[derive(Clone, Copy)]
-struct HorizontalCellVars {
+struct HorizontalCellVars<'a> {
     cell_idx: usize,
     /// 칸 조각이 담은 첫 문단의 원본 번호. 글과 개체의 문서 주소는 원본 번호로 적는다.
     first_para: usize,
@@ -2619,7 +2619,7 @@ struct HorizontalCellVars {
     /// [Task #2211] 저장 LINE_SEG 흐름이 자체 스택 합보다 압축된 셀 —
     /// 문단 배치를 저장 vpos 스냅으로 강제한다 (valign 무관).
     trust_stored_cell_flow: bool,
-    reflow_picture_frame: Option<crate::renderer::float_placement::ReflowPictureCellFrame>,
+    reflow_picture_frame: Option<&'a crate::renderer::float_placement::ReflowPictureCellFrame>,
     has_nested_table: bool,
     section_index: usize,
     outline_numbering_id: u16,
@@ -13814,7 +13814,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                         use_top_vpos_anchor,
                         upper_clip_line_reservation: upper_page_clip_line_reservation,
                         trust_stored_cell_flow,
-                        reflow_picture_frame,
+                        reflow_picture_frame: reflow_picture_frame.as_ref(),
                         has_nested_table,
                         section_index,
                         outline_numbering_id,
