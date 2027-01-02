@@ -6,6 +6,7 @@ use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::LineSeg;
 use rhwp::model::table::{Cell, Table};
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
 type At = (usize, usize, usize);
 
@@ -521,4 +522,126 @@ fn a_text_box_pushed_to_the_next_page_leaves_no_page_without_text() {
         });
         assert_eq!(letters, [(); 3].map(|_| vec![true; 4]), "{rows}줄");
     }
+}
+
+/// 쪽마다 그린 본문 표 조각의 (쪽, 위 끝, 높이)와 글의 (쪽, 글, 위 끝).
+type Drawn = (Vec<(u32, f64, f64)>, Vec<(u32, String, f64)>);
+
+fn drawn(core: &DocumentCore) -> Drawn {
+    fn read(node: &RenderNode, page: u32, found: &mut Drawn) {
+        match &node.node_type {
+            RenderNodeType::Table(_) => {
+                found.0.push((page, node.bbox.y, node.bbox.height));
+            }
+            RenderNodeType::TextRun(run) if !run.text.trim().is_empty() => {
+                found.1.push((page, run.text.clone(), node.bbox.y));
+            }
+            _ => {}
+        }
+        for child in &node.children {
+            read(child, page, found);
+        }
+    }
+    let mut found = Drawn::default();
+    for page in 0..core.page_count() {
+        read(
+            &core.build_page_render_tree(page).unwrap().root,
+            page,
+            &mut found,
+        );
+    }
+    found
+}
+
+/// 편집한 화면과 그 저장본은 표를 같은 자리에서 자른다.
+#[test]
+fn an_edited_table_is_cut_where_its_saved_file_is_cut() {
+    const LAB: &str = "samples/rnote/labnote-002.hwp";
+    const ORDER: &str = "samples/issue8312/order.hwp";
+    const PAGE: &str = "tests/fixtures/issue7419-boundaries/page-height-28000.hwpx";
+    let mut failures = Vec::new();
+    for (path, (para, control), cell, edit) in [
+        (PAGE, (3, 0), 0, "600"),
+        (PAGE, (4, 0), 1, "600"),
+        (LAB, (0, 2), 1, "줄"),
+        (LAB, (2, 0), 1, "12000"),
+        (LAB, (2, 0), 1, "Enter"),
+        (LAB, (4, 0), 1, "Enter"),
+        (
+            "samples/flag-act-decree/flag-installation.hwp",
+            (25, 0),
+            1,
+            "Enter",
+        ),
+        (
+            "tests/fixtures/pr7518_review_page_budget/budget-800.hwp",
+            (3, 0),
+            6,
+            "합치기",
+        ),
+        (
+            "samples/issue8573/picture-cell-short-empty.hwpx",
+            (0, 2),
+            2,
+            "합치기",
+        ),
+        (
+            "samples/pr9042/nested-tail-single-line-hancom.hwp",
+            (0, 3),
+            1,
+            "합치기",
+        ),
+        (ORDER, (2, 0), 5, "12000"),
+        (ORDER, (2, 1), 5, "80000"),
+        (
+            "samples/issue6870/repro_floating_table.hwpx",
+            (2, 0),
+            2,
+            "80000",
+        ),
+    ] {
+        let mut core = open(path);
+        let (row, col) = {
+            let cell = &table(&core, (0, para, control)).cells[cell];
+            (cell.row, cell.col)
+        };
+        match edit {
+            "줄" => {
+                core.insert_table_row_native(0, para, control, row, false)
+                    .unwrap();
+            }
+            "합치기" => {
+                core.merge_table_cells_native(0, para, control, row, col, row + 1, col)
+                    .unwrap();
+            }
+            "Enter" => {
+                for _ in 0..5 {
+                    core.split_paragraph_in_cell_native(0, para, control, cell, 0, 0, None)
+                        .unwrap();
+                }
+            }
+            height => {
+                let json = format!(r#"[{{"cellIdx":{cell},"height":{height}}}]"#);
+                core.resize_table_cells_native(0, para, control, &json)
+                    .unwrap();
+            }
+        }
+        let [screen, hwp, hwpx] = everywhere(&core, drawn);
+        for (format, saved) in [("HWP", hwp), ("HWPX", hwpx)] {
+            let near = |a: f64, b: f64| (a - b).abs() <= 1.5;
+            let tables = screen.0.len() == saved.0.len()
+                && (screen.0.iter().zip(&saved.0))
+                    .all(|(a, b)| a.0 == b.0 && near(a.1, b.1) && near(a.2, b.2));
+            let texts = screen.1.len() == saved.1.len()
+                && (screen.1.iter().zip(&saved.1))
+                    .all(|(a, b)| a.0 == b.0 && a.1 == b.1 && near(a.2, b.2));
+            if !tables || !texts {
+                failures.push(format!(
+                    "{path} {para}:{control} 칸 {cell} {edit} {format}: {:?}, 저장본 {:?}",
+                    screen.0, saved.0
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
