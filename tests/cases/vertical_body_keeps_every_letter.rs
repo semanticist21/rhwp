@@ -316,10 +316,10 @@ fn an_object_in_a_note_or_header_keeps_its_column() {
                             doc.insert_endnote_native(0, 1, 2)
                         };
                         let control = number(&made.unwrap(), "controlIdx");
-                        doc.insert_text_in_footnote_native(0, 1, control, 0, 3, rest)
+                        doc.insert_text_in_footnote_native(0, 1, control, 0, 2, rest)
                             .unwrap();
-                        picture(&mut doc, 1, &[(control, 0, 0)], 13);
-                        doc.insert_text_in_footnote_native(0, 1, control, 0, 3, first)
+                        picture(&mut doc, 1, &[(control, 0, 0)], 12);
+                        doc.insert_text_in_footnote_native(0, 1, control, 0, 2, first)
                             .unwrap();
                     }
                 }

@@ -252,15 +252,16 @@ fn captioned_picture_as_tall_as_the_body_fills_one_page() {
 /// 쪽 끝 개체는 본문 안에 저장됐어도, 위 문단에 단 각주가 그 자리를 차지하면 다음 쪽으로 간다.
 #[test]
 fn footnote_above_moves_the_page_end_object() {
-    // 22개면 개체 아래에 82px 넘게 남아 각주가 들어가고, 25개면 44px 아래로 남아 들어가지 않는다.
-    for (blank, page) in [(22, 0), (25, 1)] {
-        for object in [
-            "그림",
-            "캡션 그림",
-            "TopAndBottom",
-            "Square",
-            "InFrontOfText",
-        ] {
+    for object in [
+        "그림",
+        "캡션 그림",
+        "TopAndBottom",
+        "Square",
+        "InFrontOfText",
+    ] {
+        // 22개면 개체 아래에 각주(33px)가 들어간다. 캡션이 있으면 25개, 없으면 한 줄 더 내려간 26개부터 들어가지 않는다.
+        let full = if object == "캡션 그림" { 25 } else { 26 };
+        for (blank, page) in [(22, 0), (full, 1)] {
             let mut doc = blank_document(blank);
             let kind = match object {
                 "그림" | "캡션 그림" => {
