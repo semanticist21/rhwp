@@ -982,9 +982,7 @@ impl TypesetEngine {
                 *self.table_call.borrow_mut() =
                     Some(table_slice::TableCall::Capture(para_idx, *control));
             }
-            if has_table {
-                st.register_free_cell_table_band(para_idx, para, flow_start);
-            }
+            st.register_free_cell_table_band(para_idx, para, flow_start);
             let native_hwp5_footnote_break = self.place_paragraph_flow_with_storage(
                 st,
                 para_idx,
@@ -999,6 +997,7 @@ impl TypesetEngine {
                 issue2424_prof,
                 storage,
             )?;
+            st.finish_free_cell_table_band();
 
             // [#2243] 표를 품은 문단도 줄이 모두 rhwp가 계산한 줄이면 저장 사다리를 끊는다
             // (편집으로 넣은 표 문단). 글 문단은 기준을 세울 때 같은 판정을 기록한다.

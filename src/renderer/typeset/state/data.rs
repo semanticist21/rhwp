@@ -175,6 +175,10 @@ pub(in crate::renderer::typeset) struct StateView {
     pub(in crate::renderer::typeset) page_anchored_bands: Vec<VisibleFloatExclusion>,
     /// [#7696] 쪽·종이 기준 밴드가 밀어 확정한 문단 시작(단 상대 px). 배치가 같은 값을 쓴다.
     pub(in crate::renderer::typeset) page_band_flow_starts: std::collections::HashMap<usize, f64>,
+    /// 지금 놓는 문단에서 칸을 떠난 표의 (문단, 미는 높이 px). 첫 줄이 단·쪽을 넘으면 거기서 다시 민다.
+    pub(in crate::renderer::typeset) free_cell_table_band: Option<(usize, f64)>,
+    /// 칸을 떠난 표가 줄을 민 문단의 밀기 전 위끝(단 상대 px).
+    pub(in crate::renderer::typeset) free_cell_table_tops: std::collections::HashMap<usize, f64>,
     /// 저장 줄 없는 host 의 문단·단 기준 어울림 표 바깥 상자(쪽 번호, 단, 문단, x0, x1, 위, 아래 —
     /// 단 흐름 px). 뒤 문단의 문단 기준 자리차지 표가 이 상자와 겹치면 표만 아래로 내린다.
     pub(in crate::renderer::typeset) unstored_square_boxes:

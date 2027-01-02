@@ -4502,6 +4502,8 @@ pub struct LayoutEngine {
     header_footer_object_frame: std::cell::Cell<Option<LayoutRect>>,
     /// 셀 제한을 해제한 NO_LS 자식이 참조하는 외부 호스트 문단 원점.
     reflow_block_host_anchor: std::cell::Cell<Option<table_layout::TableHostAnchor>>,
+    /// 지금 그리는 본문 문단에서 칸을 떠난 표의 위끝. 조판이 그 표로 줄을 민 문단에만 있다.
+    free_cell_table_top: std::cell::Cell<Option<f64>>,
     /// 현재 페이지의 물리 높이 (px).
     ///
     /// [#3637] 셀 안 넘침 진단의 기준선이다. 본문 하단이 아니라 **쪽 하단**이어야 한다 —
@@ -4938,6 +4940,7 @@ impl LayoutEngine {
             current_body_area: std::cell::Cell::new((0.0, 0.0, 0.0, 0.0)),
             current_footnote_area_tops: std::cell::RefCell::new(Vec::new()),
             reflow_block_host_anchor: std::cell::Cell::new(None),
+            free_cell_table_top: std::cell::Cell::new(None),
             current_page_height: std::cell::Cell::new(0.0),
             overflow_cell_lines: std::cell::Cell::new(0),
             profile: std::cell::Cell::new(Default::default()),
@@ -9418,6 +9421,7 @@ impl LayoutEngine {
             paragraph_float_placements: placements.paragraph_float_placements,
             float_pushed_line_spacings: placements.float_pushed_line_spacings,
             page_band_flow_starts: placements.page_band_flow_starts,
+            free_cell_table_tops: Default::default(),
         };
         let page_content = PageContent {
             page_index: 0,
@@ -11753,6 +11757,9 @@ impl LayoutEngine {
                     );
                 }
             }
+            self.free_cell_table_top.set(
+                (col_content.free_cell_table_tops.get(&item_para)).map(|top| col_area.y + top),
+            );
             // [#7696] 쪽·종이 기준 자리차지 그림·도형의 밴드가 민 문단은 측정이 확정한 시작
             // (밴드 하단)에서 그린다. 배치는 밴드를 따로 판정하지 않는다 — 측정과 배치가 같은
             // 줄 시작을 써야 쪽 넘김과 그리기가 갈라지지 않는다.
@@ -14127,6 +14134,7 @@ impl LayoutEngine {
                 });
             }
         }
+        self.free_cell_table_top.set(None);
 
         // 겹친 표·도형의 후처리가 덮어쓰기 전에 마지막 본문 항목의 내용 하단을 확보한다.
         let body_content_bottom = self.last_item_content_bottom.get();
@@ -16099,7 +16107,7 @@ impl LayoutEngine {
                     column: (col_area.x, col_area.width),
                     margins: (effective_margin, margin_right),
                     table_y: para_y_for_table,
-                    para_y: Some(self.free_cell_table_host_top(t, col_area, host_para_y)),
+                    para_y: Some(self.free_cell_table_top.get().unwrap_or(host_para_y)),
                 },
             );
             let table_y_before = y_offset;

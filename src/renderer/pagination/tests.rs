@@ -165,6 +165,7 @@ fn tac_picture_and_shape_require_partial_paragraph_page_routing() {
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
             page_band_flow_starts: Default::default(),
+            free_cell_table_tops: Default::default(),
         }],
         active_header: None,
         active_footer: None,

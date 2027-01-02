@@ -117,6 +117,7 @@ impl PaginationState {
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
             page_band_flow_starts: Default::default(),
+            free_cell_table_tops: Default::default(),
         };
         if let Some(page) = self.pages.last_mut() {
             storage.push(&mut page.column_contents, col_content)?;
@@ -158,6 +159,7 @@ impl PaginationState {
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
             page_band_flow_starts: Default::default(),
+            free_cell_table_tops: Default::default(),
         };
         if let Some(page) = self.pages.last_mut() {
             storage.push(&mut page.column_contents, col_content)?;

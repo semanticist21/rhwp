@@ -1507,7 +1507,7 @@ fn parse_hwp3_object_dispatch(
         table.common.treat_as_char = ref_pos == 0;
         // 아래 그림과 같다. 한컴이 HWP3를 바꿔 저장한 견본의 표 113개(모두 글자처럼)와 떠 있는 그림이 모두
         // flowWithText=1이다. 끄면 칸 안의 자리차지 표가 칸을 떠난다.
-        table.common.flow_with_text = ref_pos == 1;
+        table.common.flow_with_text = ref_pos <= 1;
         if let Some((horz_rel_to, vert_rel_to)) =
             hwp3_object_reference_position(ref_pos, use_decrypted_layout_contract)
         {
