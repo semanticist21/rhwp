@@ -25,7 +25,8 @@ pub(crate) mod zip_repair;
 use std::collections::{HashMap, HashSet};
 
 use crate::model::bin_data::{
-    BinData, BinDataContent, BinDataReadCache, BinDataType, MAX_BIN_DATA_BYTES,
+    BinData, BinDataBytes, BinDataContent, BinDataInflate, BinDataProbe, BinDataReadCache,
+    BinDataStates, BinDataType, MAX_BIN_DATA_BYTES,
 };
 use crate::model::document::{Document, FileHeader, HwpVersion, Section};
 
@@ -85,6 +86,7 @@ struct HwpxBinResolver {
     reader: std::sync::Mutex<reader::HwpxReader>,
     /// 선두 size prefix 정규화가 필요한 내부 OLE 엔트리 경로
     ole_hrefs: HashSet<String>,
+    states: BinDataStates,
 }
 
 impl std::fmt::Debug for HwpxBinResolver {
@@ -97,17 +99,24 @@ impl std::fmt::Debug for HwpxBinResolver {
 
 impl HwpxBinResolver {
     fn read_limited(&self, key: &str, max_bytes: usize) -> Option<Vec<u8>> {
+        // 이미 풀 수 없던 것은 그릴 때마다 다시 풀지 않는다.
+        if self.states.is_lost(key) {
+            return None;
+        }
         let decoded = self
             .reader
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .read_file_bytes_limited(key, max_bytes);
         match decoded {
-            Ok(data) => Some(if self.ole_hrefs.contains(key) {
-                normalize_ole_bytes(data)
-            } else {
-                data
-            }),
+            Ok(data) => {
+                self.states.note(key, false);
+                Some(if self.ole_hrefs.contains(key) {
+                    normalize_ole_bytes(data)
+                } else {
+                    data
+                })
+            }
             Err(error) => {
                 eprintln!("경고: BinData '{}' bounded 로드 실패: {}", key, error);
                 None
@@ -124,6 +133,7 @@ impl crate::model::bin_data::BinDataResolver for HwpxBinResolver {
         };
         match reader.read_file_bytes(key) {
             Ok(data) => {
+                self.states.note(key, false);
                 if self.ole_hrefs.contains(key) {
                     normalize_ole_bytes(data)
                 } else {
@@ -192,6 +202,36 @@ impl crate::model::bin_data::BinDataResolver for HwpxBinResolver {
             Err(poisoned) => poisoned.into_inner(),
         };
         reader.raw_deflated_entry(key)
+    }
+
+    fn probe(&self, key: &str, budget: &mut usize) -> BinDataProbe {
+        if let Some(damaged) = self.states.known(key) {
+            return BinDataProbe::Known { damaged };
+        }
+        let mut reader = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        match reader.raw_deflated_entry(key) {
+            Some(entry) if entry.uncompressed_size <= MAX_BIN_DATA_BYTES as u64 => {
+                *budget = budget.saturating_sub(entry.compressed_bytes.len());
+                BinDataProbe::Inflate(Box::new(BinDataInflate::zip(entry)))
+            }
+            _ => {
+                let size = reader
+                    .file_size_limited(key, MAX_BIN_DATA_BYTES)
+                    .unwrap_or(0);
+                *budget = budget.saturating_sub(size);
+                BinDataProbe::Known {
+                    damaged: reader.is_damaged(key),
+                }
+            }
+        }
+    }
+
+    fn set_lost(&self, key: &str) {
+        self.states.set_lost(key);
+    }
+
+    fn is_lost(&self, key: &str) -> bool {
+        self.states.is_lost(key)
     }
 }
 
@@ -566,13 +606,13 @@ fn canonicalize_bin_item_refs(
         super::partial_read::mark_missing(&format!("BinData/{id}"), &"목록에도 파일 안에도 없다");
     }
     if xml.contains("chartIDRef=") {
-        // 차트는 번호가 아니라 경로로 찾으므로 다른 차트와 바뀌지 않는다. 없는 것은 알리고, 읽지 않는 것은
-        // 참조를 비워 대체 OLE로 그리고 저장하게 한다. 저장본에 없는 파일을 가리키지 않는다.
-        xml = canonicalize_ref_attr(&xml, "chartIDRef=\"", |_| true, &mut |path| {
+        // 차트는 번호가 아니라 경로로 찾으므로 다른 차트와 바뀌지 않는다. 읽지 않는 것은 참조를 비워 대체
+        // OLE로 그리고 저장하게 한다. 없는 것은 문서를 다 읽은 뒤 `recover_charts`가 다룬다.
+        xml = canonicalize_ref_attr(&xml, "chartIDRef=", |_| true, &mut |path| {
             // 차트는 파일 이름의 번호로 읽으므로 폴더를 빼고 적은 참조도 `Chart/`에서 찾는다.
             let in_folder = || format!("Chart/{}", path.rsplit('/').next().unwrap_or_default());
             if !path.is_empty() && !entries.contains(path) && !entries.contains(&in_folder()) {
-                super::partial_read::mark_missing(path, &"파일 안에 없다");
+                return path.to_owned();
             }
             let number = section::chart_number(path);
             let read = CHART_NUMBERS.contains(&number)
@@ -582,6 +622,102 @@ fn canonicalize_bin_item_refs(
     }
     xml
 }
+
+/// 파일 안에 없거나 풀 수 없는 차트를 대체 OLE에서 되살린다.
+///
+/// 한컴은 차트 XML을 대체 OLE 안에도 담는다. 그 사본이 있으면 차트 파일을 다시 만들어 데이터를 고치고 저장할 수
+/// 있다. 다만 두 사본이 다른 문서가 있고 깨진 뒤에는 견줄 수 없으므로, 사본으로 되살렸다고
+/// (`Chart/chart1.xml#copy`) 알린다. 사본 없이 그림만 있으면 OLE로 그리고 데이터가 없다고
+/// (`Chart/chart1.xml#data`), 그릴 것도 없으면 차트가 없다고(`Chart/chart1.xml`) 알린다.
+fn recover_charts(doc: &mut Document) {
+    /// 많이 잃은 차례.
+    const LOSSES: [&str; 3] = ["", "#data", "#copy"];
+
+    let mut contents = std::mem::take(&mut doc.bin_data_content);
+    // 같은 차트를 여러 자리에서 쓰면 가장 많이 잃은 자리로 알린다.
+    let mut lost: std::collections::BTreeMap<String, usize> = Default::default();
+    // 같은 대체 OLE를 가리키는 차트가 많아도 한 번만 푼다.
+    let mut oles: std::collections::HashMap<u32, Option<super::ole_container::OleContainer>> =
+        Default::default();
+    let mut unread_oles = HashSet::new();
+    crate::document_core::for_each_ole_mut(doc, &mut |chart| {
+        let Some(path) = &chart.chart_id_ref else {
+            return;
+        };
+        let id = chart.bin_data_id;
+        // 저장 ID는 이름의 번호로만 정해진다. `graph1.xml`이 없을 때 번호가 같은 `chart1.xml`을 대신 그리지 않는다.
+        let number = section::chart_number(path);
+        let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        let numbered = CHART_NUMBERS.contains(&number)
+            && package_paths::same_entry_path(&format!("chart{number}.xml"), file);
+        if numbered
+            && (contents.iter()).any(|c| u32::from(c.id) == id && c.extension == OOXML_CHART)
+        {
+            return;
+        }
+        let path = path.clone();
+        let ole_id = (chart.chart_switch_fallback.as_ref()).map_or(0, |ole| ole.bin_data_id);
+        let ole = oles.entry(ole_id).or_insert_with(|| {
+            let index =
+                crate::model::bin_data::content_index(&contents, u16::try_from(ole_id).ok()?)?;
+            let bytes = contents[index].data.load_limited(MAX_BIN_DATA_BYTES)?;
+            super::ole_container::parse_ole_container(&bytes)
+        });
+        let copy = (ole.as_ref().and_then(|ole| ole.ooxml_chart.as_ref()))
+            .filter(|xml| crate::ooxml_chart::OoxmlChart::parse(xml).is_some());
+        let loss = match copy {
+            Some(_) => 2,
+            None => usize::from(ole.as_ref().is_some_and(|ole| ole.draws_without_data())),
+        };
+        let most = lost.entry(path).or_insert(loss);
+        *most = loss.min(*most);
+        if let Some(xml) = copy.filter(|_| numbered) {
+            contents.push(BinDataContent {
+                id: CHART_ID_BASE + number,
+                data: xml.clone().into(),
+                extension: OOXML_CHART.to_owned(),
+            });
+            return;
+        }
+        chart.fold_unread_chart();
+        if ole.is_none() {
+            // 풀 수 없는 대체 OLE를 가리킨 채 두면 차트 하나를 차트와 개체로 두 번 알린다.
+            chart.bin_data_id = 0;
+            unread_oles.insert(ole_id);
+        }
+    });
+    contents.sort_by_key(|content| {
+        if content.extension == OOXML_CHART {
+            content.id
+        } else {
+            0
+        }
+    });
+    doc.bin_data_content = contents;
+    // 파일 안에 없는 대체 OLE는 목록을 읽을 때 이미 알렸다. 다른 개체가 쓰지 않으면 차트만 알린다.
+    crate::document_core::visit_seen_bin_data_refs(doc, &mut |id| {
+        unread_oles.remove(&u32::from(id));
+    });
+    for id in unread_oles
+        .into_iter()
+        .filter_map(|id| u16::try_from(id).ok())
+    {
+        let index = crate::model::bin_data::content_index(&doc.bin_data_content, id);
+        if let Some(BinDataBytes::Lazy { key, .. }) =
+            index.map(|index| &doc.bin_data_content[index].data)
+        {
+            super::partial_read::forget_missing(key);
+        }
+    }
+    for (path, loss) in lost {
+        let part = format!("{path}{}", LOSSES[loss]);
+        super::partial_read::mark_missing(&part, &"차트를 읽을 수 없다");
+    }
+}
+
+const OOXML_CHART: &str = "ooxml_chart";
+/// 차트의 저장 ID는 이 값에 파일 이름의 번호를 더한 것이다.
+const CHART_ID_BASE: u16 = 60000;
 
 /// 읽는 `Chart/chartN.xml`의 번호.
 const CHART_NUMBERS: std::ops::RangeInclusive<u16> = 1..=64;
@@ -646,20 +782,21 @@ fn canonicalize_bin_item_refs_where(
         canonical.insert(id.to_owned(), found.clone());
         found
     };
-    let mut out = canonicalize_ref_attr(xml, "binaryItemIDRef=\"", rewrite_tag, &mut resolve);
+    let mut out = canonicalize_ref_attr(xml, "binaryItemIDRef=", rewrite_tag, &mut resolve);
     if out.contains("imageIDRef=") || out.contains("fileIDRef=") {
-        for key in ["fileIDRef=\"", "imageIDRef=\""] {
+        for key in ["fileIDRef=", "imageIDRef="] {
             let video = |tag: &str| tag.rsplit(':').next() == Some("video");
             out = canonicalize_ref_attr(&out, key, video, &mut resolve);
         }
     }
     if out.contains("soundIDRef=") {
         let presentation = |tag: &str| tag.rsplit(':').next() == Some("presentation");
-        out = canonicalize_ref_attr(&out, "soundIDRef=\"", presentation, &mut resolve);
+        out = canonicalize_ref_attr(&out, "soundIDRef=", presentation, &mut resolve);
     }
     out
 }
 
+/// `key`(`이름=`) 속성의 값을 바꾼다. 따옴표는 두 가지를 모두 받고, 본문 글에 적힌 같은 글자는 그대로 둔다.
 fn canonicalize_ref_attr(
     xml: &str,
     key: &str,
@@ -672,17 +809,19 @@ fn canonicalize_ref_attr(
         let value_start = pos + key.len();
         out.push_str(&rest[..value_start]);
         rest = &rest[value_start..];
-        let Some(end) = rest.find('"') else {
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            continue;
+        };
+        out.push(quote);
+        rest = &rest[1..];
+        let Some(end) = rest.find(quote) else {
             break;
         };
         let value = &rest[..end];
-        let tag = out.rfind('<').map_or("", |start| {
-            out[start + 1..]
-                .split(|c: char| c.is_ascii_whitespace())
-                .next()
-                .unwrap_or("")
-        });
-        if rewrite_tag(tag) {
+        let open = out.rfind('<').map(|start| &out[start + 1..]);
+        let open = open.filter(|tag| !tag.contains('>'));
+        let tag = open.and_then(|tag| tag.split(|c: char| c.is_ascii_whitespace()).next());
+        if tag.is_some_and(&rewrite_tag) {
             out.push_str(&resolve(value));
         } else {
             out.push_str(value);
@@ -850,7 +989,7 @@ fn parse_hwpx_package(
     }
 
     // 2. content.hpf → 섹션 파일 목록 + BinData 목록
-    let entries = package_paths::Entries::new(reader.file_names());
+    let mut entries = package_paths::Entries::new(reader.file_names());
     let manifest_path = entries.resolve(reader::CONTENT_MANIFEST_PATH);
     let content_xml = match &manifest_path {
         Some(path) => reader.read_file(path)?,
@@ -871,6 +1010,28 @@ fn parse_hwpx_package(
     }
     for part in entries.match_parts(&mut package_info) {
         super::partial_read::mark_missing(&part, &"파일 안에 없다");
+    }
+
+    // Chart/*.xml (OOXML 차트) 로딩 — bin_data_id = 60000+N, extension="ooxml_chart"
+    // section 파서에서 <hp:chart chartIDRef="Chart/chartN.xml">를 만나면 동일 ID의 OleShape 생성.
+    // 풀 수 없는 차트는 구역을 읽기 전에 빼야 그 참조를 없는 차트처럼 알리고 대체 OLE로 바꾼다.
+    // [#9884] 지운 차트를 뺀 저장본은 번호에 빈 자리가 있다(예: chart2~4 만). 빈 번호에서
+    // 멈추면 뒤 차트를 모두 잃으므로 건너뛴다.
+    let mut charts = Vec::new();
+    for n in CHART_NUMBERS {
+        let path = format!("Chart/chart{n}.xml");
+        // 표기만 다른 파일이 둘이면 어느 차트인지 알 수 없어 없는 차트로 다룬다.
+        if !entries.contains(&path) {
+            continue;
+        }
+        match reader.read_file_bytes(&path) {
+            Ok(data) => charts.push(BinDataContent {
+                id: CHART_ID_BASE + n,
+                data: data.into(),
+                extension: OOXML_CHART.to_string(),
+            }),
+            Err(_) => entries.forget(&path),
+        }
     }
 
     // 2-1. rhwp 원본 마커만 있고 정수 alpha 표지가 없으면 예전 rhwp 저장본이다 — 그 시절
@@ -1230,6 +1391,7 @@ fn parse_hwpx_package(
                 reservation.clone(),
             )?),
             ole_hrefs,
+            states: BinDataStates::default(),
         });
 
     let mut bin_data_content = Vec::new();
@@ -1261,20 +1423,7 @@ fn parse_hwpx_package(
         });
     }
 
-    // 5-1. Chart/*.xml (OOXML 차트) 로딩 — bin_data_id = 60000+N, extension="ooxml_chart"
-    // section 파서에서 <hp:chart chartIDRef="Chart/chartN.xml">를 만나면 동일 ID의 OleShape 생성
-    // [#9884] 지운 차트를 뺀 저장본은 번호에 빈 자리가 있다(예: chart2~4 만). 빈 번호에서
-    // 멈추면 뒤 차트를 모두 잃으므로 건너뛴다.
-    for n in CHART_NUMBERS {
-        let path = format!("Chart/chart{}.xml", n);
-        if let Ok(data) = reader.read_file_bytes(&path) {
-            bin_data_content.push(BinDataContent {
-                id: 60000 + n,
-                data: data.into(),
-                extension: "ooxml_chart".to_string(),
-            });
-        }
-    }
+    bin_data_content.extend(charts);
 
     // Document 조립
     if default_para_shape_scope.used() {
@@ -1388,6 +1537,7 @@ fn parse_hwpx_package(
         doc.memo_parents =
             crate::model::memo_extended::decode_hwpx(&String::from_utf8_lossy(&bytes));
     }
+    recover_charts(&mut doc);
     // 개체 번호는 autoNum 필드의 저장 캐시나 필드 개수가 아니라 실제 소유 개체의
     // numberingType과 순번에서 결정한다. 각주·쪽 번호의 별도 저장 계약은 유지한다.
     super::auto_numbers::assign_object_numbers(&mut doc);
@@ -1548,18 +1698,24 @@ mod tests {
         let xml = r#"<hc:img binaryItemIDRef="image1"/><hc:img binaryItemIDRef=""/><hp:ole binaryItemIDRef="ole2"/><hp:video fileIDRef="video1" imageIDRef="image7"/><hp:presentation soundIDRef="sound1"/><hp:chart chartIDRef="Chart/chart1.xml"/><hp:chart chartIDRef="Chart/chart2.xml"/>"#;
         assert_eq!(
             canonicalize_bin_item_refs(xml, &mut items, &entries),
-            r#"<hc:img binaryItemIDRef=""/><hc:img binaryItemIDRef=""/><hp:ole binaryItemIDRef="image2"/><hp:video fileIDRef="" imageIDRef="image1"/><hp:presentation soundIDRef=""/><hp:chart chartIDRef="Chart/chart1.xml"/><hp:chart chartIDRef=""/>"#
+            r#"<hc:img binaryItemIDRef=""/><hc:img binaryItemIDRef=""/><hp:ole binaryItemIDRef="image2"/><hp:video fileIDRef="" imageIDRef="image1"/><hp:presentation soundIDRef=""/><hp:chart chartIDRef="Chart/chart1.xml"/><hp:chart chartIDRef="Chart/chart2.xml"/>"#
         );
         assert_eq!(items[1].href, "BinData/ole2.ole");
         assert_eq!(
             scope.missing_parts(),
-            [
-                "BinData/image1",
-                "BinData/video1",
-                "BinData/sound1",
-                "Chart/chart2.xml"
-            ]
+            ["BinData/image1", "BinData/video1", "BinData/sound1"]
         );
+        // 작은따옴표로 적은 참조도 같고, 본문 글에 적힌 같은 글자는 참조가 아니다.
+        assert_eq!(
+            canonicalize_bin_item_refs(
+                r#"<hc:img a="1" binaryItemIDRef='ole2'/><hp:chart chartIDRef='Chart/chart3.xml'/><hp:t>binaryItemIDRef="image5" binaryItemIDRef=</hp:t>"#,
+                &mut items,
+                &entries,
+            ),
+            r#"<hc:img a="1" binaryItemIDRef='image2'/><hp:chart chartIDRef='Chart/chart3.xml'/><hp:t>binaryItemIDRef="image5" binaryItemIDRef=</hp:t>"#
+        );
+        // 차트가 정말 없는지는 대체 OLE까지 본 뒤 `recover_charts`가 정한다.
+        assert_eq!(scope.missing_parts().len(), 3);
         // 머리 정보는 그림만 바꾸고 글꼴은 그대로 둔다.
         assert_eq!(
             canonicalize_header_image_refs(

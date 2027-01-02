@@ -4,8 +4,10 @@
 use std::io::{Cursor, Read, Write};
 
 use rhwp::document_core::DocumentCore;
-use rhwp::model::bin_data::BinDataType;
-use rhwp::parser::{detect_format, parse_document_with_metadata, FileFormat, ParsedDocument};
+use rhwp::model::bin_data::{BinDataBytes, BinDataProbe, BinDataType};
+use rhwp::parser::{
+    detect_format, parse_document_with_metadata, FileFormat, ParseError, ParsedDocument,
+};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::serializer::hwpx::package_check::check_package;
 use zip::write::SimpleFileOptions;
@@ -17,6 +19,13 @@ const S1: &str = "Contents/section1.xml";
 const MASTER: &str = "Contents/masterpage0.xml";
 const PICTURE: &str = "BinData/image1.png";
 const PIXELS: &[u8] = b"\x89PNG\r\n\x1a\n-pixels";
+
+/// 열고 미룬 그림 확인까지 마친다.
+fn parse(bytes: &[u8]) -> Result<ParsedDocument, ParseError> {
+    let mut parsed = parse_document_with_metadata(bytes)?;
+    parsed.finish_bin_data_check();
+    Ok(parsed)
+}
 
 #[derive(Clone)]
 struct Package(Vec<(String, Vec<u8>)>);
@@ -120,8 +129,38 @@ impl Package {
         out.finish().unwrap().into_inner()
     }
 
+    /// `names`의 압축 데이터가 깨진 사본. `cut`이면 앞 절반만 남고 나머지는 0이다.
+    fn damaged(&self, names: &[&str], cut: bool) -> Vec<u8> {
+        let mut bytes = self.bytes();
+        for name in names {
+            let at = (30..bytes.len())
+                .find(|&at| {
+                    bytes[at - 30..].starts_with(b"PK\x03\x04")
+                        && bytes[at..].starts_with(name.as_bytes())
+                })
+                .expect(name);
+            let word = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            let start = at + word(at - 4) + word(at - 2);
+            let size = word(at - 12) + (word(at - 10) << 16);
+            if cut {
+                bytes[start + size / 2..start + size].fill(0);
+            } else {
+                // 압축은 풀리고 체크섬만 틀린다.
+                bytes[at - 16] ^= 0xFF;
+                let central = (at..bytes.len())
+                    .find(|&at| {
+                        bytes[at - 46..].starts_with(b"PK\x01\x02")
+                            && bytes[at..].starts_with(name.as_bytes())
+                    })
+                    .expect(name);
+                bytes[central - 30] ^= 0xFF;
+            }
+        }
+        bytes
+    }
+
     fn open(&self, name: &str) -> ParsedDocument {
-        parse_document_with_metadata(&self.bytes()).unwrap_or_else(|e| panic!("{name}: {e}"))
+        parse(&self.bytes()).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 }
 
@@ -153,13 +192,17 @@ fn masters(parsed: &ParsedDocument) -> Vec<String> {
 
 /// 저장한 HWPX가 규격대로고, HWPX·HWP로 저장해 다시 열어도 글이 그대로며 더는 빠진 것이 없다.
 fn assert_saves(package: &Package, name: &str) {
-    let core = DocumentCore::from_bytes(&package.bytes()).unwrap();
-    let opened = package.open(name);
+    assert_bytes_save(&package.bytes(), name);
+}
+
+fn assert_bytes_save(bytes: &[u8], name: &str) {
+    let core = DocumentCore::from_bytes(bytes).unwrap();
+    let opened = parse(bytes).unwrap();
     let hwpx = core.export_hwpx_native().unwrap();
     let report = check_package(&hwpx, core.document());
     assert!(report.is_ok(), "{name}: {}", report.summary());
     for (format, saved) in [("HWPX", hwpx), ("HWP", core.export_hwp_native().unwrap())] {
-        let reopened = parse_document_with_metadata(&saved).unwrap();
+        let reopened = parse(&saved).unwrap();
         assert_eq!(body(&reopened), body(&opened), "{name}: {format}");
         assert_eq!(masters(&reopened), masters(&opened), "{name}: {format}");
         assert!(!reopened.partially_read, "{name}: {format}");
@@ -325,7 +368,7 @@ fn absent_section_is_named_and_the_rest_still_saves() {
     assert_eq!(body(&parsed), ["첫 구역"]);
     assert_eq!(parsed.missing_parts, [S1]);
     // 본문이 하나도 없으면 빈 문서로 열지 않고 없는 파일을 말한다.
-    let error = parse_document_with_metadata(&base.without(&[S0, S1]).bytes())
+    let error = parse(&base.without(&[S0, S1]).bytes())
         .err()
         .expect("본문이 없다")
         .to_string();
@@ -563,7 +606,7 @@ fn a_chart_is_missing_only_when_it_cannot_be_read() {
     let chart = |reference: &str| {
         let mut package = Package::new();
         let run = format!(
-            r#"<hp:run charPrIDRef="0"><hp:chart id="1" zOrder="0" textWrap="SQUARE" chartIDRef="{reference}"/><hp:t>첫 구역"#
+            r#"<hp:run charPrIDRef="0"><hp:chart id="1" zOrder="0" textWrap="SQUARE" chartIDRef="{reference}"><hp:sz width="32250" widthRelTo="ABSOLUTE" height="18750" heightRelTo="ABSOLUTE" protect="0"/></hp:chart><hp:t>첫 구역"#
         );
         package.edit(S0, |xml| {
             xml.replace(r#"<hp:run charPrIDRef="0"><hp:t>첫 구역"#, &run)
@@ -679,29 +722,241 @@ fn saved_copy_of_a_document_without_its_chart_part_opens_whole() {
         let core = DocumentCore::from_bytes(&package.bytes()).unwrap();
         let whole = Package::read(core.export_hwpx_native().unwrap());
         assert_eq!(chart_refs(&whole), refs, "{name}");
-        // 첫 차트만 없어도 나머지는 그대로다.
-        let first = package.clone().without(&[refs[0].as_str()]);
-        let core = DocumentCore::from_bytes(&first.bytes()).unwrap();
-        let saved = Package::read(core.export_hwpx_native().unwrap());
-        assert!(chart_refs(&saved).ends_with(&refs[1..]), "{name}");
-        assert_charts_in_package(&saved, refs.len(), &name);
+        let (data, drawn) = chart_view(&package.bytes());
 
         let all: Vec<&str> = refs.iter().map(String::as_str).collect();
-        let lost = package.without(&all);
-        assert!(lost.open(&name).partially_read, "{name}");
-        assert_saves(&lost, &name);
-        let core = DocumentCore::from_bytes(&lost.bytes()).unwrap();
-        let saved = core.export_hwpx_native().unwrap();
-        assert_charts_in_package(&Package::read(saved.clone()), refs.len(), &name);
-        // 대체 OLE의 자료로 읽고 그린다. 저장한 뒤 다시 열어도 같다.
-        let (data, drawn) = chart_view(&lost.bytes());
-        assert_eq!(data.len(), refs.len(), "{name}");
-        assert!(!drawn.concat().contains("BinData #"), "{name}: 틀만 그렸다");
-        for (format, saved) in [("HWPX", saved), ("HWP", core.export_hwp_native().unwrap())] {
-            let (saved_data, saved_drawn) = chart_view(&saved);
-            assert_eq!(saved_data, data, "{name}: {format}");
-            assert!(saved_drawn == drawn, "{name}: {format} 모양이 다르다");
+        let damaged = [true, false].map(|cut| package.damaged(&all, cut));
+        let first = package.clone().without(&all[..1]).bytes();
+        let lost = package.clone().without(&all).bytes();
+        // 한컴은 대체 OLE에도 차트를 담는다. 차트 파일이 없거나 깨져도 거기서 되살리고, 사본이라고 알린다.
+        for (case, bytes, count) in [
+            ("하나 없음", &first, 1),
+            ("모두 없음", &lost, refs.len()),
+            ("깨짐", &damaged[0], refs.len()),
+            ("체크섬", &damaged[1], refs.len()),
+        ] {
+            let name = format!("{name}: {case}");
+            let parsed = parse(bytes).unwrap();
+            let copies: std::collections::BTreeSet<String> = (refs[..count].iter())
+                .map(|path| format!("{path}#copy"))
+                .collect();
+            assert!(parsed.missing_parts.iter().eq(&copies), "{name}");
+            assert!(parsed.partially_read, "{name}");
+            assert_bytes_save(bytes, &name);
+            let core = DocumentCore::from_bytes(bytes).unwrap();
+            let hwpx = core.export_hwpx_native().unwrap();
+            let saved = Package::read(hwpx.clone());
+            assert_eq!(chart_refs(&saved), refs, "{name}");
+            assert_charts_in_package(&saved, refs.len(), &name);
+            let hwp = core.export_hwp_native().unwrap();
+            for (format, bytes) in [("연 문서", bytes), ("HWPX", &hwpx), ("HWP", &hwp)] {
+                let view = chart_view(bytes);
+                assert_eq!(view.0, data, "{name}: {format}");
+                assert!(view.1 == drawn, "{name}: {format} 모양이 다르다");
+            }
         }
+    }
+}
+
+/// 차트가 하나인 한컴 문서와 그 이름, 차트 파일, 대체 OLE 파일.
+fn one_chart() -> (String, Package, String, String) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hancom_chart_insert");
+    let mut files = Vec::new();
+    chart_files(&path, &mut files);
+    let (name, package) = (files.into_iter())
+        .find(|(_, package)| chart_refs(package).len() == 1)
+        .unwrap();
+    let chart = chart_refs(&package).remove(0);
+    let ole = (package.0.iter())
+        .find(|(name, _)| name.ends_with(".ole"))
+        .map(|(name, _)| name.clone())
+        .unwrap();
+    (name, package, chart, ole)
+}
+
+/// 대체 OLE `ole`에서 차트 데이터를 빼고 그림만 남긴다.
+fn leave_only_picture(package: &mut Package, ole: &str) {
+    for (name, data) in &mut package.0 {
+        if *name == ole {
+            let at = data
+                .windows(4)
+                .position(|w| w == [0xD0, 0xCF, 0x11, 0xE0])
+                .unwrap();
+            let mut file = cfb::CompoundFile::open(Cursor::new(data[at..].to_vec())).unwrap();
+            file.remove_stream("/OOXMLChartContents").unwrap();
+            file.flush().unwrap();
+            *data = file.into_inner().into_inner();
+        }
+    }
+}
+
+#[test]
+fn a_missing_chart_is_never_replaced_by_one_with_the_same_number() {
+    let (name, mut package, chart, ole) = one_chart();
+    let data = chart_view(&package.bytes()).0;
+    // 없는 `Chart/graph1.xml`을 가리키게 하고, 번호가 같은 다른 차트를 둔다.
+    let absent = chart.replace("/chart", "/graph");
+    package.edit(S0, |xml| xml.replace(&chart, &absent));
+    package.edit(&chart, |xml| xml.replace("<c:v>", "<c:v>9"));
+    // 제 사본이 대체 OLE에 있으면 그것을 그리고 사본이라고 알린다.
+    let parsed = package.open(&name);
+    assert_eq!(parsed.missing_parts, [format!("{absent}#copy")], "{name}");
+    assert_eq!(chart_view(&package.bytes()).0, data, "{name}");
+    assert_saves(&package, &name);
+    // 없으면 빠졌다고 알려 원본을 지킨다.
+    let mut picture_only = package.clone();
+    leave_only_picture(&mut picture_only, &ole);
+    for (package, missing) in [
+        (picture_only, format!("{absent}#data")),
+        (package.without(&[&ole]), absent),
+    ] {
+        let parsed = package.open(&name);
+        assert_eq!(parsed.missing_parts, [missing], "{name}");
+        assert!(parsed.partially_read, "{name}");
+        assert_saves(&package, &name);
+    }
+}
+
+#[test]
+fn a_chart_hwp_cannot_carry_is_reported_when_saved() {
+    let (name, package, chart, ole) = one_chart();
+    let losses = |bytes: &[u8]| {
+        let core = DocumentCore::from_bytes(bytes).unwrap();
+        assert!(!core.is_partially_read(), "{name}");
+        let saved = core.export_hwp_with_adapter_snapshot_with_report().unwrap();
+        let encrypted = core
+            .export_hwp_with_adapter_snapshot_with_password_and_report(b"1234")
+            .unwrap();
+        assert_eq!(saved.content_loss(), encrypted.content_loss());
+        let hwpx = core.export_hwpx_native_with_report().unwrap();
+        assert!(hwpx.content_loss().losses().is_empty(), "{name}");
+        let losses = saved.content_loss().losses().iter();
+        losses.map(|loss| loss.path.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(losses(&package.bytes()), [""; 0], "{name}");
+    // 차트는 온전하고 HWP가 쓰는 대체 OLE만 깨졌다.
+    assert_eq!(losses(&package.damaged(&[&ole], true)), [chart], "{name}");
+}
+
+#[test]
+fn a_chart_drawn_from_an_ole_without_its_data_says_so() {
+    let (name, package, chart, ole) = one_chart();
+    let mut picture_only = package.clone().without(&[&chart]);
+    leave_only_picture(&mut picture_only, &ole);
+    let shown = |bytes: &[u8]| {
+        let core = DocumentCore::from_bytes(bytes).unwrap();
+        let page = core.render_page_svg_native(0).unwrap();
+        assert_eq!(
+            core.list_charts_native().unwrap(),
+            "[]",
+            "{name}: 데이터가 없다"
+        );
+        page
+    };
+    let bytes = picture_only.bytes();
+    assert_eq!(
+        parse(&bytes).unwrap().missing_parts,
+        [format!("{chart}#data")],
+        "{name}"
+    );
+    let nothing = package.clone().without(&[&chart, &ole]).bytes();
+    assert!(shown(&bytes) != shown(&nothing), "{name}: 그리지 않았다");
+    assert_bytes_save(&bytes, &name);
+    let core = DocumentCore::from_bytes(&bytes).unwrap();
+    for saved in [
+        core.export_hwpx_native().unwrap(),
+        core.export_hwp_native().unwrap(),
+    ] {
+        assert!(
+            shown(&saved) == shown(&bytes),
+            "{name}: 저장본 모양이 다르다"
+        );
+    }
+
+    // 대체 OLE도 없거나 깨지면 그릴 것이 없다. 개체로 한 번 더 알리지 않는다.
+    let without = package.clone().without(&[&chart, &ole]);
+    let damaged = package.damaged(&[&chart, &ole], true);
+    for bytes in [damaged, without.bytes()] {
+        let parsed = parse(&bytes).unwrap();
+        assert!(parsed.partially_read, "{name}");
+        assert_eq!(parsed.missing_parts, [chart.as_str()], "{name}");
+        assert_bytes_save(&bytes, &name);
+    }
+}
+
+/// HWP의 첫 OLE를 풀어 `edit`한 뒤 다시 압축해 넣는다. 그 이름도 준다.
+fn with_ole(hwp: &[u8], edit: impl Fn(&mut Vec<u8>)) -> (String, Vec<u8>) {
+    let mut file = cfb::CompoundFile::open(Cursor::new(hwp.to_vec())).unwrap();
+    let path = (file.walk())
+        .map(|entry| entry.path().to_path_buf())
+        .find(|path| path.extension().is_some_and(|ext| ext == "OLE"))
+        .unwrap();
+    let mut raw = Vec::new();
+    let mut stream = file.open_stream(&path).unwrap();
+    stream.read_to_end(&mut raw).unwrap();
+    drop(stream);
+    let mut ole = Vec::new();
+    flate2::read::DeflateDecoder::new(&raw[..])
+        .read_to_end(&mut ole)
+        .unwrap();
+    edit(&mut ole);
+    let mut packed = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+    packed.write_all(&ole).unwrap();
+    let mut stream = file.create_stream(&path).unwrap();
+    stream.write_all(&packed.finish().unwrap()).unwrap();
+    drop(stream);
+    file.flush().unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    (name, file.into_inner().into_inner())
+}
+
+/// HWP의 압축에는 검사값이 없어 OLE가 풀려도 안의 차트가 깨졌을 수 있다.
+#[test]
+fn an_hwp_chart_broken_inside_its_ole_is_named() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hancom_chart_insert/rchart-body.hwp"
+    );
+    let whole = std::fs::read(path).unwrap();
+    let find = |ole: &[u8], text: &[u8]| ole.windows(text.len()).position(|w| w == text).unwrap();
+    let (_, same) = with_ole(&whole, |_| {});
+    let (name, no_data) = with_ole(&whole, |ole| {
+        let at = find(ole, b"<c:plotArea");
+        ole[at..at + 64].fill(b'<');
+    });
+    // 디렉터리가 깨지면 그릴 것도 찾지 못한다.
+    let (_, nothing) = with_ole(&whole, |ole| {
+        let magic = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        let at = find(ole, &magic) + 8;
+        ole[at..].fill(0xFF);
+    });
+    // 계열과 제목이 없는 차트는 그리지 못해도 온전하다.
+    let (_, empty) = with_ole(&whole, |ole| {
+        let start = find(ole, b"<c:chartSpace");
+        let end = find(ole, b"</c:chartSpace>");
+        let close = start + ole[start..end].iter().position(|b| *b == b'>').unwrap() + 1;
+        ole[close..end].fill(b' ');
+    });
+    for (case, bytes, missing) in [
+        ("원본", &whole, None),
+        ("다시 압축", &same, None),
+        ("빈 차트", &empty, None),
+        ("데이터", &no_data, Some(format!("BinData/{name}#data"))),
+        ("전체", &nothing, Some(format!("BinData/{name}"))),
+    ] {
+        let parsed = parse(bytes).unwrap();
+        assert_eq!(parsed.partially_read, missing.is_some(), "{case}");
+        let missing: Vec<String> = missing.into_iter().collect();
+        assert_eq!(parsed.missing_parts, missing, "{case}");
+        // 그린 뒤에 물어도 답이 같고, 확인해도 모양이 그대로다.
+        let core = DocumentCore::from_bytes(bytes).unwrap();
+        let drawn = core.render_page_svg_native(0).unwrap();
+        assert_eq!(core.missing_parts(), missing, "{case}");
+        assert!(core.render_page_svg_native(0).unwrap() == drawn, "{case}");
+        // 읽지 못한 바이트도 저장본에 그대로 옮긴다.
+        let saved = core.export_hwp_native().unwrap();
+        assert_eq!(parse(&saved).unwrap().missing_parts, missing, "{case}");
     }
 }
 
@@ -788,6 +1043,156 @@ fn a_lost_background_picture_is_named_only_where_the_text_uses_it() {
     let parsed = package.open("쓰는 배경");
     assert_eq!(parsed.missing_parts, ["BinData/image9"]);
     assert_saves(&package, "쓰는 배경");
+}
+
+/// 첫 구역에 `image1` 그림을 놓는다.
+fn show_picture(package: &mut Package) {
+    let picture = r#"<hp:run charPrIDRef="0"><hp:pic id="1" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="2" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="3000" height="3000"/><hp:curSz width="3000" height="3000"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="3000" y="0"/><hc:pt2 x="3000" y="3000"/><hc:pt3 x="0" y="3000"/></hp:imgRect><hp:imgClip left="0" right="3000" top="0" bottom="3000"/><hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:sz width="3000" widthRelTo="ABSOLUTE" height="3000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/></hp:pic><hp:t>첫 구역"#;
+    package.edit(S0, |xml| {
+        xml.replace(r#"<hp:run charPrIDRef="0"><hp:t>첫 구역"#, picture)
+    });
+}
+
+#[test]
+fn a_picture_that_cannot_be_unpacked_is_missing_only_where_it_shows() {
+    let hidden = Package::new();
+    let mut shown = hidden.clone();
+    show_picture(&mut shown);
+    assert_whole(&shown, "온전한 그림");
+    for cut in [true, false] {
+        // 화면에 없는 그림은 알리지 않고 저장본에도 원본 바이트를 그대로 옮긴다.
+        let bytes = hidden.damaged(&[PICTURE], cut);
+        let parsed = parse(&bytes).unwrap();
+        assert!(!parsed.partially_read, "{cut}");
+        let stored = |parsed: &ParsedDocument| {
+            let data = &parsed.document.bin_data_content[0].data;
+            data.load_deflated_zip_entry().unwrap().compressed_bytes
+        };
+        let core = DocumentCore::from_bytes(&bytes).unwrap();
+        let saved = parse(&core.export_hwpx_native().unwrap()).unwrap();
+        assert_eq!(stored(&saved), stored(&parsed), "{cut}");
+
+        let bytes = shown.damaged(&[PICTURE], cut);
+        let parsed = parse(&bytes).unwrap();
+        assert_eq!(parsed.missing_parts, [PICTURE], "{cut}");
+        assert!(parsed.partially_read, "{cut}");
+        assert_bytes_save(&bytes, "깨진 그림");
+    }
+}
+
+#[test]
+fn pictures_are_checked_after_opening_and_before_anything_is_saved() {
+    let mut package = Package::new();
+    show_picture(&mut package);
+    // 알아볼 만큼 큰 그림이라야 나눠 확인한다.
+    let mut pixels = PIXELS.to_vec();
+    pixels.extend((0..200_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8));
+    for (name, data) in &mut package.0 {
+        if name == PICTURE {
+            *data = pixels.clone();
+        }
+    }
+    let bytes = package.damaged(&[PICTURE], false);
+    // 여는 동안에는 확인하지 않는다.
+    assert!(!parse_document_with_metadata(&bytes).unwrap().partially_read);
+    let core = DocumentCore::from_bytes(&bytes).unwrap();
+    let shown = core.render_page_svg_native(0).unwrap();
+    let steps = (1..).find(|_| core.check_bin_data(40_000)).unwrap();
+    assert!(steps > 3, "{steps}");
+    assert!(core.is_partially_read());
+    assert_eq!(core.missing_parts(), [PICTURE]);
+    assert!(
+        core.render_page_svg_native(0).unwrap() == shown,
+        "확인한 뒤 모양이 달라졌다"
+    );
+
+    // 확인하기 전에 저장해도 확인을 마친 뒤와 똑같다.
+    type Save = fn(&DocumentCore) -> Vec<u8>;
+    for save in [
+        (|core| core.export_hwpx_native().unwrap()) as Save,
+        |core| core.export_hwp_native().unwrap(),
+    ] {
+        let saved = save(&DocumentCore::from_bytes(&bytes).unwrap());
+        assert!(saved == save(&core));
+        assert!(!parse(&saved).unwrap().partially_read);
+    }
+
+    // 그리느라 이미 푼 그림은 다시 풀지 않는다.
+    let whole = parse_document_with_metadata(&package.bytes()).unwrap();
+    let data = &whole.document.bin_data_content[0].data;
+    let BinDataBytes::Lazy { resolver, key } = data else {
+        panic!("그림을 여는 동안 풀었다");
+    };
+    assert!(matches!(
+        resolver.probe(key, &mut 1),
+        BinDataProbe::Inflate(_)
+    ));
+    assert_eq!(data.load(), pixels);
+    let known = resolver.probe(key, &mut 1);
+    assert!(matches!(known, BinDataProbe::Known { damaged: false }));
+}
+
+#[test]
+fn a_damaged_background_picture_is_named_only_where_the_text_uses_it() {
+    let mut package = Package::new();
+    let id = package.text(HEADER).matches("<hh:borderFill ").count() + 1;
+    package.edit(HEADER, |xml| {
+        let fill = format!(
+            r#"<hh:borderFill id="{id}" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"><hc:fillBrush><hc:imgBrush mode="TOTAL"><hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/></hc:imgBrush></hc:fillBrush></hh:borderFill>"#
+        );
+        xml.replace("</hh:borderFills>", &format!("{fill}</hh:borderFills>"))
+    });
+    let bytes = package.damaged(&[PICTURE], true);
+    let parsed = parse(&bytes).unwrap();
+    assert_eq!(parsed.missing_parts, [""; 0]);
+    package.edit(S1, |xml| {
+        let used = format!(r#"borderFillIDRef="{id}""#);
+        xml.replacen(r#"borderFillIDRef="1""#, &used, 1)
+    });
+    let bytes = package.damaged(&[PICTURE], true);
+    let parsed = parse(&bytes).unwrap();
+    assert_eq!(parsed.missing_parts, [PICTURE]);
+    assert_bytes_save(&bytes, "쓰는 배경");
+}
+
+#[test]
+fn a_hwp_picture_that_cannot_be_unpacked_is_missing() {
+    let mut package = Package::new();
+    show_picture(&mut package);
+    let core = DocumentCore::from_bytes(&package.bytes()).unwrap();
+    let hwp = core.export_hwp_native().unwrap();
+    let picture = "/BinData/BIN0001.png";
+    let with = |change: &dyn Fn(Vec<u8>) -> Vec<u8>| {
+        let mut file = cfb::CompoundFile::open(Cursor::new(hwp.clone())).unwrap();
+        let mut data = Vec::new();
+        (file.open_stream(picture).unwrap().read_to_end(&mut data)).unwrap();
+        let data = change(data);
+        (file.create_stream(picture).unwrap().write_all(&data)).unwrap();
+        file.flush().unwrap();
+        file.into_inner().into_inner()
+    };
+    // 압축했다고 적고 그대로 담은 그림은 지금처럼 보인다.
+    for (name, bytes) in [
+        ("원본", with(&|data| data)),
+        ("압축하지 않음", with(&|_| PIXELS.to_vec())),
+    ] {
+        let parsed = parse(&bytes).unwrap();
+        assert!(!parsed.partially_read, "{name}");
+        assert_eq!(
+            parsed.document.bin_data_content[0].data.load(),
+            PIXELS,
+            "{name}"
+        );
+    }
+    for (name, bytes) in [
+        ("잘림", with(&|data| data[..data.len() / 2].to_vec())),
+        ("깨짐", with(&|data| vec![0xFF; data.len()])),
+    ] {
+        let parsed = parse(&bytes).unwrap();
+        assert_eq!(parsed.missing_parts, [&picture[1..]], "{name}");
+        assert!(parsed.partially_read, "{name}");
+        assert_bytes_save(&bytes, name);
+    }
 }
 
 #[test]
@@ -887,7 +1292,7 @@ fn encrypted_package_inside_a_folder_does_not_ask_for_a_password() {
     for (name, _) in &mut folder.0 {
         name.insert_str(0, "문서/");
     }
-    let error = parse_document_with_metadata(&folder.bytes()).err().unwrap();
+    let error = parse(&folder.bytes()).err().unwrap();
     let error = error.to_string();
     assert!(error.contains("지원하지 않는 HWPX 암호화"), "{error}");
 }

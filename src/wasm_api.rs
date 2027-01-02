@@ -11946,14 +11946,25 @@ impl HwpDocument {
     /// 손상된 곳을 빼고 읽을 수 있는 부분만 연 문서인지. 이런 문서를 원본에 덮어쓰면 빠진 내용을 잃는다.
     #[wasm_bindgen(js_name = isPartiallyRead)]
     pub fn is_partially_read(&self) -> bool {
-        self.core.partially_read
+        self.core.is_partially_read()
+    }
+
+    /// 열 때 미룬 그림 확인을 압축을 푼 크기로 `budget` 바이트만큼 한다. 모두 마쳤으면 `true`다.
+    ///
+    /// 첫 쪽을 보인 뒤 쉬는 틈에 나눠 부른다. `isPartiallyRead`·`getMissingParts`와 저장은 남은 확인을
+    /// 한 번에 마치므로, 여는 동안에는 이것이 끝난 뒤에 부른다.
+    #[wasm_bindgen(js_name = checkPictures)]
+    pub fn check_pictures(&self, budget: u32) -> bool {
+        self.core.check_bin_data(budget as usize)
     }
 
     /// 내용을 하나도 읽지 못한 패키지 파일 이름의 JSON 배열(예: `["Contents/section1.xml"]`). 없으면 `[]`다.
-    /// `Contents/header.xml`만 있으면 글은 모두 열렸고 서식이 기본값이다.
+    /// `Contents/header.xml`만 있으면 글은 모두 열렸고 서식이 기본값이다. 끝에 `#data`가 붙은 차트
+    /// (`Chart/chart1.xml#data`)는 화면에 나오지만 데이터가 없어 고칠 수 없다. `#copy`가 붙은 차트는 파일에 함께 든
+    /// 사본으로 되살려 고칠 수 있지만, 원래 차트와 다를 수 있다.
     #[wasm_bindgen(js_name = getMissingParts)]
     pub fn get_missing_parts(&self) -> String {
-        serde_json::Value::from(self.core.missing_parts.clone()).to_string()
+        serde_json::Value::from(self.core.missing_parts()).to_string()
     }
 
     /// HML 열기 메타데이터와 손실 진단을 JSON으로 반환한다.

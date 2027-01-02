@@ -257,7 +257,7 @@ impl CfbReader {
         &mut self,
         storage_name: &str,
         max_bytes: usize,
-    ) -> Result<Vec<u8>, CfbError> {
+    ) -> Result<(Vec<u8>, bool), CfbError> {
         let path = format!("/BinData/{}", storage_name);
         let mut stream = self
             .compound
@@ -265,10 +265,10 @@ impl CfbReader {
             .map_err(|error| CfbError::StreamError(format!("{}: {}", path, error)))?;
         match decompress_reader_limited(&mut stream, max_bytes) {
             // 압축되지 않은 BinData에 대해서도 같은 출력 상한을 지킨다.
-            Err(CfbError::DecompressError(_)) => {
-                self.read_bin_data_limited(storage_name, max_bytes)
-            }
-            result => result,
+            Err(CfbError::DecompressError(_)) => self
+                .read_bin_data_limited(storage_name, max_bytes)
+                .map(|bytes| (bytes, false)),
+            result => result.map(|bytes| (bytes, true)),
         }
     }
 

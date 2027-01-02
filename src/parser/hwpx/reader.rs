@@ -398,6 +398,18 @@ impl HwpxReader {
         Ok(size)
     }
 
+    /// 엔트리가 있지만 압축이나 체크섬이 깨져 끝까지 읽을 수 없는가. 풀린 바이트는 모으지 않는다.
+    pub(super) fn is_damaged(&mut self, path: &str) -> bool {
+        let Ok(index) = self.file_index(path) else {
+            return false;
+        };
+        let Ok(file) = self.archive.by_index(index) else {
+            return true;
+        };
+        file.size() <= MAX_BINDATA_SIZE as u64
+            && io::copy(&mut file.take(MAX_BINDATA_SIZE as u64 + 1), &mut io::sink()).is_err()
+    }
+
     pub(super) fn contains_entry(&self, path: &str) -> bool {
         self.file_index(path).is_ok()
     }

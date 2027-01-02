@@ -15,9 +15,16 @@ pub(super) struct LostFills<'a> {
     bullets: Parts<'a>,
 }
 
-/// `key`(` 이름="`) 뒤의 값.
+/// `key`(` 이름=`) 뒤의 따옴표로 묶은 값.
 fn attribute<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
-    Some(tag.split_once(key)?.1.split_once('"')?.0)
+    let rest = tag.split_once(key)?.1;
+    let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    Some(rest[1..].split_once(quote)?.0)
+}
+
+/// 태그의 이름과 속성. 태그 뒤 본문 글은 뺀다.
+fn tags(xml: &str) -> impl Iterator<Item = &str> {
+    xml.split('<').filter_map(|tag| tag.split('>').next())
 }
 
 impl<'a> LostFills<'a> {
@@ -26,13 +33,13 @@ impl<'a> LostFills<'a> {
         let absent: HashSet<&str> = absent.iter().map(String::as_str).collect();
         let mut lost = Self::default();
         let mut owner = None;
-        for tag in header_xml.split('<').filter(|_| !absent.is_empty()) {
+        for tag in tags(header_xml).filter(|_| !absent.is_empty()) {
             let name = tag.split(|c: char| c.is_ascii_whitespace()).next();
             match name.and_then(|name| name.rsplit(':').next()) {
-                Some("borderFill") => owner = attribute(tag, " id=\"").map(|id| (id, false)),
-                Some("bullet") => owner = attribute(tag, " id=\"").map(|id| (id, true)),
+                Some("borderFill") => owner = attribute(tag, " id=").map(|id| (id, false)),
+                Some("bullet") => owner = attribute(tag, " id=").map(|id| (id, true)),
                 Some("img" | "image") => {
-                    let id = attribute(tag, "binaryItemIDRef=\"").filter(|&id| absent.contains(id));
+                    let id = attribute(tag, "binaryItemIDRef=").filter(|&id| absent.contains(id));
                     if let (Some(id), Some((owner, bullet))) = (id, owner.take()) {
                         let shapes = if bullet {
                             &mut lost.bullets
@@ -51,13 +58,13 @@ impl<'a> LostFills<'a> {
 
     /// `xml`이 쓰는 모양의 그림을 빠진 파일로 알린다.
     pub(super) fn report_used(&mut self, xml: &str) {
-        for tag in xml.split('<') {
+        for tag in tags(xml) {
             if self.fills.is_empty() && self.bullets.is_empty() {
                 return;
             }
-            let fill = attribute(tag, "borderFillIDRef=\"").and_then(|id| self.fills.remove(id));
-            let bullet = (tag.contains("type=\"BULLET\""))
-                .then(|| attribute(tag, " idRef=\""))
+            let fill = attribute(tag, "borderFillIDRef=").and_then(|id| self.fills.remove(id));
+            let bullet = (attribute(tag, " type=") == Some("BULLET"))
+                .then(|| attribute(tag, " idRef="))
                 .flatten()
                 .and_then(|id| self.bullets.remove(id));
             for part in fill.into_iter().chain(bullet).flatten() {

@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use crate::password_crypto::Hwp5Key;
+
 /// BinData 개별 항목의 압축 해제 상한 (바이트).
 ///
 /// [#2550] 저장·클립보드·렌더 경로가 무제한 `load()` 로 deflate bomb 에 노출되어
@@ -218,6 +220,324 @@ pub trait BinDataResolver:
     /// 반환한다 (압축 해제 없음). HWPX 저장이 바뀌지 않은 엔트리를 다시 압축하지 않고
     /// 옮길 때 쓴다. ZIP 컨테이너가 아니거나 deflate 가 아니면 `None` 이다 (기본값).
     fn resolve_deflated_zip_entry(&self, _key: &str) -> Option<DeflatedZipEntry> {
+        None
+    }
+
+    /// 항목의 압축이나 체크섬이 깨졌는지 확인할 준비를 한다. 이미 풀어 봤거나 풀지 않고 알 수 있으면
+    /// 결과를 바로 준다. 없는 항목과 상한을 넘는 항목은 손상이 아니다. 읽은 바이트만큼 `budget`을 줄인다.
+    #[doc(hidden)]
+    fn probe(&self, _key: &str, _budget: &mut usize) -> BinDataProbe {
+        BinDataProbe::Known { damaged: false }
+    }
+
+    /// 풀 수 없는 항목을 자료가 없는 자리로 다루게 한다. 문서의 사본과 되돌리기 상태에도 함께 적용된다.
+    #[doc(hidden)]
+    fn set_lost(&self, _key: &str) {}
+
+    #[doc(hidden)]
+    fn is_lost(&self, _key: &str) -> bool {
+        false
+    }
+}
+
+/// 항목을 한 번 푼 결과. 그리느라 푼 항목을 다시 풀어 확인하지 않게 한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BinDataState {
+    Sound,
+    Damaged,
+    /// 손상되어 자료가 없는 자리로 다룬다.
+    Lost,
+}
+
+/// 리졸버가 항목마다 기억하는 [`BinDataState`].
+#[derive(Debug, Default)]
+pub(crate) struct BinDataStates(Mutex<std::collections::HashMap<Box<str>, BinDataState>>);
+
+impl BinDataStates {
+    fn set(&self, key: &str, state: BinDataState) {
+        let mut states = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match states.get_mut(key) {
+            Some(BinDataState::Lost) => {}
+            Some(known) => *known = state,
+            None => {
+                states.insert(key.into(), state);
+            }
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<BinDataState> {
+        let states = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        states.get(key).copied()
+    }
+
+    /// 항목을 푼 결과를 남긴다.
+    pub(crate) fn note(&self, key: &str, damaged: bool) {
+        self.set(
+            key,
+            if damaged {
+                BinDataState::Damaged
+            } else {
+                BinDataState::Sound
+            },
+        );
+    }
+
+    /// 이미 푼 항목이면 손상되었는가.
+    pub(crate) fn known(&self, key: &str) -> Option<bool> {
+        self.get(key).map(|state| state != BinDataState::Sound)
+    }
+
+    pub(crate) fn set_lost(&self, key: &str) {
+        self.set(key, BinDataState::Lost);
+    }
+
+    pub(crate) fn is_lost(&self, key: &str) -> bool {
+        self.get(key) == Some(BinDataState::Lost)
+    }
+}
+
+/// [`BinDataResolver::probe`]의 답.
+#[doc(hidden)]
+pub enum BinDataProbe {
+    Known { damaged: bool },
+    Inflate(Box<BinDataInflate>),
+}
+
+/// 암호 문서의 스트림 하나. 1비트 CFB는 한 바이트를 푸는 데 AES를 여덟 번 돌려 압축을 푸는 것보다 훨씬 느리다.
+/// 그래서 앞에서부터 필요한 만큼만 풀고, 푼 바이트는 확인·그리기·저장이 함께 쓴다.
+pub(crate) struct DecryptedStream {
+    /// `plain`까지는 푼 바이트, 그 뒤는 암호문이다.
+    bytes: Vec<u8>,
+    plain: usize,
+    /// 푼 바이트로 덮어쓴 바로 앞 암호문 16바이트. CFB1과 DES 모두 이것만 있으면 중간부터 풀린다.
+    before: [u8; 16],
+    key: Hwp5Key,
+}
+
+impl DecryptedStream {
+    /// 한 번에 푸는 바이트.
+    const STEP: usize = 1024;
+
+    pub(crate) fn new(ciphertext: Vec<u8>, key: Hwp5Key) -> Self {
+        Self {
+            bytes: ciphertext,
+            plain: 0,
+            before: [0; 16],
+            key,
+        }
+    }
+
+    /// `at`부터 많아야 한 번에 푸는 만큼 읽는다. 읽은 바이트와 그 가운데 이번에 새로 푼 수를 준다.
+    fn read(&mut self, at: usize) -> (&[u8], usize) {
+        let mut decrypted = 0;
+        if at == self.plain && at < self.bytes.len() {
+            let end = self.bytes.len().min(at + Self::STEP);
+            let mut block = Vec::with_capacity(16 + end - at);
+            if at > 0 {
+                block.extend_from_slice(&self.before);
+            }
+            let skip = block.len();
+            block.extend_from_slice(&self.bytes[at..end]);
+            if let Some(last) = block.last_chunk() {
+                self.before = *last;
+            }
+            self.bytes[at..end].copy_from_slice(&self.key.decrypt(&block)[skip..]);
+            self.plain = end;
+            decrypted = end - at;
+        }
+        let end = self.plain.min(at + Self::STEP);
+        (&self.bytes[at..end], decrypted)
+    }
+
+    /// 아직 풀지 않은 바이트.
+    #[cfg(test)]
+    pub(crate) fn encrypted_len(&self) -> usize {
+        self.bytes.len() - self.plain
+    }
+
+    /// 나머지를 모두 풀고 전체를 준다.
+    pub(crate) fn all(&mut self) -> &[u8] {
+        while self.plain < self.bytes.len() {
+            self.read(self.plain);
+        }
+        &self.bytes
+    }
+}
+
+/// 압축을 풀 스트림.
+pub(crate) enum CompressedStream {
+    Plain(Vec<u8>),
+    Encrypted(Arc<Mutex<DecryptedStream>>),
+}
+
+/// 압축된 원본을 앞에서부터 읽는다. 암호 문서면 읽는 만큼만 푼다.
+struct CompressedInput {
+    stream: CompressedStream,
+    at: usize,
+    /// 마지막으로 물은 뒤 새로 푼 암호문 바이트.
+    decrypted: usize,
+}
+
+impl std::io::Read for CompressedInput {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read;
+
+        let count = match &self.stream {
+            CompressedStream::Plain(raw) => (&raw[self.at..]).read(buffer)?,
+            CompressedStream::Encrypted(stream) => {
+                let mut stream = stream.lock().unwrap_or_else(|e| e.into_inner());
+                let (mut plain, decrypted) = stream.read(self.at);
+                self.decrypted += decrypted;
+                plain.read(buffer)?
+            }
+        };
+        self.at += count;
+        Ok(count)
+    }
+}
+
+enum Inflater {
+    Deflate(flate2::read::DeflateDecoder<CompressedInput>),
+    Zlib(flate2::read::ZlibDecoder<CompressedInput>),
+}
+
+impl Inflater {
+    fn input(&mut self) -> &mut CompressedInput {
+        match self {
+            Self::Deflate(inflater) => inflater.get_mut(),
+            Self::Zlib(inflater) => inflater.get_mut(),
+        }
+    }
+}
+
+/// 암호문 한 바이트를 푸는 데 드는 시간은 압축을 이만큼 푸는 시간과 같다(WASM에서 0.6µs와 4ns).
+const DECRYPT_COST: usize = 128;
+
+/// 압축 하나를 조금씩 풀며 끝까지 풀리는지 확인한다. 압축을 푼 바이트는 `kept`가 있을 때만 모은다.
+#[doc(hidden)]
+pub struct BinDataInflate {
+    inflater: Option<Inflater>,
+    /// 상한까지 남은 바이트.
+    left: usize,
+    /// ZIP에 적힌 CRC-32.
+    checksum: Option<(flate2::Crc, u32)>,
+    /// HWP는 raw deflate가 아니면 zlib로 읽고, 둘 다 아니면 압축하지 않은 자료인지 앞부분으로 본다.
+    stored: Option<fn(&[u8]) -> bool>,
+    /// 푼 내용까지 확인할 자료의 바이트.
+    kept: Option<Vec<u8>>,
+}
+
+impl BinDataInflate {
+    /// HWPX의 deflate 엔트리.
+    pub(crate) fn zip(entry: DeflatedZipEntry) -> Self {
+        let checksum = Some((flate2::Crc::new(), entry.crc32));
+        Self::new(
+            CompressedStream::Plain(entry.compressed_bytes),
+            checksum,
+            None,
+        )
+    }
+
+    /// HWP의 스트림. `stored`는 압축하지 않고 담은 자료인지 답한다.
+    pub(crate) fn hwp(stream: CompressedStream, stored: fn(&[u8]) -> bool) -> Self {
+        Self::new(stream, None, Some(stored))
+    }
+
+    /// 푼 바이트를 모아 내용도 확인할 수 있게 한다.
+    pub(crate) fn keeping(mut self, keep: bool) -> Self {
+        self.kept = keep.then(Vec::new);
+        self
+    }
+
+    /// 모은 바이트. 모두 푼 뒤에 묻는다.
+    pub(crate) fn kept(&self) -> Option<&[u8]> {
+        self.kept.as_deref()
+    }
+
+    fn new(
+        stream: CompressedStream,
+        checksum: Option<(flate2::Crc, u32)>,
+        stored: Option<fn(&[u8]) -> bool>,
+    ) -> Self {
+        let input = CompressedInput {
+            stream,
+            at: 0,
+            decrypted: 0,
+        };
+        Self {
+            inflater: Some(Inflater::Deflate(flate2::read::DeflateDecoder::new(input))),
+            left: MAX_BIN_DATA_BYTES,
+            checksum,
+            stored,
+            kept: None,
+        }
+    }
+
+    /// `budget` 바이트만큼 풀고 그만큼 줄인다. 암호를 푸는 일도 걸리는 시간만큼 센다. 다 풀었으면 손상되었는지 답한다.
+    pub(crate) fn step(&mut self, budget: &mut usize) -> Option<bool> {
+        use std::io::Read;
+
+        let mut chunk = [0u8; 32 * 1024];
+        while *budget > 0 {
+            let read = match self.inflater.as_mut()? {
+                Inflater::Deflate(inflater) => inflater.read(&mut chunk),
+                Inflater::Zlib(inflater) => inflater.read(&mut chunk),
+            };
+            let decrypted = std::mem::take(&mut self.inflater.as_mut()?.input().decrypted);
+            *budget = budget.saturating_sub(decrypted * DECRYPT_COST);
+            match read {
+                Ok(0) => {
+                    let (crc, expected) = match &self.checksum {
+                        Some((crc, expected)) => (crc.sum(), *expected),
+                        None => (0, 0),
+                    };
+                    return Some(crc != expected);
+                }
+                Ok(count) => {
+                    *budget = budget.saturating_sub(count);
+                    if let Some((crc, _)) = &mut self.checksum {
+                        crc.update(&chunk[..count]);
+                    }
+                    self.left = match self.left.checked_sub(count) {
+                        Some(left) => left,
+                        None => {
+                            self.kept = None;
+                            return Some(false);
+                        }
+                    };
+                    if let Some(kept) = &mut self.kept {
+                        kept.extend_from_slice(&chunk[..count]);
+                    }
+                }
+                Err(_) => {
+                    let Some(stored) = self.stored else {
+                        return Some(true);
+                    };
+                    if let Some(kept) = &mut self.kept {
+                        kept.clear();
+                    }
+                    match self.inflater.take()? {
+                        Inflater::Deflate(inflater) => {
+                            let mut input = inflater.into_inner();
+                            input.at = 0;
+                            self.left = MAX_BIN_DATA_BYTES;
+                            self.inflater =
+                                Some(Inflater::Zlib(flate2::read::ZlibDecoder::new(input)));
+                        }
+                        Inflater::Zlib(inflater) => {
+                            let mut input = inflater.into_inner();
+                            input.at = 0;
+                            let count = input.read(&mut chunk).unwrap_or(0);
+                            if let Some(kept) = &mut self.kept {
+                                input.at = 0;
+                                input.read_to_end(kept).ok();
+                            }
+                            return Some(!stored(&chunk[..count]));
+                        }
+                    }
+                }
+            }
+        }
         None
     }
 }
@@ -475,6 +795,14 @@ impl BinDataBytes {
         }
     }
 
+    /// 풀 수 없어 자료가 없는 자리로 다루는 항목인가.
+    pub(crate) fn is_lost(&self) -> bool {
+        match self {
+            BinDataBytes::Loaded(_) => false,
+            BinDataBytes::Lazy { resolver, key } => resolver.is_lost(key),
+        }
+    }
+
     /// 바이트 길이. `Lazy` 인 경우 압축 해제가 발생하므로 렌더 경로의
     /// 반복 호출은 피하고 `load()` 결과를 재사용한다.
     pub fn len(&self) -> usize {
@@ -534,10 +862,11 @@ pub(crate) fn missing_slot(id: u16, extension: &str) -> BinDataContent {
     }
 }
 
-/// 레코드만 있고 자료가 없는 자리([`missing_slot`])인가.
+/// 레코드만 있고 자료가 없는 자리([`missing_slot`])이거나 자료를 풀 수 없는 자리인가.
 fn is_missing_slot(content: &BinDataContent, list: &[BinData]) -> bool {
     content.id != 0
-        && matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+        && (matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+            || content.data.is_lost())
         && list.iter().any(|record| record.storage_id == content.id)
 }
 

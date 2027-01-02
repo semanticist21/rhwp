@@ -96,7 +96,16 @@ pub(crate) fn visit_bin_data_refs(doc: &mut Document, f: &mut dyn FnMut(&mut u16
                 f(id, raw);
             }
         }
-        BinRef::Id(id) => f(id, raw),
+        BinRef::Id(id) | BinRef::Unseen(id) => f(id, raw),
+    });
+}
+
+/// 화면에 나오는 자료의 번호를 방문한다. 차트에 가린 대체 OLE와, 쓰는 곳을 따로 세야 하는 DocInfo 모양은 뺀다.
+pub(crate) fn visit_seen_bin_data_refs(doc: &mut Document, f: &mut dyn FnMut(u16)) {
+    walk(doc, &mut |r, _| match r {
+        BinRef::Picture(pic) => pic.bin_refs_mut().for_each(|id| f(*id)),
+        BinRef::Id(id) => f(*id),
+        BinRef::Unseen(_) => {}
     });
 }
 
@@ -124,6 +133,8 @@ pub(crate) enum RawRecord {
 enum BinRef<'a> {
     Picture(&'a mut Picture),
     Id(&'a mut u16),
+    /// 차트에 가린 대체 OLE나 DocInfo 모양의 참조. 화면에 나오는지 이 순회로는 알 수 없다.
+    Unseen(&'a mut u16),
 }
 
 /// 두 번째 인자는 [`visit_bin_data_refs`] 와 같다.
@@ -201,7 +212,10 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, RawRecord)) {
         }
         // [#9884] HWPX 차트의 대체 OLE 도 저장본에 `<hp:ole binaryItemIDRef>` 로 다시 쓰인다.
         if let Some(fallback) = ole.chart_switch_fallback.as_mut() {
-            visit_ole(fallback, f);
+            visit_ole(fallback, &mut |r| match r {
+                BinRef::Id(id) => f(BinRef::Unseen(id)),
+                other => f(other),
+            });
         }
     }
 
@@ -299,7 +313,7 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, RawRecord)) {
     // DocInfo 의 테두리/배경 이미지 채우기는 문단과 무관하게 살아 있는 참조다.
     for border_fill in &mut doc.doc_info.border_fills {
         if let Some(image) = border_fill.fill.image.as_mut() {
-            f(BinRef::Id(&mut image.bin_data_id), RawRecord::None);
+            f(BinRef::Unseen(&mut image.bin_data_id), RawRecord::None);
         }
     }
     // 그림 글머리표도 DocInfo 의 1 기준 순번 참조다. 읽는 자리(`image_reference`)와 같은
@@ -308,7 +322,7 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, RawRecord)) {
         let Some(mut id) = bullet.image_reference() else {
             continue;
         };
-        f(BinRef::Id(&mut id), RawRecord::None);
+        f(BinRef::Unseen(&mut id), RawRecord::None);
         if bullet.raw_para_head.is_none() || id == 0 {
             // 그림을 잃은 글머리표는 원본 구간의 그림 이름도 비워야 저장본이 다른 그림을 가리키지 않는다.
             bullet.set_image_reference(id);

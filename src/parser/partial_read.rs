@@ -24,12 +24,25 @@ pub(crate) fn mark(what: std::fmt::Arguments<'_>) {
 /// 패키지 파일 `part`의 내용을 하나도 읽지 못했다고 이름과 함께 남긴다.
 pub(crate) fn mark_missing(part: &str, reason: &dyn std::fmt::Display) {
     mark(format_args!("{part}: {reason}"));
-    MISSING.with_borrow_mut(|missing| {
-        let part: String = part.chars().take(LONGEST_NAME).collect();
+    MISSING.with_borrow_mut(|missing| name_missing(missing, [part]));
+}
+
+/// 다른 이름으로 알리기로 한 파일을 목록에서 뺀다. 일부만 읽었다는 표시는 남는다.
+pub(crate) fn forget_missing(part: &str) {
+    MISSING.with_borrow_mut(|missing| missing.retain(|name| name != part));
+}
+
+/// 빠진 파일의 이름을 목록에 더한다.
+pub(crate) fn name_missing(
+    missing: &mut Vec<String>,
+    parts: impl IntoIterator<Item = impl AsRef<str>>,
+) {
+    for part in parts {
+        let part: String = part.as_ref().chars().take(LONGEST_NAME).collect();
         if missing.len() < MOST_NAMED && !missing.contains(&part) {
             missing.push(part);
         }
-    });
+    }
 }
 
 /// 문서 하나를 여는 범위. 끼워 넣은 문서를 열어도 바깥 문서의 표시를 지키고, 오류로 끝나도 새지 않는다.

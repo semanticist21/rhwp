@@ -52,7 +52,9 @@ pub use host_font_environment::{
     DeclaredFontFallbackRequest, ObservedFontFallback, ObservedFontSource,
 };
 mod commands;
-pub(crate) use commands::bin_data_prune::{visit_bin_data_refs, visit_pictures, RawRecord};
+pub(crate) use commands::bin_data_prune::{
+    visit_bin_data_refs, visit_pictures, visit_seen_bin_data_refs, RawRecord,
+};
 pub use commands::paragraph_block::{
     FillTemplateRequest, FillTemplateResult, ImportParagraphBlockLimits,
     ImportParagraphBlockPreview, ImportParagraphBlockRequest, ImportParagraphBlockResult,
@@ -71,6 +73,7 @@ pub use commands::{
     check_picture_props, check_shape_props, ComposeHost, ControlCode, PrivateInfoRange,
     TableColumnWidths, TableCreationOptions,
 };
+pub(crate) use converters::hwpx_to_hwp::{for_each_ole_mut, used_border_fills};
 pub mod converters;
 pub(crate) mod html_table_import;
 mod html_table_width;
@@ -539,9 +542,11 @@ pub struct DocumentCore {
     /// 원본 파일 형식 — 저장 시 형식 분기용
     pub(crate) source_format: crate::parser::FileFormat,
     /// 손상된 곳을 빼고 읽을 수 있는 부분만 연 문서인지.
-    pub(crate) partially_read: bool,
+    partially_read: bool,
     /// 내용을 하나도 읽지 못한 패키지 파일의 이름.
-    pub(crate) missing_parts: Vec<String>,
+    missing_parts: Vec<String>,
+    /// 열 때 미룬 그림·개체 확인. 위 두 값은 이것까지 마치는 `is_partially_read()`·`missing_parts()`로 읽는다.
+    bin_data_check: std::sync::Mutex<crate::parser::BinDataCheck>,
     /// HML 입력에서만 유지되는 버전·인코딩·손실 진단.
     pub(crate) hml_metadata: Option<crate::parser::HmlImportMetadata>,
     /// PDF 가져오기 당시의 원본 쪽 대응·미지원 진단. 편집 후 현재 페이지 번호와 구분한다.
@@ -1163,6 +1168,7 @@ impl DocumentCore {
             source_format: crate::parser::FileFormat::Hwp,
             partially_read: false,
             missing_parts: Vec::new(),
+            bin_data_check: Default::default(),
             hml_metadata: None,
             #[cfg(feature = "pdf-import")]
             pdf_metadata: None,

@@ -254,7 +254,15 @@ pub(super) fn decrypt_with_key_limited(
     compressed: bool,
     max_bytes: usize,
 ) -> Result<Vec<u8>, CryptoError> {
-    let decrypted = key.decrypt(raw);
+    decode_decrypted_limited(key.decrypt(raw), compressed, max_bytes)
+}
+
+/// 암호를 푼 스트림의 압축을 푼다.
+pub(super) fn decode_decrypted_limited(
+    decrypted: Vec<u8>,
+    compressed: bool,
+    max_bytes: usize,
+) -> Result<Vec<u8>, CryptoError> {
     if compressed {
         decompress_stream_limited(&decrypted, max_bytes).map_err(|error| match error {
             CfbError::LimitExceeded(_) => {
