@@ -88,6 +88,8 @@ fn snap_base_left(edge: i32, pitch: i32) -> i32 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParagraphBox {
     horizontal: Range<i32>,
+    /// 1440보다 좁아서 버린 여백 상자. 저장 줄이 이 상자에 있으면 [`Self::for_stored_body_rows`]가 되살린다.
+    dropped: Option<Range<i32>>,
     origin_is_derivable: bool,
     /// 표 칸의 "한 줄로 입력"(`lineWrap=SQUEEZE`). 한/글은 저장 줄 하나에 글을 자간으로
     /// 밀어 넣고 넘치면 겹쳐 찍는다 — 저장 줄이 상자보다 크게 넘쳐도 줄을 다시 나누지 않는다.
@@ -95,7 +97,7 @@ pub struct ParagraphBox {
     /// 세로쓰기 칸·글상자의 글 방향(1·2). 0은 가로쓰기다. 세로쓰기 상자의 폭은 열 길이다.
     text_direction: u8,
 }
-crate::storage::clone_fields!(ParagraphBox, {horizontal, origin_is_derivable, line_wrap_squeeze, text_direction});
+crate::storage::clone_fields!(ParagraphBox, {horizontal, dropped, origin_is_derivable, line_wrap_squeeze, text_direction});
 
 impl ParagraphBox {
     /// 한/글이 줄에 주는 가장 짧은 폭(HWPUNIT). 정확히 0.2인치다.
@@ -106,6 +108,7 @@ impl ParagraphBox {
     pub(crate) fn column(horizontal: Range<i32>) -> Self {
         Self {
             horizontal,
+            dropped: None,
             origin_is_derivable: true,
             line_wrap_squeeze: false,
             text_direction: 0,
@@ -137,39 +140,51 @@ impl ParagraphBox {
         // 850..37418 into 852..37416 (#1440).
         let column_width_hwp =
             solver_column_width_hwp(crate::renderer::px_to_hwpunit(column_width_px, dpi));
-        Self::column(Self::inset(
-            column_width_hwp,
-            margin_left_px,
-            margin_right_px,
-            dpi,
-        ))
+        let (horizontal, dropped) =
+            Self::inset(column_width_hwp, margin_left_px, margin_right_px, dpi);
+        Self {
+            dropped,
+            ..Self::column(horizontal)
+        }
     }
 
     /// 흐름의 폭에서 문단 여백을 뺀 줄 상자. 남는 폭이 1440보다 좁으면 한/글은 두 여백을 모두 버리고 흐름의
     /// 왼쪽 끝에서 폭 1440으로 줄을 나눈다. 한컴 2024가 표 칸·글상자·단에서 똑같이 저장한다: 안쪽 3439에
-    /// 여백 1000씩이면 원점 0, 폭 1440이고 3440이면 원점 1000, 폭 1440이다.
-    fn inset(width_hwp: i32, margin_left_px: f64, margin_right_px: f64, dpi: f64) -> Range<i32> {
+    /// 여백 1000씩이면 원점 0, 폭 1440이고 3440이면 원점 1000, 폭 1440이다. 둘째 값은 버린 여백 상자다.
+    fn inset(
+        width_hwp: i32,
+        margin_left_px: f64,
+        margin_right_px: f64,
+        dpi: f64,
+    ) -> (Range<i32>, Option<Range<i32>>) {
         let left = crate::renderer::px_to_hwpunit(margin_left_px, dpi);
         let right = crate::renderer::px_to_hwpunit(margin_right_px, dpi);
         let end = width_hwp.saturating_sub(right);
         // 폭을 모르는 흐름(0 이하)에는 줄을 지어내지 않는다.
         if width_hwp > 0 && end.saturating_sub(left) < Self::MIN_LINE_WIDTH_HWP {
-            0..Self::MIN_LINE_WIDTH_HWP
+            (0..Self::MIN_LINE_WIDTH_HWP, Some(left..end))
         } else {
-            left..end
+            (left..end, None)
         }
     }
 
-    /// 그릴 때 줄에 적용할 문단 여백(px). [`Self::inset`]과 같은 줄 상자를 남긴다.
+    /// 다른 프로그램이 1440보다 좁게 저장한 줄이 여백을 지킨 상자에 있는가. 한/글은 그 줄을 그 자리에 그린다.
+    fn line_is_in(margins: &Range<i32>, (start, width): (i32, i32)) -> bool {
+        width > 0 && start == margins.start && start.saturating_add(width) == margins.end
+    }
+
+    /// 그릴 때 줄에 적용할 문단 여백(px). [`Self::inset`]과 같은 줄 상자를 남긴다. `first_line`은 그릴 첫 줄의
+    /// (원점, 폭)이다.
     pub(crate) fn kept_margins_px(
+        first_line: (i32, i32),
         width_px: f64,
         margin_left_px: f64,
         margin_right_px: f64,
         dpi: f64,
     ) -> (f64, f64) {
         let width_hwp = solver_column_width_hwp(crate::renderer::px_to_hwpunit(width_px, dpi));
-        let kept = Self::inset(width_hwp, margin_left_px, margin_right_px, dpi);
-        if kept == (0..Self::MIN_LINE_WIDTH_HWP) {
+        let (_, dropped) = Self::inset(width_hwp, margin_left_px, margin_right_px, dpi);
+        if dropped.is_some_and(|margins| !Self::line_is_in(&margins, first_line)) {
             // 가운데·오른쪽 정렬도 폭 1440인 줄 상자 안에서 한다.
             let line = crate::renderer::hwpunit_to_px(Self::MIN_LINE_WIDTH_HWP, dpi);
             (0.0, width_px - line)
@@ -264,7 +279,23 @@ impl ParagraphBox {
     /// 원본의 가시 목록 줄이 실제 문단 여백 원점을 사용하면 그 물리 상자를 복원한다.
     /// 빈 목록과 편집 줄의 원점 발행 차단은 유지하며, 저장 폭·모든 행의 원점·
     /// 텍스트 유효성은 이후 공통 프레임 수용 검사가 그대로 검증한다.
+    /// 여백을 버린 상자도 저장 줄이 모두 여백을 지킨 상자에 있으면 그 상자로 되돌린다.
     pub(crate) fn for_stored_body_rows(self, para: &crate::model::paragraph::Paragraph) -> Self {
+        let in_margins = self.dropped.as_ref().is_some_and(|margins| {
+            !para.line_segs.is_empty()
+                && !para.stored_text_partition_is_dirty()
+                && para.line_segs.iter().all(|line| {
+                    line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                        && Self::line_is_in(margins, (line.column_start, line.segment_width))
+                })
+        });
+        if in_margins {
+            return Self {
+                horizontal: self.dropped.clone().unwrap_or_default(),
+                dropped: None,
+                ..self
+            };
+        }
         let has_original_origin = !self.origin_is_derivable
             && para.text.chars().any(|ch| !ch.is_whitespace())
             && !para.stored_text_partition_is_dirty()
@@ -291,6 +322,7 @@ impl ParagraphBox {
     pub(crate) fn content(horizontal: Range<i32>) -> Self {
         Self {
             horizontal,
+            dropped: None,
             origin_is_derivable: true,
             line_wrap_squeeze: false,
             text_direction: 0,
@@ -354,8 +386,12 @@ impl ParagraphBox {
             crate::renderer::px_to_hwpunit(content_width_px, dpi),
             COLUMN_WIDTH_QUANTUM_HWP,
         );
-        Self::content(Self::inset(width_hwp, margin_left, margin_right, dpi))
-            .with_derivable_origin(matches!(head_type, HeadType::None | HeadType::Outline))
+        let (horizontal, dropped) = Self::inset(width_hwp, margin_left, margin_right, dpi);
+        Self {
+            dropped,
+            ..Self::content(horizontal)
+        }
+        .with_derivable_origin(matches!(head_type, HeadType::None | HeadType::Outline))
     }
 
     /// 원점을 발행할 수 없는 목록의 폭만으로 원점까지 인증하지 않는다.

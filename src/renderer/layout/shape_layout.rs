@@ -1165,16 +1165,18 @@ fn turned_text_box_outline(
 fn reflow_matrix_textbox_para(
     para: &mut Paragraph,
     available_width: f64,
+    width_scaled: bool,
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) {
     if !matrix_textbox_lines_need_reflow(para) {
         return;
     }
-    // 높이만 바뀐 글상자의 저장 줄이 지금 줄 상자에서 나눈 것이면 한/글의 줄 나눔이 그대로 맞다.
+    // 한/글은 가로로 늘이거나 줄인 글상자만 줄을 다시 나눈다. 높이만 바뀌고 저장 줄이 지금 줄 상자와 같으면 둔다.
     let style = styles.para_styles.get(para.para_shape_id as usize);
     let line_box = ParagraphBox::content_for_style(available_width, style, dpi).effective();
-    if !para.stored_text_partition_is_dirty()
+    if !width_scaled
+        && !para.stored_text_partition_is_dirty()
         && para.line_segs.iter().all(|line| {
             (line.column_start..line.column_start.saturating_add(line.segment_width)) == line_box
         })
@@ -4834,6 +4836,7 @@ impl LayoutEngine {
                     reflow_matrix_textbox_para(
                         &mut paragraphs[index],
                         inner_area.width,
+                        (drawing.shape_attr.render_sx.abs() - 1.0).abs() > 0.001,
                         styles,
                         self.dpi,
                     );
@@ -7660,7 +7663,7 @@ mod tests {
         });
         styles.para_styles.push(ResolvedParaStyle::default());
 
-        reflow_matrix_textbox_para(&mut para, 80.0, &styles, 96.0);
+        reflow_matrix_textbox_para(&mut para, 80.0, true, &styles, 96.0);
 
         assert_eq!(para.line_segs.len(), 1);
         assert_eq!(para.line_segs[0].text_start, 0);

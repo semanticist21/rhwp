@@ -164,8 +164,9 @@ fn stacked(
     runs.into_iter().map(|(_, at, run)| (run, at)).collect()
 }
 
-/// 저장한 줄은 한컴 PDF(2024)의 자리에 그대로 그린다. 편람 바탕쪽의 세로 제목은 높이만 줄인 글상자에서 폭 1440인 줄에
-/// 한 글자씩 저장했고, 사이냅 변환 문서는 1440보다 좁은 줄을 문단 여백 자리에 저장했다.
+/// 저장한 줄은 한컴 PDF의 자리에 그대로 그린다. 편람 바탕쪽의 세로 제목은 높이만 줄인 글상자에서 폭 1440인 줄에
+/// 한 글자씩 저장했고, 사이냅 변환 문서는 1440보다 좁은 줄을 문단 여백 자리에 저장했다. 저장한 자리가 여백과 다른
+/// 좁은 줄(74312 7쪽)은 여백을 버리고 그린다.
 #[test]
 fn stored_narrow_lines_stay_where_hancom_draws_them() {
     // (문서, 쪽, 볼 가로 범위, 글, 한컴 PDF에서 글자의 가로 px)
@@ -183,6 +184,13 @@ fn stored_narrow_lines_stay_where_hancom_draws_them() {
             35.0..70.0,
             "해당자",
             51.8,
+        ),
+        (
+            "samples/hwpx/issue2019_floating_form_74312.hwpx",
+            6,
+            630.0..645.0,
+            "일",
+            636.2,
         ),
     ];
     for (path, page, range, text, x) in cases {
