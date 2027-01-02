@@ -287,6 +287,25 @@ pub(crate) fn opens_column_zone(para: &Paragraph) -> bool {
             .any(|ctrl| matches!(ctrl, Control::SectionDef(_)))
 }
 
+/// 조각에 시작이 들지 않은 필드의 끝 표지를 걷는다. 블록 책갈피 안에서 시작한 복사는 시작을 두고 오므로,
+/// 남은 끝은 HWPX에 짝 없이 저장되고 HWP에서는 사라진다. 시작을 모르는 끝(0)은 그대로 둔다.
+fn drop_unopened_field_ends(paragraphs: &mut [Paragraph]) {
+    let opened: Vec<u32> = (paragraphs.iter().flat_map(|para| &para.controls))
+        .filter_map(|control| match control {
+            Control::Field(field) => Some(field.field_id),
+            _ => None,
+        })
+        .collect();
+    for para in paragraphs {
+        for index in (0..para.orphan_field_ends.len()).rev() {
+            let begin = para.orphan_field_ends[index].begin_id_ref;
+            if begin != 0 && !opened.contains(&begin) {
+                para.remove_orphan_field_end(index);
+            }
+        }
+    }
+}
+
 pub(super) fn strip_structural_controls_for_text_clipboard(para: &mut Paragraph) {
     // [#4149] clip 사본이지만 다중 문단 붙여넣기에서 중간 문단이 통째로 문서에
     // 스플라이스되어 렌더 입력이 될 수 있다 — 컨트롤 제거로 compose 입력이
@@ -1188,6 +1207,7 @@ impl DocumentCore {
             }
             strip_structural_controls_for_text_clipboard(para);
         }
+        drop_unopened_field_ends(&mut clip_paragraphs);
 
         // 플레인 텍스트 추출
         let plain_text: String = clip_paragraphs
@@ -1279,6 +1299,7 @@ impl DocumentCore {
         for para in &mut clip_paragraphs {
             strip_structural_controls_for_text_clipboard(para);
         }
+        drop_unopened_field_ends(&mut clip_paragraphs);
 
         let plain_text: String = clip_paragraphs
             .iter()
@@ -1343,6 +1364,7 @@ impl DocumentCore {
         for para in &mut clip_paragraphs {
             strip_structural_controls_for_text_clipboard(para);
         }
+        drop_unopened_field_ends(&mut clip_paragraphs);
         let plain_text = clip_paragraphs
             .iter()
             .map(|para| para.text.as_str())
