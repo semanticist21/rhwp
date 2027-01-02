@@ -120,7 +120,7 @@ fn shape_changes_break_body_columns_like_typing() {
     type Edit = fn(&mut DocumentCore) -> String;
     let edits: [(&str, Option<u32>, Edit); 5] = [
         // 빈칸만 장평을 따라 750씩 나아간다.
-        ("장평 150%", Some(61), |doc| {
+        ("장평 150%", Some(62), |doc| {
             let ratios = r#"{"ratios":[150,150,150,150,150,150,150]}"#;
             doc.apply_char_format_native(0, 1, 0, 85, ratios).unwrap()
         }),
@@ -137,7 +137,7 @@ fn shape_changes_break_body_columns_like_typing() {
                 .unwrap()
         }),
         // '본문' 스타일은 왼쪽 여백이 1500이다.
-        ("본문 스타일", Some(63), |doc| {
+        ("본문 스타일", Some(64), |doc| {
             doc.apply_style_native(0, 1, 1).unwrap()
         }),
     ];
@@ -224,21 +224,28 @@ fn deleting_an_inline_object_keeps_vertical_cell_columns() {
     };
     let typed = starts(&doc);
     assert!(typed.len() > 3, "{typed:?}");
-    let path = [(control, 0, 0)];
-    doc.create_table_in_cell_by_path_native(
+    let png = include_bytes!("../../assets/logo/logo-16.png");
+    doc.insert_picture_in_cell_native(
         0,
         para,
-        &path,
+        1,
+        &[(control, 0, 0)],
+        png,
+        1000,
+        1000,
         1,
         1,
-        1,
-        Some(&[1000]),
-        Some(&[1000]),
-        true,
+        "png",
+        "그림",
+        None,
+        None,
     )
     .unwrap();
     let steps = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
-    doc.delete_cell_table_control_by_path_native(0, para, &steps, 0)
+    let inline = r#"{"treatAsChar":true}"#;
+    doc.set_cell_picture_properties_by_path_native(0, para, &steps, 0, inline)
+        .unwrap();
+    doc.delete_cell_picture_control_by_path_native(0, para, &steps, 0)
         .unwrap();
     assert_eq!(starts(&doc), typed);
 }
