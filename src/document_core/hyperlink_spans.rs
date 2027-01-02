@@ -23,7 +23,7 @@ pub(crate) struct LinkSpan {
     pub(crate) control: usize,
     start: usize,
     pub(crate) last: usize,
-    end: usize,
+    pub(crate) end: usize,
 }
 
 impl LinkSpan {
@@ -43,6 +43,16 @@ impl LinkSpan {
         match list.get(self.first)?.controls.get(self.control)? {
             Control::Field(field) => Some(field),
             _ => None,
+        }
+    }
+
+    /// 시작과 끝 표지만 걷는다.
+    pub(crate) fn remove_marks(&self, list: &mut [Paragraph]) {
+        list[self.first].remove_unclosed_field_begin(self.control);
+        let end = (list[self.last].orphan_field_ends.iter())
+            .position(|end| end.begin_id_ref == self.field_id);
+        if let Some(end) = end {
+            list[self.last].remove_orphan_field_end(end);
         }
     }
 
@@ -117,12 +127,7 @@ pub(super) fn divide_links(
         let Some(field) = span.field(list).cloned() else {
             break;
         };
-        list[span.first].remove_unclosed_field_begin(span.control);
-        let end = (list[span.last].orphan_field_ends.iter())
-            .position(|end| end.begin_id_ref == span.field_id);
-        if let Some(end) = end {
-            list[span.last].remove_orphan_field_end(end);
-        }
+        span.remove_marks(list);
         let mut rest = field.clone();
         rest.field_id = *next_id;
         *next_id += 1;

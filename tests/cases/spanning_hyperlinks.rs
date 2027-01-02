@@ -532,3 +532,65 @@ fn sorting_across_a_link_is_refused() {
     assert!(matches!(error, HwpError::Refusal(_)), "{error:?}");
     assert_eq!(doc.export_hwpx_native().unwrap(), before);
 }
+
+/// 한 문단 링크처럼, 링크 글을 모두 지우면 링크도 사라진다. 남으면 글 없는 링크가 주소를 지닌 채 저장된다.
+#[test]
+fn deleting_all_text_of_a_link_removes_it() {
+    for (start, end, left) in [
+        ((0, 0), (2, 3), vec![]),
+        ((0, 1), (2, 2), vec![]),
+        ((0, 2), (2, 2), vec![(0, "나")]),
+        ((0, 1), (2, 1), vec![(0, "아")]),
+    ] {
+        for logical in [true, false] {
+            let mut doc = lines(&["가나다", "라마바", "사아자", "끝"]);
+            doc.insert_spanning_hyperlink_native(
+                &HyperlinkTarget::body(0, 0),
+                1,
+                (2, 2),
+                &uri(URL),
+                "",
+                false,
+            )
+            .unwrap();
+            if logical {
+                doc.delete_range_logical_native(0, start.0, start.1, end.0, end.1)
+                    .unwrap();
+            } else {
+                doc.delete_range_native(0, start.0, start.1, end.0, end.1, None)
+                    .unwrap();
+            }
+            for core in std::iter::once(&*doc).chain(&reopened(&doc)) {
+                assert_eq!(covered(core), expected(&left, URL), "{start:?} {end:?}");
+                assert_eq!(loose_marks(core), 0);
+                let fields = (core.document().sections[0].paragraphs.iter())
+                    .flat_map(|p| &p.controls)
+                    .filter(|control| matches!(control, Control::Field(_)))
+                    .count();
+                assert_eq!(fields, left.len(), "{start:?} {end:?}");
+            }
+        }
+    }
+
+    let mut doc = lines(&["본문"]);
+    let made: serde_json::Value =
+        serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+    let (para, control) = (
+        made["paraIdx"].as_u64().unwrap() as usize,
+        made["controlIdx"].as_u64().unwrap() as usize,
+    );
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가나다라")
+        .unwrap();
+    doc.split_paragraph_in_cell_native(0, para, control, 0, 0, 2, None)
+        .unwrap();
+    let cell = HyperlinkTarget {
+        section: 0,
+        para,
+        cell_path: vec![(control, 0, 0)],
+    };
+    doc.insert_spanning_hyperlink_native(&cell, 1, (1, 1), &uri(URL), "", false)
+        .unwrap();
+    doc.delete_range_native(0, 0, 0, 1, 2, Some((para, control, 0)))
+        .unwrap();
+    assert!(doc.hyperlinks_native(&cell).unwrap().is_empty());
+}
