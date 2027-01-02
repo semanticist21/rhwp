@@ -231,14 +231,14 @@ fn inner_width(table: &Table, cell: &Cell) -> i64 {
     i64::from(cell.width) - i64::from(padding.left) - i64::from(padding.right)
 }
 
-/// 칸 높이를 정한 규칙이 개체를 쌓은 자리. 서로 겹쳐 아래로 내려간 개체가 있거나 한 문단에 자리 차지 개체가 여럿인 칸만
+/// 칸 높이를 정한 규칙이 개체를 쌓은 자리. 서로 겹쳐 아래로 내려간 개체나 글을 아래로 미는 자리 차지 개체가 있는 칸만
 /// 낸다. 행 높이를 규칙으로 정한 표([`rule_rows_px`])는 그 개체와 글을 이 자리에 그려야 행 안에 들고 서로 가리지 않는다.
 pub(crate) fn stacked_cell(table: &Table, cell: &Cell) -> Option<StackedCell> {
     let (mut stacking, mut moved) = (0, false);
     for para in &cell.paragraphs {
         let objects = || (para.controls.iter()).filter_map(|control| ObjectBox::new(control, 0));
         stacking += objects().filter(|object| object.stacks).count();
-        moved |= objects().filter(|object| object.takes_place).count() > 1;
+        moved |= objects().any(|object| object.takes_place);
     }
     if stacking < 2 && !moved || cell.text_direction != 0 {
         return None;
