@@ -780,6 +780,7 @@ fn validate_common(
         // [#9031] 표와 사각형만 `SHAPEOBJECT` 를 방출한다.
         || (!shape_object
             && (common.z_order != 0
+                || common.locked
                 || common.size_protect
                 || common.affect_line_spacing
                 || common.prevent_page_break != 0
