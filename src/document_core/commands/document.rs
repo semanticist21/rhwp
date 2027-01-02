@@ -27,8 +27,8 @@ use crate::model::document::Document;
 use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{Caption, DrawingObjAttr, ShapeObject};
 use crate::renderer::composer::{
-    compose_section, control_owns_body_band, layout_picture_band, reflow_line_segs,
-    reflow_line_segs_in_stored_section, ParagraphBox,
+    compose_section, control_owns_body_band, layout_picture_band, reflow_body_line_segs,
+    reflow_line_segs, reflow_line_segs_in_stored_section, ParagraphBox,
 };
 use crate::renderer::layout::LayoutEngine;
 use crate::renderer::page_layout::PageLayoutInfo;
@@ -3255,9 +3255,10 @@ impl DocumentCore {
                     let para = &mut section.paragraphs[pi];
                     let para_style = styles.para_styles.get(para.para_shape_id as usize);
                     // 본문: 열 상자.
-                    reflow_line_segs(
+                    reflow_body_line_segs(
                         para,
                         ParagraphBox::body_for_style(col_width, para_style, dpi),
+                        section.section_def.text_direction,
                         &styles,
                         dpi,
                     );

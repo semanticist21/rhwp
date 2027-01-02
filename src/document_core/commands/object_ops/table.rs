@@ -2347,6 +2347,7 @@ impl DocumentCore {
             Self::reflow_paragraph_line_segs_after_control_delete(
                 para,
                 &removed,
+                0,
                 &self.styles,
                 self.dpi,
             );
@@ -2354,8 +2355,12 @@ impl DocumentCore {
         // 글을 밀던 어울림·자리 차지 개체가 떠나 비켜 놓은 줄은 그 개체 옆 폭이다. 타자처럼 칸 폭으로
         // 다시 짠다. 남은 개체는 아래 둘레 감싸기가 다시 비켜 놓는다. 글자처럼 놓인 개체는 위 삭제가
         // 줄을 다시 나눴고, 글 앞·뒤 개체와 표는 줄을 차지하지 않아 한컴이 저장한 줄을 그대로 둔다.
+        // 세로쓰기 칸·글상자도 위 삭제가 가로 폭으로 나눴으므로 세로 전진으로 다시 나눈다.
         let cell_para_idx = path.last().map_or(0, |entry| entry.2);
-        if beside_text {
+        let vertical = self
+            .resolve_innermost_cell_metrics(section_idx, parent_para_idx, &path)
+            .is_some_and(|metrics| metrics.text_direction != 0);
+        if beside_text || (took_line && vertical) {
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para_idx);
         }
         self.release_cell_float_bands(section_idx, parent_para_idx, &path, &bands);

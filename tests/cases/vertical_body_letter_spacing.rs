@@ -105,3 +105,140 @@ fn scripts_and_full_width_marks_advance_as_hancom_prints_them() {
         }
     }
 }
+
+/// 문단 1의 열마다 첫 글자 자리.
+fn column_starts(doc: &DocumentCore) -> Vec<u32> {
+    let lines = &doc.document().sections[0].paragraphs[1].line_segs;
+    lines.iter().map(|line| line.text_start).collect()
+}
+
+/// 문단 1은 열 길이 58672에서 한/글이 65번째 글자 앞에서 나눈 글이다. 글자는 1000, 빈칸은 500씩 나아간다.
+/// 글자 모양·문단 모양·스타일을 바꿔도 글을 넣을 때처럼 세로 전진으로 나누고, 저장해도 그대로다.
+#[test]
+fn shape_changes_break_body_columns_like_typing() {
+    let bytes = std::fs::read("tests/fixtures/vertical_section/upright.hwpx").unwrap();
+    type Edit = fn(&mut DocumentCore) -> String;
+    let edits: [(&str, Option<u32>, Edit); 5] = [
+        // 빈칸만 장평을 따라 750씩 나아간다.
+        ("장평 150%", Some(61), |doc| {
+            let ratios = r#"{"ratios":[150,150,150,150,150,150,150]}"#;
+            doc.apply_char_format_native(0, 1, 0, 85, ratios).unwrap()
+        }),
+        ("앞 여덟 자 14pt", Some(62), |doc| {
+            doc.apply_char_format_native(0, 1, 0, 8, r#"{"fontSize":1400}"#)
+                .unwrap()
+        }),
+        ("첫 줄 들여쓰기", None, |doc| {
+            doc.apply_para_format_native(0, 1, r#"{"indent":6000}"#)
+                .unwrap()
+        }),
+        ("문단 여백", None, |doc| {
+            doc.apply_para_format_native(0, 1, r#"{"marginLeft":6000,"marginRight":6000}"#)
+                .unwrap()
+        }),
+        // '본문' 스타일은 왼쪽 여백이 1500이다.
+        ("본문 스타일", Some(63), |doc| {
+            doc.apply_style_native(0, 1, 1).unwrap()
+        }),
+    ];
+    for (name, first, edit) in edits {
+        let mut doc = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(column_starts(&doc), [0, 65]);
+        edit(&mut doc);
+        let starts = column_starts(&doc);
+        assert_ne!(starts, [0, 65], "{name}");
+        if let Some(first) = first {
+            assert_eq!(starts[1], first, "{name}: {starts:?}");
+        }
+        for (format, saved) in [
+            ("HWPX", doc.export_hwpx_native().unwrap()),
+            ("HWP", doc.export_hwp_native().unwrap()),
+        ] {
+            let again = DocumentCore::from_bytes(&saved).unwrap();
+            assert_eq!(column_starts(&again), starts, "{name} {format}");
+        }
+        doc.insert_text_native(0, 1, 85, "가").unwrap();
+        doc.delete_text_native(0, 1, 85, 1).unwrap();
+        assert_eq!(column_starts(&doc), starts, "{name}: 글을 넣었다 지움");
+    }
+}
+
+/// 되돌리기와 개체 지우기도 한/글이 저장한 열로 돌아온다.
+#[test]
+fn undone_shapes_and_deleted_objects_return_to_the_stored_columns() {
+    let bytes = std::fs::read("tests/fixtures/vertical_section/upright.hwpx").unwrap();
+    let mut doc = DocumentCore::from_bytes(&bytes).unwrap();
+    let para = &doc.document().sections[0].paragraphs[1];
+    let (para_shape, char_shape) = (para.para_shape_id, para.char_shapes[0].char_shape_id);
+    let runs = doc.get_char_shape_runs_native(0, 1, 0, 85).unwrap();
+    let ratios = r#"{"ratios":[150,150,150,150,150,150,150]}"#;
+
+    doc.apply_char_format_native(0, 1, 0, 85, ratios).unwrap();
+    doc.set_char_shape_runs_native(0, 1, 0, 85, &runs).unwrap();
+    assert_eq!(column_starts(&doc), [0, 65], "글자 모양 구간");
+
+    doc.apply_char_format_native(0, 1, 0, 85, ratios).unwrap();
+    doc.set_char_shape_id_native(0, 1, 0, 85, char_shape)
+        .unwrap();
+    assert_eq!(column_starts(&doc), [0, 65], "글자 모양 번호");
+
+    doc.apply_para_format_native(0, 1, r#"{"marginLeft":6000}"#)
+        .unwrap();
+    doc.set_para_shape_id_native(0, 1, para_shape).unwrap();
+    assert_eq!(column_starts(&doc), [0, 65], "문단 모양 번호");
+
+    doc.reflow_body_paragraph_range_native(0, 1..2).unwrap();
+    assert_eq!(column_starts(&doc), [0, 65], "본문 다시 나누기");
+
+    let made = doc
+        .insert_equation_native(0, 1, 10, "x+y", 1000, 0)
+        .unwrap();
+    let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+    let control = made["controlIdx"].as_u64().unwrap() as usize;
+    doc.delete_equation_control_native(0, 1, control).unwrap();
+    assert_eq!(column_starts(&doc), [0, 65], "수식 지우기");
+}
+
+#[test]
+fn deleting_an_inline_object_keeps_vertical_cell_columns() {
+    use rhwp::model::control::Control;
+    let mut doc = rhwp::wasm_api::HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let made = doc.create_table_native(0, 0, 0, 1, 2).unwrap();
+    let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+    let para = made["paraIdx"].as_u64().unwrap() as usize;
+    let control = made["controlIdx"].as_u64().unwrap() as usize;
+    let cell = r#"{"textDirection":2,"height":8220,"width":9000}"#;
+    doc.set_cell_properties_native(0, para, control, 0, cell)
+        .unwrap();
+    let text = "가나 ABCDEFGHIJKLMNOPQRSTUVWXYZ 다라마바사";
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, text)
+        .unwrap();
+    let starts = |doc: &rhwp::wasm_api::HwpDocument| -> Vec<u32> {
+        let host = &doc.document().sections[0].paragraphs[para];
+        let Control::Table(table) = &host.controls[control] else {
+            panic!("표가 아니다");
+        };
+        let lines = &table.cells[0].paragraphs[0].line_segs;
+        lines.iter().map(|line| line.text_start).collect()
+    };
+    let typed = starts(&doc);
+    assert!(typed.len() > 3, "{typed:?}");
+    let path = [(control, 0, 0)];
+    doc.create_table_in_cell_by_path_native(
+        0,
+        para,
+        &path,
+        1,
+        1,
+        1,
+        Some(&[1000]),
+        Some(&[1000]),
+        true,
+    )
+    .unwrap();
+    let steps = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+    doc.delete_cell_table_control_by_path_native(0, para, &steps, 0)
+        .unwrap();
+    assert_eq!(starts(&doc), typed);
+}

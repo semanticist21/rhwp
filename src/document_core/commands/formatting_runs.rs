@@ -3,7 +3,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::{CharShapeRun, Paragraph};
-use crate::renderer::composer::{reflow_line_segs, ParagraphBox};
+use crate::renderer::composer::{reflow_body_line_segs, ParagraphBox};
 use crate::renderer::page_layout::PageLayoutInfo;
 
 fn range_error(detail: impl std::fmt::Display) -> HwpError {
@@ -128,9 +128,11 @@ impl DocumentCore {
             styles.para_styles.get(paragraph.para_shape_id as usize),
             self.dpi,
         );
-        let paragraph = &mut self.document.sections[sec].paragraphs[para];
+        let section = &mut self.document.sections[sec];
+        let text_direction = section.section_def.text_direction;
+        let paragraph = &mut section.paragraphs[para];
         paragraph.restore_char_shape_runs(start, end, &runs);
-        reflow_line_segs(paragraph, available, &styles, self.dpi);
+        reflow_body_line_segs(paragraph, available, text_direction, &styles, self.dpi);
         self.document.sections[sec].raw_stream = None;
         self.rebuild_paragraph_deferred_in_batch(sec, para);
         self.event_log.push(DocumentEvent::CharFormatChanged {

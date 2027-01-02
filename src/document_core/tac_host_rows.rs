@@ -13,7 +13,7 @@ use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::model::table::{Table, TablePageBreak};
-use crate::renderer::composer::{line_flow_end, paragraph_flow_end, reflow_line_segs};
+use crate::renderer::composer::{line_flow_end, paragraph_flow_end, reflow_body_line_segs};
 use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{
     declared_and_object_row_heights, CommandedRows, HeightMeasurer, MeasuredTable,
@@ -627,7 +627,16 @@ impl DocumentCore {
         para.line_segs.clear();
         let paragraph_box =
             body_paragraph_box_for_para_shape(self, section_idx, para.para_shape_id, &self.styles);
-        reflow_line_segs(&mut para, paragraph_box, &self.styles, self.dpi);
+        let text_direction = self.document.sections[section_idx]
+            .section_def
+            .text_direction;
+        reflow_body_line_segs(
+            &mut para,
+            paragraph_box,
+            text_direction,
+            &self.styles,
+            self.dpi,
+        );
         para
     }
 

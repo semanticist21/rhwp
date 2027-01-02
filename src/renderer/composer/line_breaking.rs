@@ -9050,6 +9050,22 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     para.line_segs = segs;
 }
 
+/// 본문 문단의 줄을 다시 나눈다. `text_direction`은 그 구역의 글자 방향이다.
+///
+/// 세로쓰기 본문은 그리기와 같은 세로 전진으로 열을 나누고, 칸과 달리 들여쓰기와 탭도 센다. 둘 가운데
+/// 하나라도 빠지면 열이 쪽 아래에 못 미치거나 넘으므로, 본문은 `reflow_line_segs` 대신 이 함수로 나눈다.
+pub(crate) fn reflow_body_line_segs(
+    para: &mut Paragraph,
+    paragraph_box: ParagraphBox,
+    text_direction: u8,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) {
+    let _direction = styles.text_direction_scope(text_direction);
+    let paragraph_box = paragraph_box.with_text_direction(text_direction);
+    reflow_line_segs(para, paragraph_box, styles, dpi);
+}
+
 /// 셀 분할로 저장 폭이 stale해진 문단을 다시 조판한다.
 ///
 /// 한컴은 좁아진 셀에서만 본문 뒤의 inline control을 별도 source line으로 저장한다.

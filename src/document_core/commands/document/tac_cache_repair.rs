@@ -158,7 +158,7 @@ pub(super) fn repair(
     dpi: f64,
 ) {
     use crate::renderer::composer::{
-        paragraph_flow_end, recalculate_loaded_section_vpos, reflow_line_segs, ParagraphBox,
+        paragraph_flow_end, recalculate_loaded_section_vpos, reflow_body_line_segs, ParagraphBox,
     };
     let hwp3 = document.layout_profile().hwp3_layout();
     for section in &mut document.sections {
@@ -218,7 +218,8 @@ pub(super) fn repair(
                     );
                 }
             }
-            reflow_line_segs(&mut projected, box_, styles, dpi);
+            let text_direction = section.section_def.text_direction;
+            reflow_body_line_segs(&mut projected, box_, text_direction, styles, dpi);
             if projected.line_segs.is_empty() {
                 continue;
             }

@@ -710,6 +710,7 @@ impl DocumentCore {
         Self::reflow_paragraph_line_segs_after_control_delete(
             para,
             &removed,
+            section.section_def.text_direction,
             &self.styles,
             self.dpi,
         );

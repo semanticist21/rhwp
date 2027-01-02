@@ -25,7 +25,8 @@ use crate::model::shape::{ShapeObject, TextWrap, VertRelTo};
 use crate::model::style::Alignment;
 use crate::renderer::composer::{
     compose_paragraph, control_owns_edited_band, layout_edited_picture_band,
-    layout_paragraph_in_frame, reflow_line_segs, reflow_line_segs_after, ParagraphBox,
+    layout_paragraph_in_frame, reflow_body_line_segs, reflow_line_segs, reflow_line_segs_after,
+    ParagraphBox,
 };
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
@@ -1937,9 +1938,10 @@ impl DocumentCore {
                 .para_styles
                 .get(paragraph.para_shape_id as usize);
             // 본문: 열 상자.
-            reflow_line_segs(
+            reflow_body_line_segs(
                 paragraph,
                 ParagraphBox::body_for_style(column_area.width, para_style, self.dpi),
+                section.section_def.text_direction,
                 &self.styles,
                 self.dpi,
             );
