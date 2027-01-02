@@ -1053,9 +1053,12 @@ impl TypesetEngine {
             && split_end_cut.is_empty()
             && split_end_limit <= 0.0
             && end_row > cursor_row
-            // 첫 쪽 조각만 적은 표는 마지막 행도 그 조각 뒤의 물리 잔여를 다음 쪽에 잇는다.
+            // 마지막 행도 쪽 끝에서 잘린 빈 자리를 다음 쪽에 잇는다.
             && (end_row < row_count
-                || crate::document_core::table_height::states_first_piece(table))
+                || crate::document_core::table_height::cuts_blank_rest_at_page_end(
+                    table,
+                    end_row - 1,
+                ))
         {
             if let Some(height) = end_row_height_override {
                 // 앞 쪽에서 이어받은 행은 그 잔여에서 이번 조각만 빼고, 잔여를 모르면 앞 조각까지 모두 뺀다(emit과 같다).

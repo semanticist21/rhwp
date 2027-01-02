@@ -708,8 +708,6 @@ impl DocumentCore {
         doc.refresh_stale_table_heights();
         doc.rebuild_embedded_exact_font_sources();
         doc.repair_reparsed_split_cell_cache();
-        // 첫 쪽 나누기도 불러온 표를 편집한 표로 보지 않아야 편집한 뒤와 같은 자리에서 자른다.
-        doc.capture_loaded_table_frames();
         if viewport {
             doc.viewport_layout = Some(crate::document_core::ViewportLayout::default());
             doc.composed.resize_with(sec_count, Vec::new);

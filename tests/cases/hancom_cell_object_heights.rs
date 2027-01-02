@@ -7,9 +7,11 @@
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::table::Table;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
 /// 사례, 문단(`|`로 나눔), 개체(`;`로 나눔), 표 높이, 글줄의 위 끝. 개체는 배치·쪽 영역 안으로 제한·겹침 허용·세로 기준·
-/// 가로 기준·세로 오프셋·가로 오프셋·위 여백·아래 여백·너비·높이·문단·글자 자리다.
+/// 가로 기준·세로 오프셋·가로 오프셋·위 여백·아래 여백·너비·높이·문단·글자 자리다. 마지막 칸은 개체가 둘 이상일 때
+/// 한컴 PDF에서 잰 개체마다의 위 끝이다(칸 안쪽 위에서 잰 HWPUNIT, 인쇄 눈금 때문에 3쯤 크다).
 const CASES: &str = include_str!("../fixtures/cell_object_heights_hancom2024.tsv");
 
 const PNG: [u8; 65] = [
@@ -150,13 +152,41 @@ fn measured(doc: &DocumentCore, (para, control): (usize, usize)) -> (u32, Vec<i3
     (table.common.height, tops)
 }
 
+/// 첫 칸에 그린 개체의 위 끝. 사례마다 개체의 높이가 달라 높이로 짝을 찾는다.
+fn drawn_tops(doc: &DocumentCore, objects: &[Object]) -> Vec<f64> {
+    fn read(node: &RenderNode, cell: &mut Option<f64>, images: &mut Vec<(f64, f64)>) {
+        match &node.node_type {
+            RenderNodeType::TableCell(_) => {
+                cell.get_or_insert(node.bbox.y);
+            }
+            RenderNodeType::Image(_) => images.push((node.bbox.y, node.bbox.height)),
+            _ => {}
+        }
+        for child in &node.children {
+            read(child, cell, images);
+        }
+    }
+    let (mut cell, mut images) = (None, Vec::new());
+    let page = doc.build_page_render_tree(0).expect("첫 쪽");
+    read(&page.root, &mut cell, &mut images);
+    let inside = cell.expect("첫 칸") * 75.0 + 141.0;
+    (objects.iter())
+        .filter_map(|object| {
+            let height = f64::from(object.numbers[5]);
+            (images.iter()).find(|image| (image.1 * 75.0 - height).abs() < 10.0)
+        })
+        .map(|image| image.0 * 75.0 - inside)
+        .collect()
+}
+
 #[test]
 fn an_object_in_a_cell_sets_the_row_height_hancom_gives() {
     let mut failures = Vec::new();
     let mut kept: Option<(&str, (DocumentCore, usize, usize))> = None;
     let mut count = 0;
     for line in CASES.lines() {
-        let [case, paragraphs, objects, height, tops] = line.split('\t').collect::<Vec<_>>()[..]
+        let [case, paragraphs, objects, height, tops, drawn] =
+            line.split('\t').collect::<Vec<_>>()[..]
         else {
             panic!("{line}");
         };
@@ -218,20 +248,22 @@ fn an_object_in_a_cell_sets_the_row_height_hancom_gives() {
                 .collect::<Vec<i32>>(),
         );
         let open = |bytes: &[u8]| DocumentCore::from_bytes(bytes).expect("다시 열기");
-        let results = [
-            ("화면", measured(&doc, at)),
-            (
-                "HWP",
-                measured(&open(&doc.export_hwp_native().expect("HWP")), at),
-            ),
-            (
-                "HWPX",
-                measured(&open(&doc.export_hwpx_native().expect("HWPX")), at),
-            ),
-        ];
-        for (name, result) in results {
+        let hwp = open(&doc.export_hwp_native().expect("HWP"));
+        let hwpx = open(&doc.export_hwpx_native().expect("HWPX"));
+        for (name, doc) in [("화면", &doc), ("HWP", &hwp), ("HWPX", &hwpx)] {
+            let result = measured(doc, at);
             if result != expected {
                 failures.push(format!("{case} {name}: {result:?}, 한컴 {expected:?}"));
+            }
+            if drawn.is_empty() {
+                continue;
+            }
+            let tops = drawn_tops(doc, &objects);
+            let off = |(top, hancom): (&f64, &str)| {
+                (top - hancom.parse::<f64>().expect("위 끝")).abs() > 20.0
+            };
+            if tops.len() != objects.len() || tops.iter().zip(drawn.split(' ')).any(off) {
+                failures.push(format!("{case} {name}: 그린 자리 {tops:?}, 한컴 {drawn}"));
             }
         }
         kept = sequence.map(|name| (name, (doc, para, control)));
@@ -243,4 +275,46 @@ fn an_object_in_a_cell_sets_the_row_height_hancom_gives() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// 문단 위 간격은 자리 차지 개체와 겹친다. 글은 둘 가운데 큰 만큼만 내려간다.
+#[test]
+fn space_before_is_not_added_to_the_object_above_the_text() {
+    for (space, paragraph, height) in [
+        (0, 0, 19482),
+        (200, 0, 19682),
+        (1000, 0, 20482),
+        (200, 1, 19682),
+        (1000, 1, 20482),
+    ] {
+        let (mut doc, para, control) = table("첫째|둘째|셋째");
+        let at = (para, control);
+        for index in 0..3 {
+            let props = format!(r#"{{"spacingBefore":{space}}}"#);
+            doc.apply_para_format_in_cell_native(0, para, control, 0, index, &props)
+                .expect("문단 모양");
+        }
+        let before = measured(&doc, at);
+        let path = [(control, 0, paragraph)];
+        doc.insert_picture_in_cell_native(
+            0, para, 0, &path, &PNG, 9000, 15000, 1, 1, "png", "", None, None,
+        )
+        .expect("그림 넣기");
+        let picture = pictures(&doc, at, paragraph)[0];
+        let object = format!("TOP_AND_BOTTOM 1 0 PARA PARA 0 0 0 0 9000 15000 {paragraph} 0");
+        let object = Object::parse(&object);
+        set(&mut doc, at, picture, &object);
+        let name = format!("간격 {space} 문단 {paragraph}");
+        // 둘째 줄의 빈 칸 높이 1282를 더한다.
+        assert_eq!(measured(&doc, at).0, height + 1282, "{name}");
+        for bytes in [doc.export_hwp_native(), doc.export_hwpx_native()] {
+            let opened = DocumentCore::from_bytes(&bytes.expect("저장")).expect("다시 열기");
+            assert_eq!(measured(&opened, at), measured(&doc, at), "{name}");
+        }
+        let path =
+            format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":{paragraph}}}]"#);
+        doc.delete_cell_picture_control_by_path_native(0, para, &path, picture)
+            .expect("그림 지우기");
+        assert_eq!(measured(&doc, at), before, "{name} 지움");
+    }
 }

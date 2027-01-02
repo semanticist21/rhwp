@@ -128,15 +128,13 @@ pub(crate) fn states_first_piece(table: &Table) -> bool {
             > i64::from(table.common.height) + i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU)
 }
 
-/// 글 아래 빈 자리가 쪽 끝을 넘는 행을 거기서 자르는가. 첫 쪽 조각의 높이를 적어 둔 표와, 저장하면 그렇게 적힐 편집한
-/// 표가 그렇다. 글로 꽉 찬 행은 줄에서 나뉘고 다음 쪽에는 남은 글의 높이만 놓인다(한컴 2024: 50줄 82682짜리 행은 남은
-/// 18903을, 79682짜리 행은 남은 열 줄 15682를 놓는다).
+/// 쪽 끝을 넘는 행을 글 아래 빈 자리에서 자르는가. 글로 꽉 찬 행은 줄에서 나뉘고 다음 쪽에는 남은 글의 높이만
+/// 놓인다(한컴 2024: 50줄 82682짜리 행은 남은 18903을, 79682짜리 행은 남은 열 줄 15682를 놓는다).
 pub(crate) fn cuts_blank_rest_at_page_end(table: &Table, row: usize) -> bool {
-    let edited = table.loaded_frame.is_none()
-        && states_heights(table)
-        && !table.common.treat_as_char
-        && table.layout_page_break() == TablePageBreak::RowBreak;
-    if !edited && !states_first_piece(table) {
+    if !states_heights(table)
+        || table.common.treat_as_char
+        || table.layout_page_break() != TablePageBreak::RowBreak
+    {
         return false;
     }
     let cells = || (table.cells.iter()).filter(|cell| usize::from(cell.row) == row);
