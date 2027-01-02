@@ -1951,6 +1951,16 @@ impl LayoutEngine {
         }
     }
 
+    /// 글자처럼 취급 도형이 줄에서 차지하는 (폭, 높이). 옆 캡션은 폭을, 위·아래 캡션은 높이를 늘린다.
+    fn captioned_inline_shape_size(&self, shape: &ShapeObject) -> (f64, f64) {
+        use crate::renderer::composer::{inline_shape_width_hu, with_vertical_caption_hu};
+        let height = with_vertical_caption_hu(shape, shape.common().height as i32);
+        (
+            hwpunit_to_px(inline_shape_width_hu(shape), self.dpi),
+            hwpunit_to_px(height, self.dpi),
+        )
+    }
+
     /// 도형 캡션을 그린다. 첫 좌표는 캡션까지 품은 상자, 다음 좌표는 도형의 왼쪽 위다.
     /// `context`가 있으면 표 캡션처럼 그 경로에 셀 65534 마디를 이어, 캡션 글의 캐럿·누르기가
     /// 셀 API로 이어지게 한다.
@@ -5665,12 +5675,10 @@ impl LayoutEngine {
             for ctrl in &para.controls {
                 match ctrl {
                     Control::Shape(shape) => {
-                        let child_common = shape.as_ref().common();
-                        if child_common.treat_as_char {
-                            total_inline_width +=
-                                hwpunit_to_px(child_common.width as i32, self.dpi);
-                            max_inline_height = max_inline_height
-                                .max(hwpunit_to_px(child_common.height as i32, self.dpi));
+                        if shape.common().treat_as_char {
+                            let (width, height) = self.captioned_inline_shape_size(shape);
+                            total_inline_width += width;
+                            max_inline_height = max_inline_height.max(height);
                         }
                     }
                     Control::Picture(pic) => {
@@ -5804,11 +5812,7 @@ impl LayoutEngine {
                 let tac_width = |ctrl: &Control| -> Option<(f64, f64)> {
                     match ctrl {
                         Control::Shape(shape) if shape.as_ref().common().treat_as_char => {
-                            let c = shape.as_ref().common();
-                            Some((
-                                hwpunit_to_px(c.width as i32, self.dpi),
-                                hwpunit_to_px(c.height as i32, self.dpi),
-                            ))
+                            Some(self.captioned_inline_shape_size(shape))
                         }
                         Control::Picture(pic) if pic.common.treat_as_char => Some((
                             hwpunit_to_px(pic.common.width as i32, self.dpi),
@@ -5996,7 +6000,7 @@ impl LayoutEngine {
                             // 인라인 도형: 텍스트 내 삽입 위치까지의 advance를 반영하여 배치
                             advance_to_control(&mut inline_x);
                             let x = inline_x;
-                            inline_x += child_w;
+                            inline_x += self.captioned_inline_shape_size(shape).0;
                             (x, inline_obj_y)
                         } else if paper_anchored {
                             let x = if matches!(
@@ -6072,6 +6076,13 @@ impl LayoutEngine {
                         });
                         let empty_map = std::collections::HashMap::new();
                         let first_new_child = textbox_node.children.len();
+                        // 본문·표 칸 도형처럼 위·왼쪽 캡션만큼 도형을 옮기고 캡션을 그린다.
+                        let caption = shape_caption_for_layout(shape);
+                        let caption_height = self.calculate_caption_height(&caption, styles);
+                        let (caption_top, caption_left) =
+                            self.shape_caption_offset(caption.as_ref(), caption_height);
+                        let frame = (child_x, child_y);
+                        let (child_x, child_y) = (child_x + caption_left, child_y + caption_top);
                         self.layout_shape_object(
                             tree,
                             &mut textbox_node,
@@ -6093,6 +6104,28 @@ impl LayoutEngine {
                                 .as_ref()
                                 .map(|(sec, ctx)| (*sec, ctrl_idx_in_para, ctx)),
                         );
+                        if let Some(caption) = caption.as_ref() {
+                            self.layout_shape_caption(
+                                tree,
+                                &mut textbox_node,
+                                caption,
+                                child_common,
+                                frame,
+                                (child_x, child_y),
+                                (child_w, child_h),
+                                caption_height,
+                                styles,
+                                section_index,
+                                bin_data_content,
+                                Some(CellContext {
+                                    in_textbox: true,
+                                    parent_para_index: para_index,
+                                    path: nested_parent_path,
+                                }),
+                                ctrl_idx_in_para,
+                                None,
+                            );
+                        }
                         if paper_anchored {
                             paper_children.extend(textbox_node.children.drain(first_new_child..));
                         }
