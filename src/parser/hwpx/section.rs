@@ -6061,6 +6061,11 @@ fn parse_container_body(
                             children.push(*shape);
                         }
                     }
+                    b"switch" if !self_closing => {
+                        if let Some(Control::Shape(shape)) = parse_switch_chart_or_ole(reader)? {
+                            children.push(*shape);
+                        }
+                    }
                     b"renderingInfo" => {
                         if !self_closing {
                             parse_rendering_info(reader, &mut shape_attr)?;
@@ -8889,6 +8894,14 @@ fn parse_common_shape_children(
                     // shape comment 사라짐).
                     b"shapeComment" => {
                         common.description = read_dutmal_text(reader, b"shapeComment")?;
+                    }
+                    // 링크와 개체 태그 — 저장기는 도형과 같이 쓰므로 도형과 같이 읽는다.
+                    b"parameterset" if !self_closing => {
+                        read_drawing_href(ce, reader, &mut common.drawing_href)?;
+                    }
+                    b"metaTag" if !self_closing => {
+                        common.meta_tag = Some(read_dutmal_text(reader, b"metaTag")?)
+                            .filter(|tag| !tag.is_empty());
                     }
                     // [#4319] 캡션 — 미적재 시 라운드트립에서 캡션 subList 소실(다른
                     // 도형 변형과 동형, parse_shape_object/parse_container 참고).
