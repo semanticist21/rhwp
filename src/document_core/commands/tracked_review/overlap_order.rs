@@ -426,10 +426,11 @@ fn random_edits(seed: u64) -> Result<Vec<String>, String> {
                 let span = (shown[from], shown[to - 1]);
                 doc.edit(who, from..to, "", None).map(|()| {
                     let found = read(&doc.0);
-                    // 표지가 고른 글자 사이에 든 링크와 책갈피는 두 표지가 함께 사라지거나 삭제에 덮인다.
+                    // 표지가 고른 글자 사이에 든 링크, 책갈피, 메모는 두 표지가 함께 사라지거나 삭제에 덮인다.
                     let across: Vec<String> = (before[span.0..=span.1].iter())
                         .filter(|(name, covers)| {
-                            name.contains(['L', 'B']) && !covers.iter().any(|c| c.starts_with('-'))
+                            name.contains(['L', 'B', 'M'])
+                                && !covers.iter().any(|c| c.starts_with('-'))
                         })
                         .map(|(name, _)| name.trim_matches(['<', '>']).to_string())
                         .collect();
