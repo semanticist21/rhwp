@@ -5,6 +5,7 @@ use super::super::helpers::{
     is_treat_as_char_object_control, logical_to_text_slot, navigable_text_len,
     utf16_pos_to_char_idx, LineInfoResult,
 };
+use super::vertical_body_caret::LineAim;
 use crate::document_core::native_interaction::{
     legacy_cell_path, NativeInteractionBounds, NativeSelectionRect, NativeTextPosition,
 };
@@ -645,14 +646,21 @@ impl DocumentCore {
             return self.move_vertical_in_vertical_body(sec, para, char_offset, delta, preferred_x);
         }
         // ═══ PHASE 1: preferredX 결정 ═══
-        let actual_px = if preferred_x < 0.0 {
-            match self.get_cursor_rect_values(sec, para, char_offset, cell_ctx) {
-                Ok((_, x, _, _)) => x,
-                Err(_) => 0.0,
-            }
+        let aim = if cell_ctx.is_some_and(|ctx| self.writes_vertically(sec, Some(ctx))) {
+            let (x, y) = self
+                .get_cursor_rect_values(sec, para, char_offset, cell_ctx)
+                .map_or((0.0, 0.0), |(_, x, y, _)| (x, y));
+            LineAim::from_column((x, y), preferred_x)
         } else {
-            preferred_x
+            let x = if preferred_x < 0.0 {
+                self.get_cursor_rect_values(sec, para, char_offset, cell_ctx)
+                    .map_or(0.0, |(_, x, _, _)| x)
+            } else {
+                preferred_x
+            };
+            LineAim::from_row(x, delta)
         };
+        let actual_px = aim.x;
 
         // ═══ PHASE 2: 현재 줄 정보 + 목표 줄 결정 ═══
         let current_para = self.resolve_paragraph(sec, para, cell_ctx)?;
@@ -688,27 +696,24 @@ impl DocumentCore {
                 para,
                 cell_ctx,
                 target_range,
-                px_for_target,
+                LineAim {
+                    x: px_for_target,
+                    ..aim
+                },
             )?;
             rect_override = hit.rect;
             new_pos = (sec, para, hit.offset, cell_ctx);
         } else if cell_ctx.is_some() {
             // CASE C: 셀 내부 경계
-            new_pos = self.handle_cell_boundary(
-                sec,
-                para,
-                char_offset,
-                delta,
-                actual_px,
-                cell_ctx.unwrap(),
-            )?;
+            new_pos =
+                self.handle_cell_boundary(sec, para, char_offset, delta, aim, cell_ctx.unwrap())?;
         } else {
             // CASE B: 본문 문단/구역 경계
-            new_pos = self.handle_body_boundary(sec, para, delta, actual_px)?;
+            new_pos = self.handle_body_boundary(sec, para, delta, aim)?;
         }
 
         // ═══ PHASE 4: 최종 커서 좌표 계산 + 결과 포맷 ═══
-        Ok(self.format_vertical_move(new_pos, rect_override, actual_px))
+        Ok(self.format_vertical_move(new_pos, rect_override, aim))
     }
 
     /// 수직 이동 결과(평면 위치)를 `MoveVerticalResult` JSON 으로 만든다.
@@ -717,7 +722,7 @@ impl DocumentCore {
         &self,
         new_pos: (usize, usize, usize, Option<(usize, usize, usize, usize)>),
         rect_override: Option<(u32, f64, f64, f64)>,
-        actual_px: f64,
+        aim: LineAim,
     ) -> String {
         let (rect_valid, page_idx, fx, fy, fh) = if let Some((p, x, y, h)) = rect_override {
             (true, p, x, y, h)
@@ -727,6 +732,7 @@ impl DocumentCore {
                 Err(_) => (false, 0, 0.0, 0.0, 16.0),
             }
         };
+        let preferred = aim.preferred(self.writes_vertically(new_pos.0, new_pos.3), fy);
 
         // JSON 직렬화
         let pos_json = if let Some((ppi, ci, cei, cpi)) = new_pos.3 {
@@ -759,7 +765,7 @@ impl DocumentCore {
         };
         format!(
             "{{{},\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1},\"preferredX\":{:.1}{}}}",
-            pos_json, page_idx, fx, fy, fh, actual_px, rect_valid_str
+            pos_json, page_idx, fx, fy, fh, preferred, rect_valid_str
         )
     }
 
@@ -775,9 +781,14 @@ impl DocumentCore {
         let starts = self.cursor_line_starts(sec, current_para, cell_ctx);
         let target_line = line_index.min(starts.len() - 1);
         let target_range = Self::range_from_starts(current_para, &starts, target_line);
-        let preferred_x = if at_end { 1.0e12 } else { -1.0e12 };
-        let hit =
-            self.find_cursor_hit_at_x_on_line(sec, para, cell_ctx, target_range, preferred_x)?;
+        let path =
+            cell_ctx.map(|(parent, control, cell, index)| (parent, [(control, cell, index)]));
+        let owner = path.as_ref().map(|(parent, path)| (*parent, &path[..]));
+        if let Some(caret) = self.vertical_line_edge(sec, para, owner, target_range, at_end) {
+            return Ok(caret.json());
+        }
+        let aim = LineAim::edge(at_end);
+        let hit = self.find_cursor_hit_at_x_on_line(sec, para, cell_ctx, target_range, aim)?;
 
         let (page_idx, x, y, height) = if let Some((p, x, y, h)) = hit.rect {
             (p, x, y, h)
@@ -802,7 +813,7 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
         target_range: (usize, usize),
-        preferred_x: f64,
+        aim: LineAim,
     ) -> Result<LineCursorHit, HwpError> {
         let (control, cell, cell_para) = path[0];
         self.find_cursor_hit_at_x_on_line_in(
@@ -811,7 +822,7 @@ impl DocumentCore {
             Some((parent_para_idx, control, cell, cell_para)),
             Some(path),
             target_range,
-            preferred_x,
+            aim,
         )
     }
 
@@ -831,7 +842,7 @@ impl DocumentCore {
         let i = starts.binary_search(&offset).ok()?;
         let range = Self::range_from_starts(para, &starts, i);
         let hit = self
-            .cell_path_line_hit(sec, parent, path, range, -1.0e12)
+            .cell_path_line_hit(sec, parent, path, range, LineAim::edge(false))
             .ok()?;
         if hit.offset != offset {
             return None;
@@ -872,9 +883,12 @@ impl DocumentCore {
         let starts = self.cell_line_starts(sec, parent_para_idx, &path, current_para);
         let target_line = line_index.min(starts.len() - 1);
         let target_range = Self::range_from_starts(current_para, &starts, target_line);
-        let preferred_x = if at_end { 1.0e12 } else { -1.0e12 };
-        let hit =
-            self.cell_path_line_hit(sec, parent_para_idx, &path, target_range, preferred_x)?;
+        let owner = Some((parent_para_idx, &path[..]));
+        if let Some(caret) = self.vertical_line_edge(sec, 0, owner, target_range, at_end) {
+            return Ok(caret.json());
+        }
+        let aim = LineAim::edge(at_end);
+        let hit = self.cell_path_line_hit(sec, parent_para_idx, &path, target_range, aim)?;
 
         let (page_idx, x, y, height) = if let Some((p, x, y, h)) = hit.rect {
             (p, x, y, h)
@@ -1659,9 +1673,9 @@ impl DocumentCore {
         para: usize,
         cell_ctx: Option<(usize, usize, usize, usize)>,
         char_range: (usize, usize),
-        preferred_x: f64,
+        aim: LineAim,
     ) -> Result<LineCursorHit, HwpError> {
-        self.find_cursor_hit_at_x_on_line_in(sec, para, cell_ctx, None, char_range, preferred_x)
+        self.find_cursor_hit_at_x_on_line_in(sec, para, cell_ctx, None, char_range, aim)
     }
 
     /// [`Self::find_cursor_hit_at_x_on_line`] 에 셀 경로를 더한 판. `cell_path` 가 있으면
@@ -1674,9 +1688,17 @@ impl DocumentCore {
         cell_ctx: Option<(usize, usize, usize, usize)>,
         cell_path: Option<&[(usize, usize, usize)]>,
         char_range: (usize, usize),
-        preferred_x: f64,
+        aim: LineAim,
     ) -> Result<LineCursorHit, HwpError> {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
+
+        let flat = cell_ctx.map(|(_, control, cell, index)| [(control, cell, index)]);
+        let owner = cell_ctx
+            .zip(cell_path.or(flat.as_ref().map(|path| &path[..])))
+            .map(|(ctx, path)| (ctx.0, path));
+        if let Some(hit) = self.vertical_line_hit(sec, para, owner, char_range, aim.y) {
+            return Ok(hit);
+        }
 
         // 긴 표의 뒷줄을 오갈 때 바깥 칸이 없는 쪽까지 다시 조판하지 않는다.
         let pages = match cell_ctx {
@@ -1930,9 +1952,9 @@ impl DocumentCore {
 
             if !candidates.is_empty() {
                 let mut best = candidates[0];
-                let mut best_dist = (best.x - preferred_x).abs();
+                let mut best_dist = (best.x - aim.x).abs();
                 for candidate in &candidates[1..] {
-                    let dist = (candidate.x - preferred_x).abs();
+                    let dist = (candidate.x - aim.x).abs();
                     if dist < best_dist {
                         best = *candidate;
                         best_dist = dist;
@@ -1959,10 +1981,10 @@ impl DocumentCore {
         para: usize,
         cell_ctx: Option<(usize, usize, usize, usize)>,
         char_range: (usize, usize),
-        preferred_x: f64,
+        aim: LineAim,
     ) -> Result<usize, HwpError> {
         Ok(self
-            .find_cursor_hit_at_x_on_line(sec, para, cell_ctx, char_range, preferred_x)?
+            .find_cursor_hit_at_x_on_line(sec, para, cell_ctx, char_range, aim)?
             .offset)
     }
 
@@ -1972,7 +1994,7 @@ impl DocumentCore {
         sec: usize,
         para: usize,
         delta: i32,
-        preferred_x: f64,
+        aim: LineAim,
     ) -> Result<(usize, usize, usize, Option<(usize, usize, usize, usize)>), HwpError> {
         let section = self
             .document
@@ -1997,7 +2019,7 @@ impl DocumentCore {
             if prev_para_count == 0 {
                 return Ok((sec, current_para, 0, None));
             }
-            return self.enter_render_paragraph(prev_sec, prev_para_count - 1, delta, preferred_x);
+            return self.enter_render_paragraph(prev_sec, prev_para_count - 1, delta, aim);
         }
 
         let target_para = target_para_i as usize;
@@ -2010,18 +2032,21 @@ impl DocumentCore {
                     .unwrap_or(0);
                 return Ok((sec, current_para, para_len, None));
             }
-            return self.enter_render_paragraph(sec + 1, 0, delta, preferred_x);
+            return self.enter_render_paragraph(sec + 1, 0, delta, aim);
         }
 
         // 칼럼 경계를 넘는 경우 preferredX를 대상 칼럼 좌표계로 변환
-        let adjusted_px = if current_para < section.paragraphs.len()
-            && target_para < section.paragraphs.len()
-        {
-            self.transform_preferred_x_across_columns(sec, current_para, target_para, preferred_x)
-        } else {
-            preferred_x
+        let adjusted_x =
+            if current_para < section.paragraphs.len() && target_para < section.paragraphs.len() {
+                self.transform_preferred_x_across_columns(sec, current_para, target_para, aim.x)
+            } else {
+                aim.x
+            };
+        let aim = LineAim {
+            x: adjusted_x,
+            ..aim
         };
-        self.enter_render_paragraph(sec, target_para, delta, adjusted_px)
+        self.enter_render_paragraph(sec, target_para, delta, aim)
     }
 
     pub(crate) fn enter_render_paragraph(
@@ -2029,7 +2054,7 @@ impl DocumentCore {
         sec: usize,
         target_para: usize,
         delta: i32,
-        preferred_x: f64,
+        aim: LineAim,
     ) -> Result<(usize, usize, usize, Option<(usize, usize, usize, usize)>), HwpError> {
         let body_count = self
             .document
@@ -2040,7 +2065,7 @@ impl DocumentCore {
             .len();
 
         if target_para < body_count {
-            return self.enter_paragraph(sec, target_para, delta, preferred_x);
+            return self.enter_paragraph(sec, target_para, delta, aim);
         }
 
         let para_ref = self.get_render_paragraph_ref(sec, target_para)?;
@@ -2053,7 +2078,7 @@ impl DocumentCore {
         };
         let range = Self::get_line_char_range(para_ref, target_line);
         let offset = self
-            .find_char_at_x_on_line(sec, target_para, None, range, preferred_x)
+            .find_char_at_x_on_line(sec, target_para, None, range, aim)
             .unwrap_or(if delta > 0 {
                 0
             } else {
@@ -2068,7 +2093,7 @@ impl DocumentCore {
         sec: usize,
         target_para: usize,
         delta: i32,
-        preferred_x: f64,
+        aim: LineAim,
     ) -> Result<(usize, usize, usize, Option<(usize, usize, usize, usize)>), HwpError> {
         let para_ref = self
             .document
@@ -2092,7 +2117,7 @@ impl DocumentCore {
                             let range = Self::get_line_char_range(cell_para, 0);
                             let cell_ctx = Some((target_para, ctrl_idx, 0, 0));
                             let offset = self
-                                .find_char_at_x_on_line(sec, 0, cell_ctx, range, preferred_x)
+                                .find_char_at_x_on_line(sec, 0, cell_ctx, range, aim)
                                 .unwrap_or(0);
                             return Ok((sec, 0, offset, cell_ctx));
                         }
@@ -2112,7 +2137,7 @@ impl DocumentCore {
                             let range = Self::get_line_char_range(cell_para, last_line);
                             let cell_ctx = Some((target_para, ctrl_idx, last_cell_idx, last_cpi));
                             let offset = self
-                                .find_char_at_x_on_line(sec, last_cpi, cell_ctx, range, preferred_x)
+                                .find_char_at_x_on_line(sec, last_cpi, cell_ctx, range, aim)
                                 .unwrap_or(navigable_text_len(cell_para));
                             return Ok((sec, last_cpi, offset, cell_ctx));
                         }
@@ -2135,7 +2160,7 @@ impl DocumentCore {
         };
         let range = Self::get_line_char_range(para_ref, target_line);
         let offset = self
-            .find_char_at_x_on_line(sec, target_para, None, range, preferred_x)
+            .find_char_at_x_on_line(sec, target_para, None, range, aim)
             .unwrap_or(if delta > 0 {
                 0
             } else {
@@ -2151,7 +2176,7 @@ impl DocumentCore {
         para: usize,
         char_offset: usize,
         delta: i32,
-        preferred_x: f64,
+        aim: LineAim,
         (ppi, ci, cei, cpi): (usize, usize, usize, usize),
     ) -> Result<(usize, usize, usize, Option<(usize, usize, usize, usize)>), HwpError> {
         // 표(글상자) 밖으로 갈 줄이 없으면(문서 끝) 제자리
@@ -2186,7 +2211,7 @@ impl DocumentCore {
                     let next_para = self.resolve_paragraph(sec, next_cpi, cell_ctx)?;
                     let range = Self::get_line_char_range(next_para, 0);
                     let offset = self
-                        .find_char_at_x_on_line(sec, next_cpi, cell_ctx, range, preferred_x)
+                        .find_char_at_x_on_line(sec, next_cpi, cell_ctx, range, aim)
                         .unwrap_or(0);
                     return Ok((sec, next_cpi, offset, cell_ctx));
                 }
@@ -2201,13 +2226,13 @@ impl DocumentCore {
                     };
                     let range = Self::get_line_char_range(prev_para, last_line);
                     let offset = self
-                        .find_char_at_x_on_line(sec, prev_cpi, cell_ctx, range, preferred_x)
+                        .find_char_at_x_on_line(sec, prev_cpi, cell_ctx, range, aim)
                         .unwrap_or(navigable_text_len(prev_para));
                     return Ok((sec, prev_cpi, offset, cell_ctx));
                 }
                 // 글상자 경계 → 본문 탈출
                 return Ok(self
-                    .exit_table_vertical(sec, ppi, delta, preferred_x)?
+                    .exit_table_vertical(sec, ppi, delta, aim)?
                     .unwrap_or(stay));
             }
         }
@@ -2229,7 +2254,7 @@ impl DocumentCore {
             let range = Self::get_line_char_range(next_para, 0);
             let cell_ctx = Some((ppi, ci, cei, next_cpi));
             let offset = self
-                .find_char_at_x_on_line(sec, next_cpi, cell_ctx, range, preferred_x)
+                .find_char_at_x_on_line(sec, next_cpi, cell_ctx, range, aim)
                 .unwrap_or(0);
             return Ok((sec, next_cpi, offset, cell_ctx));
         }
@@ -2244,7 +2269,7 @@ impl DocumentCore {
             let range = Self::get_line_char_range(prev_para, last_line);
             let cell_ctx = Some((ppi, ci, cei, prev_cpi));
             let offset = self
-                .find_char_at_x_on_line(sec, prev_cpi, cell_ctx, range, preferred_x)
+                .find_char_at_x_on_line(sec, prev_cpi, cell_ctx, range, aim)
                 .unwrap_or(navigable_text_len(prev_para));
             return Ok((sec, prev_cpi, offset, cell_ctx));
         }
@@ -2279,7 +2304,7 @@ impl DocumentCore {
                     let range = Self::get_line_char_range(target_para, target_line);
                     let cell_ctx = Some((ppi, ci, target_cell_idx, target_cpi));
                     let offset = self
-                        .find_char_at_x_on_line(sec, target_cpi, cell_ctx, range, preferred_x)
+                        .find_char_at_x_on_line(sec, target_cpi, cell_ctx, range, aim)
                         .unwrap_or(0);
                     return Ok((sec, target_cpi, offset, cell_ctx));
                 }
@@ -2288,7 +2313,7 @@ impl DocumentCore {
 
         // 3. 표 탈출
         Ok(self
-            .exit_table_vertical(sec, ppi, delta, preferred_x)?
+            .exit_table_vertical(sec, ppi, delta, aim)?
             .unwrap_or(stay))
     }
 
@@ -2300,21 +2325,17 @@ impl DocumentCore {
         sec: usize,
         ppi: usize,
         delta: i32,
-        preferred_x: f64,
+        aim: LineAim,
     ) -> Result<Option<(usize, usize, usize, Option<(usize, usize, usize, usize)>)>, HwpError> {
         let section = &self.document.sections[sec];
         if delta > 0 {
             let next = ppi + 1;
             if next < section.paragraphs.len() {
-                return self
-                    .enter_paragraph(sec, next, delta, preferred_x)
-                    .map(Some);
+                return self.enter_paragraph(sec, next, delta, aim).map(Some);
             }
             // 구역 끝
             if sec + 1 < self.document.sections.len() {
-                return self
-                    .enter_paragraph(sec + 1, 0, delta, preferred_x)
-                    .map(Some);
+                return self.enter_paragraph(sec + 1, 0, delta, aim).map(Some);
             }
             // 문서 끝 — 표 마지막 위치 유지
             Ok(None)

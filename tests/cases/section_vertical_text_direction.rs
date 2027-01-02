@@ -406,6 +406,46 @@ fn vertical_header_footer_and_page_number_stand_in_the_side_margins() {
     assert!((number.2 - 561.0).abs() < 30.0, "{number:?}");
 }
 
+#[test]
+fn clicks_in_vertical_page_areas_pick_the_letter_down_the_column() {
+    let core = vertical_page_areas(true);
+    let areas = page_areas(&core);
+    for (kind, text) in [
+        ("header", ["머", "리", "글"]),
+        ("footer", ["머", "리", "글"]),
+        ("footnote", ["각", "주", "글"]),
+    ] {
+        let runs = runs_of(&areas, kind);
+        let letters = text.map(|letter| runs.iter().find(|run| run.0 == letter).unwrap());
+        let step = letters[1].2 - letters[0].2;
+        let click = |x: f64, y: f64| {
+            let hit = match kind {
+                "footnote" => core.hit_test_in_footnote_native(0, x, y),
+                _ => core.hit_test_in_header_footer_native(0, kind == "header", x, y),
+            };
+            let hit = value(hit.unwrap());
+            assert_eq!(hit["hit"], true, "{kind}: {hit}");
+            hit["charOffset"].as_u64().unwrap()
+        };
+        let start = click(letters[0].1 + 1.0, letters[0].2 + 1.0);
+        for (index, letter) in letters.iter().enumerate() {
+            let before = start + index as u64;
+            for x in [letter.1 + 1.0, letter.1 + step * 0.8] {
+                assert_eq!(
+                    click(x, letter.2 + step * 0.2),
+                    before,
+                    "{kind}: {letter:?}"
+                );
+                assert_eq!(
+                    click(x, letter.2 + step * 0.8),
+                    before + 1,
+                    "{kind}: {letter:?}"
+                );
+            }
+        }
+    }
+}
+
 const MM: f64 = 25.4 / 96.0;
 
 /// 본문의 (종류, x, y, 폭, 높이) mm. 종류는 "table"·"image".

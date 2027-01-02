@@ -825,6 +825,26 @@ fn a_master_paragraph_with_a_block_shape_and_text_sits_below_both_like_hancom() 
 }
 
 /// 자리차지가 아닌 띄운 표만 든 빈 문단도 제 줄 하나를 차지한다(한컴 PDF의 뒤 문단 첫 줄 6400).
+/// 편집 화면에서 새로 만든 바탕쪽 문단은 글자 모양을 적지 않는다. 개체를 넣어도 빈 줄의 캐럿은 그 자리에 있다.
+#[test]
+fn the_caret_of_a_new_master_page_stays_when_a_shape_is_added() {
+    for wrap in ["InFrontOfText", "BehindText", "Square", "TopAndBottom"] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.create_master_page_native(0, r#"{"applyTo":0}"#)
+            .unwrap();
+        let before = caret(&doc, 0, 0);
+        let shape = serde_json::json!({
+            "sectionIdx": 0, "paraIdx": rhwp::document_core::MASTER_PAGE_ROOT_PARA,
+            "cellPath": [{"controlIndex": 0, "cellIndex": 0, "cellParaIndex": 0}],
+            "charOffset": 0, "shapeType": "rectangle", "width": 7200, "height": 3600,
+            "horzOffset": 0, "vertOffset": 20000, "treatAsChar": false, "textWrap": wrap,
+        });
+        doc.create_shape_control(&shape.to_string()).unwrap();
+        assert_eq!(caret(&doc, 0, 0), before, "{wrap}");
+    }
+}
+
 #[test]
 fn an_empty_paragraph_with_only_an_overlay_or_square_table_takes_one_line_like_hancom() {
     for (wrap, offset, width) in [("BEHIND_TEXT", 1600, 41954), ("SQUARE", 20000, 8000)] {

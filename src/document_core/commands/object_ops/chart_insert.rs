@@ -251,8 +251,24 @@ fn hwpx_chart_fallback(ole: &OleShape) -> OleShape {
     fallback
 }
 
+/// `<hp:chart>` 에 적을 자리가 없는 값을 지닌 차트인가: 회전·대칭·기울이기, 묶음 안 자리, 링크, 아이콘 표시.
+/// 이런 차트를 한컴이 `<hp:chart>` 로 어떻게 적는지는 확인한 저장본이 없다.
+fn needs_ole_element(ole: &OleShape) -> bool {
+    let shape = &ole.drawing.shape_attr;
+    shape.rotation_angle != 0
+        || shape.horz_flip
+        || shape.vert_flip
+        // 편집으로 저장 행렬을 비우면 메모리의 합성 값은 낡은 것이다.
+        || (!shape.raw_rendering.is_empty()
+            && (shape.render_b.abs() > 1e-6 || shape.render_c.abs() > 1e-6))
+        || shape.group_level != 0
+        || ole.common.drawing_href.is_some()
+        || ole.drawing_aspect != OleDrawingAspect::Content
+}
+
 /// HWP 에서 온 차트는 OLE 저장소 하나뿐이다(`<hp:chart>` 표식이 없다). HWPX 로 쓸 사본에서 한컴
-/// 저장본처럼 저장소의 차트 XML 을 `Chart/chartN.xml` 로 꺼내고 `<hp:switch>` 로 올린다.
+/// 저장본처럼 저장소의 차트 XML 을 `Chart/chartN.xml` 로 꺼내고 `<hp:switch>` 로 올린다. 그러면 잃는 값이
+/// 있는 차트(`needs_ole_element`)는 `<hp:ole>` 로 둔다.
 pub(crate) fn raise_ole_charts_for_hwpx(doc: &mut crate::model::document::Document) {
     let mut contents = std::mem::take(&mut doc.bin_data_content);
     let mut chart_num = contents
@@ -262,7 +278,7 @@ pub(crate) fn raise_ole_charts_for_hwpx(doc: &mut crate::model::document::Docume
         .max()
         .unwrap_or(0);
     crate::document_core::converters::hwpx_to_hwp::for_each_ole_mut(doc, &mut |ole| {
-        if ole.chart_id_ref.is_some() {
+        if ole.chart_id_ref.is_some() || needs_ole_element(ole) {
             return;
         }
         let Some(xml) = u16::try_from(ole.bin_data_id)

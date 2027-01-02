@@ -1,9 +1,10 @@
-//! 세로쓰기 구역 본문의 캐럿·세로 이동·선택·누르기.
+//! 세로쓰기 구역 본문의 캐럿·세로 이동·선택·누르기와, 세로쓰기 칸·글상자까지 함께 쓰는 줄(열) 고르기.
 //!
 //! 세로 본문은 글자마다 런 하나로 세워 그린다(`renderer::layout::vertical_body`). 그래서 캐럿은
 //! 그 글자 칸 위 변의 가로 막대이고(한컴 12.30처럼), 폭은 그 열(세운 줄)의 폭이다. 열 사이 이동은
 //! 논리 줄 이동이다: 다음 줄은 왼쪽 열이고, 열 안의 세로 자리(`preferredX` 자리에 실은 y)를 지킨다.
-use super::super::helpers::navigable_text_len;
+use super::super::helpers::{json_f64, navigable_text_len};
+use super::cursor_nav::LineCursorHit;
 use crate::document_core::native_interaction::{NativeInteractionBounds, NativeSelectionRect};
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -38,6 +39,60 @@ impl VerticalCaret {
             "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1},\"width\":{:.1},\"vertical\":true}}",
             self.page, self.x, self.y, self.h, self.w
         )
+    }
+
+    /// 캐럿이 든 칸의 안쪽 (x, y, 폭, 높이)을 더한 꼴.
+    pub(crate) fn json_in_cell(&self, cell: Option<(f64, f64, f64, f64)>) -> String {
+        let mut json = self.json();
+        if let Some((x, y, w, h)) = cell {
+            json.pop();
+            json += &format!(
+                ",\"cellBounds\":{{\"x\":{x:.1},\"y\":{y:.1},\"w\":{w:.1},\"h\":{h:.1}}}}}"
+            );
+        }
+        json
+    }
+}
+
+/// 줄 이동이 지키려는 자리. 가로 줄에서는 `x`가, 세로쓰기 열에서는 `y`가 가까운 글자로 간다.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineAim {
+    pub x: f64,
+    pub y: f64,
+}
+
+const FAR: f64 = 1.0e12;
+
+impl LineAim {
+    /// 줄의 처음이나 끝.
+    pub(crate) fn edge(at_end: bool) -> Self {
+        let far = if at_end { FAR } else { -FAR };
+        Self { x: far, y: far }
+    }
+
+    /// 가로 줄에서 떠난다. 세로쓰기 칸에는 온 쪽에서 들어간다. 위에서 오면 열 처음, 아래에서 오면 열 끝이다.
+    pub(crate) fn from_row(x: f64, delta: i32) -> Self {
+        Self {
+            x,
+            y: if delta < 0 { FAR } else { -FAR },
+        }
+    }
+
+    /// 세로쓰기 열의 캐럿 `(x, y)`에서 떠난다. 이어 옮기던 자리(`preferred`, 없으면 음수)는 y다.
+    pub(crate) fn from_column((x, y): (f64, f64), preferred: f64) -> Self {
+        Self {
+            x,
+            y: if preferred < 0.0 { y } else { preferred },
+        }
+    }
+
+    /// 닿은 줄에서 이어 옮길 자리. 가로 줄에서 온 쪽으로만 들어간 열은 닿은 캐럿의 y(`caret_y`)를 지킨다.
+    pub(crate) fn preferred(self, vertical: bool, caret_y: f64) -> f64 {
+        match vertical {
+            false => self.x,
+            true if self.y.abs() >= FAR => caret_y,
+            true => self.y,
+        }
     }
 }
 
@@ -162,6 +217,122 @@ impl DocumentCore {
             .sections
             .get(sec)
             .is_some_and(|s| s.section_def.text_direction != 0)
+    }
+
+    /// 경로 끝 칸·글상자의 글이 세로쓰기인가. 주석·머리말·꼬리말의 글은 여기서 가로로 본다.
+    pub(crate) fn path_writes_in_columns(
+        &self,
+        sec: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+    ) -> bool {
+        self.resolve_innermost_cell_metrics(sec, parent, path)
+            .is_some_and(|metrics| metrics.text_direction != 0)
+    }
+
+    /// 본문(`None`)이나 본문 표 칸·글상자의 글이 세로쓰기인가.
+    pub(crate) fn writes_vertically(
+        &self,
+        sec: usize,
+        cell: Option<(usize, usize, usize, usize)>,
+    ) -> bool {
+        match cell {
+            Some((parent, control, cell, index)) => {
+                self.path_writes_in_columns(sec, parent, &[(control, cell, index)])
+            }
+            None => self.body_is_vertical(sec),
+        }
+    }
+
+    /// 세로쓰기 한 줄(열)의 캐럿 자리. 본문은 `para`, 칸·글상자는 `owner`(바깥 문단, 경로)의 줄이다. 가로 글이면
+    /// None. 자동으로 나뉜 열의 끝은 글자 자리가 다음 열 처음과 같으므로 그 열의 끝 글자 아래를 마지막에 더하고
+    /// 참을 함께 준다.
+    fn vertical_line_carets(
+        &self,
+        sec: usize,
+        para: usize,
+        owner: Option<(usize, &[(usize, usize, usize)])>,
+        (start, end): (usize, usize),
+    ) -> Option<(Vec<(usize, VerticalCaret)>, bool)> {
+        let text = match owner {
+            Some((parent, path)) if self.path_writes_in_columns(sec, parent, path) => {
+                self.resolve_paragraph_by_path(sec, parent, path).ok()?
+            }
+            None if self.body_is_vertical(sec) => self.get_render_paragraph_ref(sec, para).ok()?,
+            _ => return None,
+        };
+        let glyphs = match owner {
+            Some(_) => Vec::new(),
+            None => self.vertical_glyphs(sec, para),
+        };
+        let caret = |offset: usize| match owner {
+            None => caret_in(&glyphs, para, offset),
+            Some((parent, path)) => {
+                let (page, rect) = self
+                    .locate_cell_cursor(sec, parent, path, offset, None, None)
+                    .ok()?;
+                Some(VerticalCaret {
+                    page,
+                    x: json_f64(&rect, "x")?,
+                    y: json_f64(&rect, "y")?,
+                    h: json_f64(&rect, "height")?,
+                    w: json_f64(&rect, "width").unwrap_or(0.0),
+                })
+            }
+        };
+        // 강제 줄바꿈으로 끝난 열의 끝은 줄바꿈 글자 앞이고, 다음 열과 자리가 다르다.
+        let last = Self::compute_line_info_struct(text, start)
+            .map_or(end, |line| line.char_end.clamp(start, end));
+        let wrapped = last == end && end > start && end < navigable_text_len(text);
+        let mut carets: Vec<_> = (start..=if wrapped { end - 1 } else { last })
+            .filter_map(|offset| Some((offset, caret(offset)?)))
+            .collect();
+        if let (true, Some(&(_, near))) = (wrapped, carets.last()) {
+            let y = near.y + near.h;
+            carets.push((end, VerticalCaret { y, ..near }));
+        }
+        Some((carets, wrapped))
+    }
+
+    /// 세로쓰기 줄(열)에서 `y`에 가장 가까운 자리. 나뉜 열의 끝은 다음 열로 읽히므로 고르지 않는다. 그린 글자가
+    /// 없으면 줄 처음이다.
+    pub(crate) fn vertical_line_hit(
+        &self,
+        sec: usize,
+        para: usize,
+        owner: Option<(usize, &[(usize, usize, usize)])>,
+        range: (usize, usize),
+        y: f64,
+    ) -> Option<LineCursorHit> {
+        let (mut carets, wrapped) = self.vertical_line_carets(sec, para, owner, range)?;
+        if wrapped {
+            carets.pop();
+        }
+        let best = carets
+            .into_iter()
+            .min_by(|(_, a), (_, b)| (a.y - y).abs().total_cmp(&(b.y - y).abs()));
+        Some(LineCursorHit {
+            offset: best.map_or(range.0, |(offset, _)| offset),
+            rect: best.map(|(_, caret)| (caret.page, caret.x, caret.y, caret.h)),
+        })
+    }
+
+    /// 세로쓰기 줄(열)의 처음이나 끝 캐럿. 나뉜 열의 끝은 그 열의 끝 글자 아래다.
+    pub(crate) fn vertical_line_edge(
+        &self,
+        sec: usize,
+        para: usize,
+        owner: Option<(usize, &[(usize, usize, usize)])>,
+        range: (usize, usize),
+        at_end: bool,
+    ) -> Option<VerticalCaret> {
+        let (carets, _) = self.vertical_line_carets(sec, para, owner, range)?;
+        let caret = if at_end {
+            carets.last()
+        } else {
+            carets.first()
+        };
+        caret.map(|(_, caret)| *caret)
     }
 
     fn vertical_glyphs_on_page(&self, sec: usize, page: u32) -> Vec<Glyph> {

@@ -5,7 +5,10 @@
 
 use std::io::Read;
 
+use rhwp::document_core::hyperlink::{HyperlinkDestination, HyperlinkTarget};
 use rhwp::document_core::DocumentCore;
+use rhwp::model::control::Control;
+use rhwp::model::shape::{OleShape, ShapeObject};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = format!(
@@ -141,4 +144,200 @@ fn hwpx_chart_survives_hwp_and_back_and_stays_editable() {
             "{name}: Chart 파트의 고친 값"
         );
     }
+}
+
+/// 본문의 차트와 그 자리. 묶음 안의 차트는 묶음의 자리를 준다.
+fn chart(core: &DocumentCore) -> (usize, usize, &OleShape) {
+    fn find(shape: &ShapeObject) -> Option<&OleShape> {
+        match shape {
+            ShapeObject::Ole(ole) => Some(ole),
+            ShapeObject::Group(group) => group.children.iter().find_map(find),
+            _ => None,
+        }
+    }
+    let paragraphs = core.document().sections[0].paragraphs.iter().enumerate();
+    paragraphs
+        .flat_map(|(para, p)| (p.controls.iter().enumerate()).map(move |(c, at)| (para, c, at)))
+        .find_map(|(para, control, at)| match at {
+            Control::Shape(shape) => Some((para, control, find(shape)?)),
+            _ => None,
+        })
+        .expect("차트")
+}
+
+fn props(core: &DocumentCore) -> serde_json::Value {
+    let (para, control, _) = chart(core);
+    json(&core.get_shape_properties_native(0, para, control).unwrap())
+}
+
+/// 한컴 HWP 차트에 `edit`을 하고 HWP로 저장해 다시 연 문서.
+fn edited_hwp(edit: impl FnOnce(&mut DocumentCore, usize, usize)) -> DocumentCore {
+    let mut core = open(&fixture("rchart-body.hwp"));
+    let (para, control, _) = chart(&core);
+    edit(&mut core, para, control);
+    open(&core.export_hwp_native().unwrap())
+}
+
+fn section(hwpx: &[u8]) -> String {
+    part(hwpx, "Contents/section0.xml").expect("구역")
+}
+
+#[test]
+fn a_turned_or_flipped_chart_keeps_its_transform_in_hwpx() {
+    for look in [
+        r#"{"rotationAngle":30}"#,
+        r#"{"horzFlip":true}"#,
+        r#"{"vertFlip":true}"#,
+        r#"{"rotationAngle":30,"horzFlip":true}"#,
+    ] {
+        let hwp = edited_hwp(|core, para, control| {
+            core.set_shape_properties_native(0, para, control, look)
+                .unwrap();
+        });
+        let before = props(&hwp);
+        for (key, value) in json(look).as_object().unwrap() {
+            assert_eq!(&before[key], value, "{look}: HWP {key}");
+        }
+        let hwpx = hwp.export_hwpx_native().unwrap();
+        let after = open(&hwpx);
+        for key in ["rotationAngle", "horzFlip", "vertFlip", "width", "height"] {
+            assert_eq!(props(&after)[key], before[key], "{look}: {key}");
+        }
+        assert_eq!(
+            json(&after.get_chart_data_by_index_native(0).unwrap())["series"],
+            json(&hwp.get_chart_data_by_index_native(0).unwrap())["series"],
+            "{look}"
+        );
+        // 회전을 풀면 다시 한컴의 `<hp:chart>`로 쓴다.
+        let mut core = after;
+        let (para, control, _) = chart(&core);
+        core.set_shape_properties_native(
+            0,
+            para,
+            control,
+            r#"{"rotationAngle":0,"horzFlip":false,"vertFlip":false}"#,
+        )
+        .unwrap();
+        assert!(section(&core.export_hwpx_native().unwrap()).contains("<hp:chart "));
+    }
+}
+
+#[test]
+fn a_linked_chart_keeps_its_link_in_hwpx() {
+    let uri = "https://example.com/";
+    let link = |core: &DocumentCore| {
+        let (para, control, _) = chart(core);
+        core.object_hyperlink_native(&HyperlinkTarget::body(0, para), control)
+            .unwrap()
+            .map(|link| link["uri"].clone())
+    };
+    let hwp = edited_hwp(|core, para, control| {
+        core.set_object_hyperlink_native(
+            &HyperlinkTarget::body(0, para),
+            control,
+            Some(&HyperlinkDestination::Uri { uri: uri.into() }),
+            "",
+        )
+        .unwrap();
+    });
+    assert_eq!(link(&hwp), Some(uri.into()), "HWP");
+    let hwpx = open(&hwp.export_hwpx_native().unwrap());
+    assert_eq!(link(&hwpx), Some(uri.into()), "HWPX");
+    assert!(hwpx.list_charts_native().unwrap().contains("nestedCopy"));
+}
+
+#[test]
+fn a_chart_in_a_group_stays_in_the_group_in_hwpx() {
+    let hwp = edited_hwp(|core, para, control| {
+        core.set_shape_properties_native(
+            0,
+            para,
+            control,
+            r#"{"treatAsChar":false,"textWrap":"InFrontOfText"}"#,
+        )
+        .unwrap();
+        let made = core
+            .create_shape_control_native(
+                0,
+                para,
+                0,
+                3000,
+                3000,
+                0,
+                0,
+                false,
+                "InFrontOfText",
+                "rectangle",
+                false,
+                false,
+                &[],
+            )
+            .unwrap();
+        let made = json(&made);
+        let number = |key: &str| made[key].as_u64().unwrap() as usize;
+        let rectangle = (number("paraIdx"), number("controlIdx"));
+        let (para, control, _) = chart(core);
+        core.group_shapes_native(0, &[(para, control), rectangle])
+            .unwrap();
+    });
+    let place = |core: &DocumentCore| {
+        let shape = &chart(core).2.drawing.shape_attr;
+        assert_eq!(shape.group_level, 1);
+        (shape.offset_x, shape.offset_y, chart(core).2.common.width)
+    };
+    let hwpx = open(&hwp.export_hwpx_native().unwrap());
+    assert_eq!(place(&hwpx), place(&hwp));
+    assert_ne!(chart(&hwpx).2.bin_data_id, 0);
+}
+
+#[test]
+fn a_hancom_hwpx_chart_keeps_what_the_hwp_chart_carried() {
+    let look = r#"{"treatAsChar":false,"textWrap":"Tight","textFlow":"LeftOnly","numberingType":"Table",
+        "description":"매출 차트","sizeProtect":true,"allowOverlap":true,"restrictInPage":false,
+        "outerMarginLeft":100,"outerMarginTop":200,"outerMarginRight":300,"outerMarginBottom":400,
+        "vertOffset":1500,"horzOffset":2500,"lineType":1,"borderColor":255,"borderWidth":100,
+        "hasCaption":true,"captionDirection":"Bottom","captionSpacing":850}"#;
+    let hwp = edited_hwp(|core, para, control| {
+        core.set_shape_properties_native(0, para, control, look)
+            .unwrap();
+        // 캡션 글을 넣은 뒤 개체를 잠근다.
+        let Control::Shape(shape) =
+            &mut core.document_mut().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("차트");
+        };
+        let ShapeObject::Ole(ole) = shape.as_mut() else {
+            panic!("차트");
+        };
+        let caption = ole.caption.as_mut().expect("캡션");
+        caption.paragraphs[0].insert_text_at(0, "차트 캡션");
+        ole.common.locked = true;
+        ole.common.attr |= 1 << 30;
+    });
+    let before = props(&hwp);
+    for key in ["description", "numberingType", "textWrap", "borderWidth"] {
+        assert_eq!(before[key], json(look)[key], "HWP {key}");
+    }
+    let hwpx = hwp.export_hwpx_native().unwrap();
+    assert_one_switch_chart(&hwpx, "속성이 많은 차트");
+    // 한컴 저장본처럼 캡션을 `<hp:chart>`와 대체 `<hp:ole>`에 하나씩 쓴다.
+    for half in switch_markup(&hwpx).split("<hp:default>") {
+        assert_eq!(half.matches("<hp:caption ").count(), 1, "{half}");
+        assert_eq!(half.matches("차트 캡션").count(), 1, "{half}");
+    }
+    let after = open(&hwpx);
+    let keys = json(look)
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    for key in keys.iter().map(String::as_str).chain(["width", "height"]) {
+        assert!(!before[key].is_null(), "{key}");
+        assert_eq!(props(&after)[key], before[key], "{key}");
+    }
+    let (was, is) = (chart(&hwp).2, chart(&after).2);
+    assert!(was.common.locked && is.common.locked);
+    let caption = |ole: &OleShape| ole.caption.as_ref().unwrap().paragraphs[0].text.clone();
+    assert_eq!(caption(is), caption(was));
 }
