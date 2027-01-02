@@ -120,10 +120,10 @@ fn unknown_char_child_and_char_style_warn() {
 fn notes_in_the_first_paragraph_stay_out_of_the_body() {
     let secdef = r#"<SECDEF><PAGEDEF Width="59528" Height="84188"><PAGEMARGIN Left="8504" Right="8504" Top="5668" Bottom="4252" Header="4252" Footer="4252" Gutter="0"/></PAGEDEF><FOOTNOTESHAPE><AUTONUMFORMAT SuffixChar=")" Superscript="false" Type="Digit"/><NOTELINE Length="5cm" Type="Dash" Width="0.12mm"/><NOTESPACING AboveLine="850" BelowLine="567" BetweenNotes="283"/><NOTENUMBERING NewNumber="1" Type="OnPage"/><NOTEPLACEMENT BeneathText="false" Place="MergedColumn"/></FOOTNOTESHAPE><ENDNOTESHAPE><AUTONUMFORMAT SuffixChar=")" Superscript="false" Type="RomanSmall"/><NOTELINE Length="14692344" Type="Solid" Width="0.12mm"/><NOTESPACING AboveLine="850" BelowLine="567" BetweenNotes="0"/><NOTENUMBERING NewNumber="1" Type="Continuous"/><NOTEPLACEMENT BeneathText="false" Place="EndOfSection"/></ENDNOTESHAPE></SECDEF>"#;
     let core = open(&hml(&format!(
-        "<P><TEXT>{secdef}<CHAR>앞</CHAR>{}<CHAR>가운데</CHAR>{}{}<CHAR>뒤</CHAR></TEXT></P><P><TEXT><CHAR>둘째</CHAR></TEXT></P>",
+        "<P><TEXT>{secdef}<CHAR>앞</CHAR>{}<CHAR>가운데</CHAR>{}<HIDDENCOMMENT>{}</HIDDENCOMMENT><CHAR>뒤</CHAR></TEXT></P><P><TEXT><CHAR>둘째</CHAR></TEXT></P>",
         note("FOOTNOTE", "Footnote", 1, "각주글"),
         note("ENDNOTE", "Endnote", 1, "미주글"),
-        format!("<HIDDENCOMMENT>{}</HIDDENCOMMENT>", paralist("<CHAR>설명글</CHAR>")),
+        paralist("<CHAR>설명글</CHAR>"),
     )));
     let body = paragraphs(&core);
 
