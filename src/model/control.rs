@@ -257,6 +257,14 @@ pub enum PageStartsOn {
 }
 
 impl PageStartsOn {
+    /// 이 쪽의 번호가 `next`일 차례일 때 매길 번호. 홀짝이 다르면 하나 건너뛴다.
+    pub fn number_from(self, next: u32) -> u32 {
+        match (self, next % 2 == 1) {
+            (Self::Odd, false) | (Self::Even, true) => next + 1,
+            _ => next,
+        }
+    }
+
     /// HWP5 payload u32 → 열거. 규정 밖 값은 기본값으로 떨어뜨린다.
     pub fn from_hwp5(v: u32) -> Self {
         match v {

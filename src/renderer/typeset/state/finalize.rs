@@ -149,6 +149,7 @@ pub(in crate::renderer::typeset) fn finalize_pages_with_storage<S: crate::storag
 
         page.page_number = page_num;
         page.page_number_restarted = assigner.last_restarted();
+        page.page_starts_on = crate::renderer::page_number::starts_on(&events.parity_adjusts, i);
         let (current_header, current_footer) = active_hf.active_with_storage(page_num, storage)?;
         page.active_header = current_header;
         page.active_footer = current_footer;

@@ -1322,7 +1322,6 @@ impl TypesetState {
             endnote_separator_above_hu: data.endnote_separator_above_hu,
             endnote_separator_below_hu: data.endnote_separator_below_hu,
             carried: Default::default(),
-            page_number_offset: 0,
         }
     }
 }

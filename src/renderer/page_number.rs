@@ -102,20 +102,8 @@ impl<'a> PageNumberAssigner<'a> {
         // 두고 번호만 넘긴다(독일의 법령체계 264쪽: 제3장 시작 쪽 140 → 141, 쪽 수 같음).
         // 같은 쪽의 새 번호 지정 뒤에 본다.
         if self.targets_are_pages {
-            use crate::model::control::PageStartsOn;
-            let want = self
-                .parity_adjusts
-                .iter()
-                .rev()
-                .find(|(page, _)| *page == self.page_ordinal)
-                .map(|(_, want)| *want);
-            let odd = self.counter % 2 == 1;
-            if matches!(
-                (want, odd),
-                (Some(PageStartsOn::Odd), false) | (Some(PageStartsOn::Even), true)
-            ) {
-                self.counter += 1;
-            }
+            self.counter =
+                starts_on(self.parity_adjusts, self.page_ordinal).number_from(self.counter);
         }
         let assigned = self.counter;
         self.counter += 1;
@@ -161,6 +149,16 @@ impl<'a> PageNumberAssigner<'a> {
             })
         })
     }
+}
+
+/// 그 쪽에 놓인 마지막 홀/짝수 조정.
+pub(crate) fn starts_on(
+    parity_adjusts: &[(usize, crate::model::control::PageStartsOn)],
+    page: usize,
+) -> crate::model::control::PageStartsOn {
+    (parity_adjusts.iter().rev())
+        .find(|(target, _)| *target == page)
+        .map_or_else(Default::default, |(_, want)| *want)
 }
 
 /// 소스 컨트롤을 배치된 쪽에 매핑한 1회성 이벤트. 두 조판 경로가 공유한다.
@@ -553,6 +551,7 @@ mod tests {
             page_index: 0,
             page_number: 0,
             page_number_restarted: false,
+            page_starts_on: Default::default(),
             section_index: 0,
             layout: mk_layout(),
             column_contents: vec![ColumnContent {

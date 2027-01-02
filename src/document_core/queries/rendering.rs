@@ -1219,6 +1219,7 @@ fn insert_hwp3_title_filler_page(result: &mut PaginationResult, section_index: u
         page_index: 0,
         page_number: 1,
         page_number_restarted: false,
+        page_starts_on: Default::default(),
         section_index,
         layout: first_page.layout.clone(),
         column_contents: Vec::new(),

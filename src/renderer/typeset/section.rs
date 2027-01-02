@@ -256,7 +256,6 @@ impl SectionLayoutCursor {
             endnote_separator_above_hu: st.endnote_separator_above_hu,
             endnote_separator_below_hu: st.endnote_separator_below_hu,
             carried: Default::default(),
-            page_number_offset: 0,
         })
     }
 }

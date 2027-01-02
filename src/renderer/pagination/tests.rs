@@ -137,6 +137,7 @@ fn tac_picture_and_shape_require_partial_paragraph_page_routing() {
         page_index,
         page_number: page_index + 1,
         page_number_restarted: false,
+        page_starts_on: Default::default(),
         section_index: 0,
         layout: layout.clone(),
         column_contents: vec![ColumnContent {

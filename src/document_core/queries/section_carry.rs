@@ -5,7 +5,7 @@
 //! 않고 마무리만 다시 한다.
 
 use super::rendering::{apply_page_number_layouts_for_section, assign_master_pages_for_section};
-use crate::model::control::{AutoNumberType, Control};
+use crate::model::control::PageStartsOn;
 use crate::model::document::Section;
 use crate::model::header_footer::HeaderFooterApply;
 use crate::renderer::pagination::{
@@ -76,31 +76,23 @@ fn hand_over<T: CloneWithStorage, S: Storage>(
     Ok(())
 }
 
-/// 구역 안에서 1부터 매긴 쪽 번호에 더할 값.
+/// 구역의 첫 쪽 번호.
 ///
-/// 구역 정의의 시작 번호(한/글 [구역 설정]-[시작 쪽 번호]-사용자, `page_num > 0`)가 있으면 구역 첫 쪽을 그 번호로
-/// 매긴다. 없으면 NewNumber(Page) 컨트롤이 없을 때 이전 구역에서 이어진다.
-fn page_number_offset(section: &Section, carried: u32) -> u32 {
+/// 구역 정의의 시작 번호(한/글 [구역 설정]-[시작 쪽 번호]-사용자, `page_num > 0`)가 있으면 그 번호이고, 없으면 앞
+/// 구역에서 이어진다. 구역 안의 `새 번호로 시작`은 그 번호가 놓인 쪽부터 센다.
+fn first_page_number(section: &Section, carried: u32) -> u32 {
     let definition = &section.section_def;
     if definition.page_num > 0 {
-        return u32::from(definition.page_num) - 1;
-    }
-    let restarts = section
-        .paragraphs
-        .iter()
-        .flat_map(|p| &p.controls)
-        .any(|c| matches!(c, Control::NewNumber(n) if n.number_type == AutoNumberType::Page));
-    if restarts {
-        return 0;
+        return u32::from(definition.page_num);
     }
     // 시작 쪽 번호 홀수(1)·짝수(2): 한컴 12.30은 빈 쪽을 넣지 않고, 이어 받을 번호가 그 홀짝이 아니면 번호를 하나
     // 건너뛴다(첫 구역은 1에서 2로).
-    let starts_odd = (carried + 1) % 2 == 1;
     match definition.page_num_type {
-        1 if !starts_odd => carried + 1,
-        2 if starts_odd => carried + 1,
-        _ => carried,
+        1 => PageStartsOn::Odd,
+        2 => PageStartsOn::Even,
+        _ => PageStartsOn::Both,
     }
+    .number_from(carried + 1)
 }
 
 /// 나눈 쪽에 `carry`를 이어 마무리한다. 이미 마무리한 구역에 다시 불러도 된다. 다만 이어받는 쪽 번호 위치가 달라졌으면
@@ -120,12 +112,11 @@ pub(super) fn finish_section_pages<S: Storage>(
         }
     }
 
-    // [Issue #6206] 표 셀 안 `newNum`은 `page_number_offset`의 최상위 스캔에 걸리지 않는다. 그런 구역에도 이어 받은
-    // 번호를 더하되, 재시작이 발화한 쪽부터는 멈춘다. `새 번호로 시작` 값은 절대값이라 더하면 안 된다.
-    let offset = page_number_offset(section, carry.last_page_number);
-    let previous = std::mem::replace(&mut result.page_number_offset, offset);
+    // [Issue #6206] 이어받은 번호는 재시작이 발화한 쪽 앞까지만 매긴다. `새 번호로 시작` 값은 절대값이다.
+    let mut next = first_page_number(section, carry.last_page_number);
     for page in (result.pages.iter_mut()).take_while(|page| !page.page_number_restarted) {
-        page.page_number = page.page_number - previous + offset;
+        page.page_number = page.page_starts_on.number_from(next);
+        next = page.page_number + 1;
     }
     // 맞쪽 여백, 바탕쪽, 머리말·꼬리말은 모두 최종 쪽 번호로 고른다.
     apply_page_number_layouts_for_section(result, section);
@@ -183,6 +174,7 @@ pub(super) fn finish_section_pages<S: Storage>(
 #[cfg(test)]
 mod tests {
     use crate::document_core::DocumentCore;
+    use crate::model::control::{Control, PageNumCtrl, PageStartsOn};
 
     type Edit = fn(&mut DocumentCore);
 
@@ -305,11 +297,47 @@ mod tests {
         assert_eq!(numbers(&core), [vec![1, 2], vec![5, 6], vec![7, 8]]);
 
         let mut core = document(&[1, 3, 1]);
-        core.insert_new_number_native(1, 1, 0, 20).unwrap();
+        core.insert_new_number_native(1, 0, 0, 20).unwrap();
         let restarted = numbers(&core)[1..].to_vec();
         add_page(&mut core, 0);
         assert_eq!(numbers(&core)[1..], restarted);
         same_as_full_layout(&mut core, "새 번호");
+    }
+
+    /// 이어받은 번호는 `새 번호로 시작`이 놓인 쪽 앞까지 이어진다.
+    #[test]
+    fn a_new_number_inside_a_later_section_starts_at_its_own_page() {
+        let mut core = document(&[1, 3, 1]);
+        core.insert_new_number_native(1, 2, 0, 20).unwrap();
+        assert_eq!(numbers(&core), [vec![1], vec![2, 3, 20], vec![21]]);
+        add_page(&mut core, 0);
+        assert_eq!(numbers(&core), [vec![1, 2], vec![3, 4, 20], vec![21]]);
+        same_as_full_layout(&mut core, "새 번호");
+    }
+
+    /// 홀짝 조정은 구역 안 차례가 아니라 이어받은 쪽 번호를 본다.
+    #[test]
+    fn a_parity_adjust_follows_the_carried_number() {
+        for (wanted, one, two) in [
+            (PageStartsOn::Odd, vec![2, 3, 4], vec![3, 5, 6]),
+            (PageStartsOn::Even, vec![2, 4, 5], vec![3, 4, 5]),
+        ] {
+            let mut core = document(&[1, 3]);
+            core.insert_new_number_native(1, 1, 0, 20).unwrap();
+            let controls = &mut core.document.sections[1].paragraphs[1].controls;
+            let number = (controls.iter_mut())
+                .find(|control| matches!(control, Control::NewNumber(_)))
+                .unwrap();
+            *number = Control::PageNumCtrl(PageNumCtrl {
+                page_starts_on: wanted,
+            });
+            core.mark_all_sections_dirty();
+            core.paginate();
+            assert_eq!(numbers(&core)[1], one, "{wanted:?}");
+            add_page(&mut core, 0);
+            assert_eq!(numbers(&core)[1], two, "{wanted:?}");
+            same_as_full_layout(&mut core, "홀짝 조정");
+        }
     }
 
     #[test]

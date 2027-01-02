@@ -508,8 +508,6 @@ pub struct PaginationResult {
     pub endnote_separator_below_hu: i32,
     /// 쪽을 마무리할 때 앞 구역에서 이어받은 것. 지금 이어받을 것과 다르면 다시 마무리한다.
     pub carried: SectionCarry,
-    /// 구역 안에서 매긴 쪽 번호에 더한 값.
-    pub page_number_offset: u32,
 }
 
 /// 뒤 구역이 이어받는 앞 구역의 상태: 마지막 쪽 번호, 쪽 번호 위치, 홀짝별 머리말·꼬리말·바탕쪽.
@@ -525,6 +523,8 @@ pub struct SectionCarry {
     pub master_even: Option<MasterPageRef>,
 }
 crate::storage::clone_fields!(SectionCarry, {last_page_number, page_number_pos, header_odd, header_even, footer_odd, footer_even, master_odd, master_even});
+
+crate::storage::clone_copy!(crate::model::control::PageStartsOn);
 
 /// 한 페이지에 배치될 콘텐츠
 #[derive(Debug, Clone)]
@@ -549,6 +549,8 @@ pub struct PageContent {
     /// (Issue #6206 — 표 셀 안 `newNum` 이 carry 판정에서도 누락돼 재시작 값에 carry 가
     /// 얹혔다).
     pub page_number_restarted: bool,
+    /// 이 쪽에 놓인 홀/짝수 조정. 이어받은 번호로 쪽을 마무리할 때 다시 쓴다.
+    pub page_starts_on: crate::model::control::PageStartsOn,
     /// 쪽 번호 위치 (None이면 쪽 번호 표시 안 함)
     pub page_number_pos: Option<crate::model::control::PageNumberPos>,
     /// 감추기 설정 (None이면 감추기 없음)
@@ -565,7 +567,7 @@ pub struct PageContent {
     /// 판정이 갈라지지 않도록 신호를 명시 전달한다(tac-img-02 비대칭 발동 실측).
     pub ladder_band_tables: Vec<(usize, usize)>,
 }
-crate::storage::clone_fields!(PageContent, {page_index, page_number, section_index, layout, column_contents, active_header, active_footer, page_number_restarted, page_number_pos, page_hide, footnotes, active_master_page, extra_master_pages, ladder_band_tables});
+crate::storage::clone_fields!(PageContent, {page_index, page_number, section_index, layout, column_contents, active_header, active_footer, page_number_restarted, page_starts_on, page_number_pos, page_hide, footnotes, active_master_page, extra_master_pages, ladder_band_tables});
 
 impl PageContent {
     /// 이 쪽의 머리말·꼬리말을 결정할 때 포함하는 마지막 본문 문단.
@@ -2230,6 +2232,7 @@ impl PaginationResult {
                 page_index: old_page.page_index,
                 page_number: old_page.page_number,
                 page_number_restarted: old_page.page_number_restarted,
+                page_starts_on: old_page.page_starts_on,
                 section_index: old_page.section_index,
                 layout: old_page.layout.clone(),
                 column_contents: old_page

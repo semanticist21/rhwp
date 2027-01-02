@@ -9377,6 +9377,7 @@ mod tests {
             page_index: 0,
             page_number: 0,
             page_number_restarted: false,
+            page_starts_on: Default::default(),
             section_index: 0,
             layout: PageLayoutInfo::from_page_def(
                 &a4_page_def(),
