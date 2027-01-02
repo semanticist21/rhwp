@@ -842,7 +842,7 @@ impl Table {
     pub(crate) fn capture_loaded_frame(&mut self) {
         self.loaded_height = self.common.height;
         self.loaded_frame = Some(self.height_frame());
-        self.height_settled = false;
+        self.height_settled = crate::document_core::table_height::explains_stated_height(self);
     }
 
     /// 행 높이를 정하는 값이 불러온 때와 하나라도 달라진 표인가. 한 번 달라진 표는 값을 되돌려도 편집한 표다. 한컴은

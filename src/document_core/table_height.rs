@@ -85,6 +85,13 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
     known.then(|| (rows.iter()).map(|&row| px(row, dpi)).collect())
 }
 
+/// 불러온 표에 적힌 높이를 규칙이 그대로 설명하는가.
+pub(crate) fn explains_stated_height(table: &Table) -> bool {
+    states_heights(table)
+        && holds_whole_tables(table)
+        && table_height(table).abs_diff(table.common.height.into()) <= 2
+}
+
 /// 행을 쪽에서 자른 표에는 첫 쪽 조각의 높이만 적혀 있다. 그 높이에 맞추느라 눌린 행을 칸에 적힌 높이로 돌린다. 쪽 끝에
 /// 글 없이 남은 1282 이하는 한컴이 버린 자리이므로 눌린 채 둔다.
 pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64) {
