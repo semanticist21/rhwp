@@ -10,7 +10,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{Paragraph, ParagraphSplit};
 use crate::renderer::page_layout::PageLayoutInfo;
 
 /// parse_inline_content 가 서식으로 읽는 span·b·strong·i·em·u 태그면
@@ -656,6 +656,12 @@ impl DocumentCore {
             ));
         }
 
+        let held = super::text_editing::active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            para_idx,
+            None,
+        );
         // 글 없이 개체만 든 문단(표·단독 그림)이 있는지 확인한다.
         // 글 사이에 든 그림은 아래 다중 문단 경로가 글과 함께 캐럿 문단에 병합한다.
         let has_controls = parsed_paras.iter().enumerate().any(|(index, p)| {
@@ -664,8 +670,8 @@ impl DocumentCore {
 
         if has_controls {
             // 컨트롤 포함 문단은 merge 불가 → 직접 삽입
-            let right_half =
-                self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
+            let right_half = self.document.sections[section_idx].paragraphs[para_idx]
+                .split_holding(char_offset, ParagraphSplit::Ordinary, held);
 
             // 현재 문단 (왼쪽 반)이 비어있으면 첫 번째 파싱 문단으로 대체
             let left_empty = self.document.sections[section_idx].paragraphs[para_idx]
@@ -706,7 +712,11 @@ impl DocumentCore {
             // 글 없이 캐럿 뒤 그림·표만 든 오른쪽 반도 버리면 그 개체가 지워진다.
             let last_para_idx;
             let merge_point;
-            if !right_half.text.is_empty() || !right_half.controls.is_empty() {
+            // 개체가 마지막이면 누름틀의 닫는 표지도 그 뒤 새 문단에 둔다.
+            if !right_half.text.is_empty()
+                || !right_half.controls.is_empty()
+                || held.is_some() && !right_half.orphan_field_ends.is_empty()
+            {
                 self.document.sections[section_idx]
                     .paragraphs
                     .insert(insert_idx, right_half);
@@ -772,8 +782,11 @@ impl DocumentCore {
         }
 
         // 다중 문단 삽입 (컨트롤 없는 텍스트만)
-        let right_half =
-            self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
+        let right_half = self.document.sections[section_idx].paragraphs[para_idx].split_holding(
+            char_offset,
+            ParagraphSplit::Ordinary,
+            held,
+        );
 
         // 인라인 문단 표시가 있는 조각만 빈 본문 호스트의 문단 모양을 따른다.
         let host = &mut self.document.sections[section_idx].paragraphs[para_idx];
@@ -966,6 +979,12 @@ impl DocumentCore {
         }
 
         let before_object = self.paste_before_object;
+        let held = super::text_editing::active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            parent_para_idx,
+            Some(&[(control_idx, cell_idx, cell_para_idx)]),
+        );
         let (last_para_idx, merge_point) = {
             let section =
                 self.document.sections.get_mut(section_idx).ok_or_else(|| {
@@ -993,6 +1012,7 @@ impl DocumentCore {
                 CellCaret::Text(char_offset),
                 &parsed_paras,
                 before_object,
+                held,
             )?
         };
 
@@ -1089,6 +1109,12 @@ impl DocumentCore {
 
         let cell_para_idx = path[path.len() - 1].2;
         let before_object = self.paste_before_object;
+        let held = super::text_editing::active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            parent_para_idx,
+            Some(path),
+        );
         let (last_para_idx, merge_point) = {
             let cell_paras =
                 self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
@@ -1098,6 +1124,7 @@ impl DocumentCore {
                 caret,
                 &parsed_paras,
                 before_object,
+                held,
             )?
         };
 

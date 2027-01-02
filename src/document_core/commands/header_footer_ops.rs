@@ -19,7 +19,7 @@ use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
 use crate::model::header_footer::{Footer, Header, HeaderFooterApply};
-use crate::model::paragraph::{ParaMeta, Paragraph};
+use crate::model::paragraph::{ParaMeta, Paragraph, ParagraphSplit};
 use crate::renderer::composer::{reflow_line_segs, restamp_indentation, ParagraphBox};
 
 /// HeaderFooterApply → 표시 레이블
@@ -498,6 +498,10 @@ impl DocumentCore {
             .as_ref()
             .map(|_| self.document.doc_info.para_shapes.clone())
             .unwrap_or_default();
+        let held = self
+            .hf_field_controls(section_idx, is_header, apply_to, hf_para_idx)
+            .0
+            .filter(|_| restore_meta.is_none());
         {
             let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
             if hf_para_idx >= paragraphs.len() {
@@ -506,8 +510,11 @@ impl DocumentCore {
                     hf_para_idx
                 )));
             }
-            let mut new_para =
-                paragraphs[hf_para_idx].split_at_with(char_offset, restore_meta.is_none());
+            let mut new_para = paragraphs[hf_para_idx].split_holding(
+                char_offset,
+                ParagraphSplit::enter(restore_meta.is_none()),
+                held,
+            );
             if let Some(meta) = restore_meta {
                 restore_para_meta(&mut new_para, meta, &para_shapes);
             }

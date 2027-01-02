@@ -10,7 +10,9 @@ use crate::document_core::{ClipboardData, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::{AutoNumberType, Control, FieldType};
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::{tab_ext_is_placeholder, FieldRange, LineSeg, Paragraph, StreamSlot};
+use crate::model::paragraph::{
+    tab_ext_is_placeholder, FieldRange, LineSeg, Paragraph, ParagraphSplit, StreamSlot,
+};
 
 #[derive(Default)]
 pub(super) struct PastedNumbers {
@@ -1877,8 +1879,18 @@ impl DocumentCore {
             move_tail,
         )?;
         // 1. 현재 문단을 캐럿 위치에서 분할. 그 자리에 걸린 떠 있는 개체는 친 글처럼 앞 문단에 남는다.
-        let right_half = self.document.sections[section_idx].paragraphs[para_idx]
-            .split_after_floats(char_offset);
+        let held = super::text_editing::active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            para_idx,
+            None,
+        )
+        .filter(|_| clip_count > 1);
+        let right_half = self.document.sections[section_idx].paragraphs[para_idx].split_holding(
+            char_offset,
+            ParagraphSplit::Paste,
+            held,
+        );
 
         // 첫 문단에 합쳐질 개요의 번호와 모양을 유지한다.
         let host = &mut self.document.sections[section_idx].paragraphs[para_idx];
@@ -1997,6 +2009,7 @@ impl DocumentCore {
         caret: CellCaret,
         clip_paras: &[Paragraph],
         before_object: bool,
+        held: Option<usize>,
     ) -> Result<(usize, usize), HwpError> {
         if cell_para_idx >= cell_paras.len() {
             return Err(HwpError::RenderError(format!(
@@ -2052,7 +2065,11 @@ impl DocumentCore {
         let right_half = if before_object {
             cell_paras[cell_para_idx].split_at(split_offset)
         } else {
-            cell_paras[cell_para_idx].split_after_floats(split_offset)
+            cell_paras[cell_para_idx].split_holding(
+                split_offset,
+                ParagraphSplit::Paste,
+                held.filter(|_| clip_count > 1),
+            )
         };
         cell_paras[cell_para_idx].merge_from(&clip_paras[0]);
 
@@ -2111,6 +2128,12 @@ impl DocumentCore {
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
 
         let before_object = self.paste_before_object;
+        let held = super::text_editing::active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            parent_para_idx,
+            Some(&[(control_idx, cell_idx, cell_para_idx)]),
+        );
         let (last_para_idx, merge_point) = {
             let section =
                 self.document.sections.get_mut(section_idx).ok_or_else(|| {
@@ -2155,6 +2178,7 @@ impl DocumentCore {
                 CellCaret::Text(char_offset),
                 &clip_paras,
                 before_object,
+                held,
             )?
         };
 
@@ -2266,6 +2290,12 @@ impl DocumentCore {
 
         let cell_para_idx = path[path.len() - 1].2;
         let before_object = self.paste_before_object;
+        let held = super::text_editing::active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            parent_para_idx,
+            Some(path),
+        );
         let (last_para_idx, merge_point) = {
             let cell_paras =
                 self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
@@ -2275,6 +2305,7 @@ impl DocumentCore {
                 caret,
                 &clip_paras,
                 before_object,
+                held,
             )?
         };
 

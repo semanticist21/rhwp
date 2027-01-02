@@ -210,3 +210,165 @@ fn pasting_two_html_paragraphs_around_a_field_matches_hancom() {
         }
     }
 }
+
+/// 캐럿이 누름틀 안에 섰으면 처음·끝·빈 누름틀에서도 한컴 2024(13.0.0.4132, 2027-01-02)처럼 누름틀이 문단
+/// 나누기를 품는다. 이어 친 글도 누름틀에 들고, 문단을 다시 합치면 한 문단 누름틀로 돌아온다.
+#[test]
+fn breaks_at_the_edge_of_the_field_holding_the_caret_stay_inside_it() {
+    type Edit = fn(&mut DocumentCore, usize);
+    let enter: Edit = |core, at| {
+        core.split_paragraph_native(0, 0, at, None).unwrap();
+    };
+    let html: Edit = |core, at| {
+        core.paste_html_native(0, 0, at, "<p>가나</p><p>다라</p>")
+            .unwrap();
+    };
+    let table: Edit = |core, at| {
+        core.paste_html_native(0, 0, at, "<table><tr><td>표</td></tr></table>")
+            .unwrap();
+    };
+    let fragment: Edit = |core, at| {
+        core.copy_selection_native(0, 1, 0, 2, 2).unwrap();
+        core.paste_internal_logical_native(0, 0, at).unwrap();
+    };
+    for (name, edit, value, at, texts, typed, held) in [
+        (
+            "Enter 처음",
+            enter,
+            "xyz",
+            2usize,
+            vec!["AB", "xyzCD"],
+            0usize,
+            "Txyz",
+        ),
+        ("Enter 끝", enter, "xyz", 5, vec!["ABxyz", "CD"], 0, "xyzT"),
+        ("Enter 빈", enter, "", 2, vec!["AB", "CD"], 0, "T"),
+        (
+            "HTML 처음",
+            html,
+            "xyz",
+            2,
+            vec!["AB가나", "다라xyzCD"],
+            2,
+            "가나다라Txyz",
+        ),
+        (
+            "HTML 끝",
+            html,
+            "xyz",
+            5,
+            vec!["ABxyz가나", "다라CD"],
+            2,
+            "xyz가나다라T",
+        ),
+        (
+            "HTML 빈",
+            html,
+            "",
+            2,
+            vec!["AB가나", "다라CD"],
+            2,
+            "가나다라T",
+        ),
+        (
+            "조각 빈",
+            fragment,
+            "",
+            2,
+            vec!["AB가나", "다라CD"],
+            2,
+            "가나다라T",
+        ),
+        ("표 빈", table, "", 2, vec!["AB", "", "CD"], 0, "T"),
+    ] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "ABCD").unwrap();
+        core.split_paragraph_native(0, 0, 4, None).unwrap();
+        core.insert_text_native(0, 1, 0, "가나").unwrap();
+        core.split_paragraph_native(0, 1, 2, None).unwrap();
+        core.insert_text_native(0, 2, 0, "다라").unwrap();
+        field(&mut core, 0, 2, "대상", value);
+        let value_of = |core: &DocumentCore, label: &str| {
+            let fields: Vec<serde_json::Value> =
+                serde_json::from_str(&core.get_field_list_json()).unwrap();
+            assert_eq!(fields.len(), 1, "{label}");
+            (
+                fields[0]["location"]["paraIndex"].as_u64().unwrap(),
+                fields[0]["value"].as_str().unwrap().to_owned(),
+            )
+        };
+        assert!(core.set_active_field(0, 0, at), "{name}");
+        edit(&mut core, at);
+        let got: Vec<String> = core.document().sections[0].paragraphs[..texts.len()]
+            .iter()
+            .map(|p| p.text.clone())
+            .collect();
+        assert_eq!(got, texts, "{name}");
+        let last = texts.len() - 1;
+        core.clear_active_field();
+        core.insert_text_native(0, last, typed, "T").unwrap();
+        assert_eq!(value_of(&core, name), (0, held.to_owned()), "{name}");
+        for (format, bytes) in [
+            ("HWP", core.export_hwp_native().unwrap()),
+            ("HWPX", core.export_hwpx_native().unwrap()),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            let label = format!("{name} {format}");
+            assert_eq!(value_of(&reopened, &label), (0, held.to_owned()), "{label}");
+        }
+        for para in (1..=last).rev() {
+            core.merge_paragraph_native(0, para).unwrap();
+        }
+        assert_eq!(value_of(&core, name), (0, held.to_owned()), "{name} 합치기");
+        assert!(
+            core.document().sections[0].paragraphs[0]
+                .orphan_field_ends
+                .is_empty(),
+            "{name} 합치기"
+        );
+    }
+}
+
+/// 표 칸·각주·머리말의 빈 누름틀도 안에서 친 Enter를 품는다.
+#[test]
+fn enter_inside_an_empty_field_stays_inside_it_in_every_area() {
+    let halves = |paras: &[rhwp::model::paragraph::Paragraph], name: &str| {
+        assert_eq!(
+            (
+                paras[0].controls.len(),
+                paras[0].field_ranges.len(),
+                paras[0].orphan_field_ends.len(),
+                paras[1].controls.len(),
+                paras[1].orphan_field_ends.len(),
+            ),
+            (1, 0, 0, 0, 1),
+            "{name}"
+        );
+    };
+    let blank = || {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core
+    };
+    use rhwp::model::control::Control;
+
+    let mut core = blank();
+    let made: serde_json::Value =
+        serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+    let (host, control) = (
+        made["paraIdx"].as_u64().unwrap() as usize,
+        made["controlIdx"].as_u64().unwrap() as usize,
+    );
+    let path = [(control, 0, 0)];
+    core.insert_click_here_field_at_by_path(0, host, &path, 0, "안내", "", "칸", true)
+        .unwrap();
+    assert!(core.set_active_field_by_path(0, host, &path, 0));
+    core.split_paragraph_in_cell_by_path(0, host, &path, 0, None)
+        .unwrap();
+    let Control::Table(table) = &core.document().sections[0].paragraphs[host].controls[control]
+    else {
+        panic!("표")
+    };
+    halves(&table.cells[0].paragraphs, "표 칸");
+}

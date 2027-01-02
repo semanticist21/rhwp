@@ -13,7 +13,7 @@ use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::event::DocumentEvent;
 use crate::model::image::Picture;
-use crate::model::paragraph::{CharShapeRef, ColumnBreakType, Paragraph};
+use crate::model::paragraph::{CharShapeRef, ColumnBreakType, Paragraph, ParagraphSplit};
 use crate::model::shape::ShapeObject;
 use crate::model::style::HeadType;
 use crate::renderer::composer::restamp_indentation;
@@ -239,8 +239,17 @@ impl crate::document_core::DocumentCore {
         }
 
         // 다중 문단 또는 컨트롤 포함 — 커서에서 문단을 나누고 사이에 끼운다.
-        let right_half =
-            self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
+        let held = super::text_editing::active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            para_idx,
+            None,
+        );
+        let right_half = self.document.sections[section_idx].paragraphs[para_idx].split_holding(
+            char_offset,
+            ParagraphSplit::Ordinary,
+            held,
+        );
         self.document.sections[section_idx].paragraphs[para_idx].merge_from(&foreign_paras[0]);
 
         let mut insert_idx = para_idx + 1;

@@ -680,7 +680,7 @@ struct TextCaret {
     grows_forms: bool,
 }
 
-enum ParagraphSplit {
+pub(crate) enum ParagraphSplit {
     Ordinary,
     Enter,
     /// 여러 문단 붙이기: 공용 자르기에 더해 나누는 자리의 떠 있는 개체는 Enter처럼 앞 문단에 남고,
@@ -692,6 +692,17 @@ enum ParagraphSplit {
     /// `Stream`과 같되 하이퍼링크처럼 두 문단에 걸칠 수 없는 필드도 닫지 않는다. 두 쪽을 곧 다시 이을 때만 쓴다.
     Rejoin(u32),
     Fragment,
+}
+
+impl ParagraphSplit {
+    /// 사용자의 Enter면 `Enter`, 합치기를 되돌리는 나누기면 `Ordinary`.
+    pub(crate) fn enter(enter: bool) -> Self {
+        if enter {
+            Self::Enter
+        } else {
+            Self::Ordinary
+        }
+    }
 }
 
 impl Paragraph {
@@ -2155,6 +2166,20 @@ impl Paragraph {
                     && !self.field_ranges.iter().any(|r| r.control_idx == ci)
             })
         };
+        // 두 문단에 걸친 누름틀도 한 문단 누름틀처럼 경계에 친 글을 품는다.
+        let spans: Vec<_> = (gap.iter().enumerate())
+            .filter_map(|(i, entry)| match entry.slot {
+                StreamSlot::OrphanEnd(index) => (self.orphan_field_ends[index].begin_ctrl_id
+                    == crate::parser::tags::FIELD_CLICKHERE)
+                    .then_some((2, None, Some(i), caret.grows_forms)),
+                StreamSlot::Control(ci) => (matches!(&self.controls[ci], Control::Field(field)
+                        if field.field_type == FieldType::ClickHere && field.field_id != 0)
+                    && !self.field_ranges.iter().any(|r| r.control_idx == ci))
+                .then_some((2, Some(i), None, caret.grows_forms)),
+                _ => None,
+            })
+            .collect();
+        let wants: Vec<_> = wants.into_iter().chain(spans).collect();
         let mut preferred = if let Some(index) = next {
             index
         } else if caret.char_offset > len {
@@ -2713,46 +2738,59 @@ impl Paragraph {
     /// 모두 지운 블록 책갈피가 나누는 자리에 있으면 시작은 앞 문단 끝에 남기고 끝 표지만 새 문단 맨
     /// 앞으로 보내 블록이 문단 나누기를 품게 한다.
     pub fn split_at_with(&mut self, char_offset: usize, enter: bool) -> Paragraph {
-        self.split_inner(
-            char_offset,
-            if enter {
-                ParagraphSplit::Enter
-            } else {
-                ParagraphSplit::Ordinary
-            },
-        )
+        self.split_holding(char_offset, ParagraphSplit::enter(enter), None)
+    }
+
+    /// 캐럿이 `held` 누름틀 안에 섰을 때 나눈다. 한컴 2024(13.0.0.4132)처럼 누름틀의 처음이나 끝, 빈 누름틀에서
+    /// 나눠도 여는 표지는 앞 문단에, 닫는 표지는 새 문단에 두어 누름틀이 문단 나누기를 품는다.
+    pub(crate) fn split_holding(
+        &mut self,
+        char_offset: usize,
+        mode: ParagraphSplit,
+        held: Option<usize>,
+    ) -> Paragraph {
+        let held = held.filter(|&ci| {
+            matches!(self.controls.get(ci), Some(Control::Field(field))
+                if field.field_type == FieldType::ClickHere && field.field_id != 0)
+        });
+        self.split_inner(char_offset, mode, held)
     }
 
     /// 여러 문단 붙이기처럼 캐럿 자리에서 나눈다. 그 자리에 친 글처럼, 문단 처음이 아닌 나누는 자리에 걸린
     /// 떠 있는 개체는 앞 문단에 남는다(Enter와 같다). 문단 논리 끝에서 시작한 범위를 오려 그 자리에 다시
     /// 붙이면 개체가 원래 문단에 돌아간다. 한컴 12.30처럼 나누는 자리 뒤의 보통 책갈피는 그 글을 따라간다.
     pub fn split_after_floats(&mut self, char_offset: usize) -> Paragraph {
-        self.split_inner(char_offset, ParagraphSplit::Paste)
+        self.split_inner(char_offset, ParagraphSplit::Paste, None)
     }
 
     /// `char_offset` 뒤를 들어낸다. 그 안의 보통 책갈피·숨은 설명·찾아보기 표지는 지우지 않고 이 문단 끝에 남긴다.
     pub(crate) fn cut_from(&mut self, char_offset: usize) -> Paragraph {
-        self.split_inner(char_offset, ParagraphSplit::Cut)
+        self.split_inner(char_offset, ParagraphSplit::Cut, None)
     }
 
     /// 저장 스트림의 UTF-16 자리에서 나눈다. 캐럿이 구분하지 못하는 떠 있는 개체와 구조 컨트롤 사이도
     /// 나누며, 컨트롤은 종류와 관계없이 자기 자리를 따라간다.
     pub(crate) fn split_at_stream(&mut self, pos: u32) -> Paragraph {
-        self.split_inner(0, ParagraphSplit::Stream(pos))
+        self.split_inner(0, ParagraphSplit::Stream(pos), None)
     }
 
     /// [`Self::split_at_stream`]과 같되, 나눈 자리에 걸친 필드가 [`Self::merge_from`]으로 되살아난다.
     pub(crate) fn split_to_rejoin(&mut self, pos: u32) -> Paragraph {
-        self.split_inner(0, ParagraphSplit::Rejoin(pos))
+        self.split_inner(0, ParagraphSplit::Rejoin(pos), None)
     }
 
     /// 복사 조각을 자른다. 채운 누름틀은 걸치지 않고 자른 자리에서 닫아, 조각에 짝 없는 시작·끝 표지를
     /// 남기지 않는다.
     pub(crate) fn split_fragment(&mut self, char_offset: usize) -> Paragraph {
-        self.split_inner(char_offset, ParagraphSplit::Fragment)
+        self.split_inner(char_offset, ParagraphSplit::Fragment, None)
     }
 
-    fn split_inner(&mut self, char_offset: usize, mode: ParagraphSplit) -> Paragraph {
+    fn split_inner(
+        &mut self,
+        char_offset: usize,
+        mode: ParagraphSplit,
+        held: Option<usize>,
+    ) -> Paragraph {
         let enter = matches!(mode, ParagraphSplit::Enter);
         let fragment = matches!(mode, ParagraphSplit::Fragment);
         let keep_floats = matches!(mode, ParagraphSplit::Enter | ParagraphSplit::Paste);
@@ -2874,6 +2912,7 @@ impl Paragraph {
                                 && fr.start_char_idx >= split_pos
                                 && (!self.spans_outside_caret(ci) || at >= char_offset)
                                 && !empty_blocks.contains(&ci)
+                                && !(held == Some(ci) && fr.start_char_idx == split_pos)
                         })
                     // 한컴처럼 나누는 자리의 책갈피는 앞 문단 끝에 둔다. 글자 위치가 같아도
                     // 수식 같은 인라인 개체 뒤의 책갈피는 개체와 함께 새 문단으로 간다. 숨은 설명·찾아보기
@@ -2939,7 +2978,10 @@ impl Paragraph {
                         } else if range.end_char_idx > split_pos {
                             self.spans_outside_caret(range.control_idx) || !fragment
                         } else {
-                            range.end_char_idx == split_pos && (follows(slot) || holds_moved())
+                            range.end_char_idx == split_pos
+                                && (held == Some(range.control_idx)
+                                    || follows(slot)
+                                    || holds_moved())
                         })
             })
             .collect();

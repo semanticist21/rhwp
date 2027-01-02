@@ -20,7 +20,9 @@ use crate::model::control::{Control, FieldType};
 use crate::model::document::Document;
 use crate::model::event::DocumentEvent;
 use crate::model::page::{ColumnDef, PageAreas};
-use crate::model::paragraph::{normalize_text_newlines, LineSeg, ParaMeta, Paragraph};
+use crate::model::paragraph::{
+    normalize_text_newlines, LineSeg, ParaMeta, Paragraph, ParagraphSplit,
+};
 use crate::model::shape::{ShapeObject, TextWrap, VertRelTo};
 use crate::model::style::Alignment;
 use crate::renderer::composer::{
@@ -2019,7 +2021,7 @@ struct SquareOleWrapChainForEnter {
 }
 
 /// 이 문단(셀이면 그 경로)에서 입력을 받는 누름틀의 컨트롤 번호.
-pub(super) fn active_field_control(
+pub(crate) fn active_field_control(
     active_field: Option<&ActiveFieldInfo>,
     section_idx: usize,
     para_idx: usize,
@@ -7021,8 +7023,13 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
 
         // 문단 분리
-        let mut new_para = self.document.sections[section_idx].paragraphs[para_idx]
-            .split_at_with(char_offset, restore_meta.is_none());
+        let held = active_field_control(self.active_field.as_ref(), section_idx, para_idx, None)
+            .filter(|_| restore_meta.is_none());
+        let mut new_para = self.document.sections[section_idx].paragraphs[para_idx].split_holding(
+            char_offset,
+            ParagraphSplit::enter(restore_meta.is_none()),
+            held,
+        );
         if let Some(meta) = restore_meta {
             restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
         } else if let Some(id) = self.missing_outline_id(&new_para)? {
@@ -7912,6 +7919,13 @@ impl DocumentCore {
         char_offset: usize,
         restore_meta: Option<ParaMeta>,
     ) -> Result<String, HwpError> {
+        let held = active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            parent_para_idx,
+            Some(&[(control_idx, cell_idx, cell_para_idx)]),
+        )
+        .filter(|_| restore_meta.is_none());
         // 셀 문단 검증 및 분할
         let cell_para = self.get_cell_paragraph_mut(
             section_idx,
@@ -7921,7 +7935,11 @@ impl DocumentCore {
             cell_para_idx,
         )?;
         let original_vpos = cell_para.line_segs.first().map(|seg| seg.vertical_pos);
-        let mut new_para = cell_para.split_at_with(char_offset, restore_meta.is_none());
+        let mut new_para = cell_para.split_holding(
+            char_offset,
+            ParagraphSplit::enter(restore_meta.is_none()),
+            held,
+        );
         if let Some(meta) = restore_meta {
             restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
         } else if let Some(id) = self.missing_outline_id(&new_para)? {
@@ -10218,6 +10236,13 @@ impl DocumentCore {
             .last()
             .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".to_string()))?;
         let cell_para_idx = last.2;
+        let held = active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            parent_para_idx,
+            Some(path),
+        )
+        .filter(|_| restore_meta.is_none());
         // 셀·글상자 등 경로 끝 문단 목록에서 나눈다. 표 셀 안 글상자처럼 도형 단계가 있어도 된다.
         let (split_origin_vpos, mut new_para) = {
             let paras = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
@@ -10230,7 +10255,11 @@ impl DocumentCore {
                 .map(|seg| seg.vertical_pos);
             (
                 vpos,
-                paras[cell_para_idx].split_at_with(char_offset, restore_meta.is_none()),
+                paras[cell_para_idx].split_holding(
+                    char_offset,
+                    ParagraphSplit::enter(restore_meta.is_none()),
+                    held,
+                ),
             )
         };
         if let Some(meta) = restore_meta {

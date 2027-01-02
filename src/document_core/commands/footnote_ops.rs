@@ -9,7 +9,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::{ParaMeta, Paragraph};
+use crate::model::paragraph::{ParaMeta, Paragraph, ParagraphSplit};
 use crate::renderer::composer::{reflow_line_segs, restamp_indentation, ParagraphBox};
 
 /// 글을 밀어내는 문단 기준 어울림·자리차지 그림·도형. 글 앞·뒤 개체와 쪽·종이 기준 개체는 밀지 않는다.
@@ -742,6 +742,13 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         // 문단 분할. 지운 문단 정보가 없으면 사용자의 Enter다.
         let enter = restore_meta.is_none();
+        let held = super::text_editing::active_field_control(
+            self.active_field.as_ref(),
+            section_idx,
+            para_idx,
+            Some(&[(control_idx, 0, fn_para_idx)]),
+        )
+        .filter(|_| enter);
         let mut new_para = {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -760,7 +767,11 @@ impl DocumentCore {
                             fn_para_idx
                         )));
                     }
-                    f.paragraphs[fn_para_idx].split_at_with(char_offset, enter)
+                    f.paragraphs[fn_para_idx].split_holding(
+                        char_offset,
+                        ParagraphSplit::enter(enter),
+                        held,
+                    )
                 }
                 Control::Endnote(e) => {
                     if fn_para_idx >= e.paragraphs.len() {
@@ -769,7 +780,11 @@ impl DocumentCore {
                             fn_para_idx
                         )));
                     }
-                    e.paragraphs[fn_para_idx].split_at_with(char_offset, enter)
+                    e.paragraphs[fn_para_idx].split_holding(
+                        char_offset,
+                        ParagraphSplit::enter(enter),
+                        held,
+                    )
                 }
                 _ => {
                     return Err(HwpError::RenderError(
