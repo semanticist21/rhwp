@@ -413,7 +413,7 @@ impl Inflater {
 /// 암호문 한 바이트를 푸는 데 드는 시간은 압축을 이만큼 푸는 시간과 같다(WASM에서 0.6µs와 4ns).
 const DECRYPT_COST: usize = 128;
 
-/// 압축 하나를 조금씩 풀며 끝까지 풀리는지 확인한다. 압축을 푼 바이트는 모으지 않는다.
+/// 압축 하나를 조금씩 풀며 끝까지 풀리는지 확인한다. 압축을 푼 바이트는 `kept`가 있을 때만 모은다.
 #[doc(hidden)]
 pub struct BinDataInflate {
     inflater: Option<Inflater>,
@@ -423,6 +423,8 @@ pub struct BinDataInflate {
     checksum: Option<(flate2::Crc, u32)>,
     /// HWP는 raw deflate가 아니면 zlib로 읽고, 둘 다 아니면 압축하지 않은 자료인지 앞부분으로 본다.
     stored: Option<fn(&[u8]) -> bool>,
+    /// 푼 내용까지 확인할 자료의 바이트.
+    kept: Option<Vec<u8>>,
 }
 
 impl BinDataInflate {
@@ -441,6 +443,17 @@ impl BinDataInflate {
         Self::new(stream, None, Some(stored))
     }
 
+    /// 푼 바이트를 모아 내용도 확인할 수 있게 한다.
+    pub(crate) fn keeping(mut self, keep: bool) -> Self {
+        self.kept = keep.then(Vec::new);
+        self
+    }
+
+    /// 모은 바이트. 모두 푼 뒤에 묻는다.
+    pub(crate) fn kept(&self) -> Option<&[u8]> {
+        self.kept.as_deref()
+    }
+
     fn new(
         stream: CompressedStream,
         checksum: Option<(flate2::Crc, u32)>,
@@ -456,6 +469,7 @@ impl BinDataInflate {
             left: MAX_BIN_DATA_BYTES,
             checksum,
             stored,
+            kept: None,
         }
     }
 
@@ -486,13 +500,22 @@ impl BinDataInflate {
                     }
                     self.left = match self.left.checked_sub(count) {
                         Some(left) => left,
-                        None => return Some(false),
+                        None => {
+                            self.kept = None;
+                            return Some(false);
+                        }
                     };
+                    if let Some(kept) = &mut self.kept {
+                        kept.extend_from_slice(&chunk[..count]);
+                    }
                 }
                 Err(_) => {
                     let Some(stored) = self.stored else {
                         return Some(true);
                     };
+                    if let Some(kept) = &mut self.kept {
+                        kept.clear();
+                    }
                     match self.inflater.take()? {
                         Inflater::Deflate(inflater) => {
                             let mut input = inflater.into_inner();
@@ -505,6 +528,10 @@ impl BinDataInflate {
                             let mut input = inflater.into_inner();
                             input.at = 0;
                             let count = input.read(&mut chunk).unwrap_or(0);
+                            if let Some(kept) = &mut self.kept {
+                                input.at = 0;
+                                input.read_to_end(kept).ok();
+                            }
                             return Some(!stored(&chunk[..count]));
                         }
                     }

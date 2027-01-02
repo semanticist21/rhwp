@@ -715,15 +715,20 @@ fn saved_copy_of_a_document_without_its_chart_part_opens_whole() {
         let damaged = [true, false].map(|cut| package.damaged(&all, cut));
         let first = package.clone().without(&all[..1]).bytes();
         let lost = package.clone().without(&all).bytes();
-        // 한컴은 대체 OLE에도 차트를 똑같이 담는다. 차트 파일이 없거나 깨져도 거기서 되살리므로 잃은 것이 없다.
-        for (case, bytes) in [("하나 없음", &first), ("모두 없음", &lost)]
-            .into_iter()
-            .chain([("깨짐", &damaged[0]), ("체크섬", &damaged[1])])
-        {
+        // 한컴은 대체 OLE에도 차트를 담는다. 차트 파일이 없거나 깨져도 거기서 되살리고, 사본이라고 알린다.
+        for (case, bytes, count) in [
+            ("하나 없음", &first, 1),
+            ("모두 없음", &lost, refs.len()),
+            ("깨짐", &damaged[0], refs.len()),
+            ("체크섬", &damaged[1], refs.len()),
+        ] {
             let name = format!("{name}: {case}");
             let parsed = parse(bytes).unwrap();
-            assert_eq!(parsed.missing_parts, [""; 0], "{name}");
-            assert!(!parsed.partially_read, "{name}");
+            let copies: std::collections::BTreeSet<String> = (refs[..count].iter())
+                .map(|path| format!("{path}#copy"))
+                .collect();
+            assert!(parsed.missing_parts.iter().eq(&copies), "{name}");
+            assert!(parsed.partially_read, "{name}");
             assert_bytes_save(bytes, &name);
             let core = DocumentCore::from_bytes(bytes).unwrap();
             let hwpx = core.export_hwpx_native().unwrap();
@@ -779,9 +784,9 @@ fn a_missing_chart_is_never_replaced_by_one_with_the_same_number() {
     let absent = chart.replace("/chart", "/graph");
     package.edit(S0, |xml| xml.replace(&chart, &absent));
     package.edit(&chart, |xml| xml.replace("<c:v>", "<c:v>9"));
-    // 제 사본이 대체 OLE에 있으면 그것을 그린다.
+    // 제 사본이 대체 OLE에 있으면 그것을 그리고 사본이라고 알린다.
     let parsed = package.open(&name);
-    assert_eq!(parsed.missing_parts, [""; 0], "{name}");
+    assert_eq!(parsed.missing_parts, [format!("{absent}#copy")], "{name}");
     assert_eq!(chart_view(&package.bytes()).0, data, "{name}");
     assert_saves(&package, &name);
     // 없으면 빠졌다고 알려 원본을 지킨다.
@@ -862,6 +867,81 @@ fn a_chart_drawn_from_an_ole_without_its_data_says_so() {
         assert!(parsed.partially_read, "{name}");
         assert_eq!(parsed.missing_parts, [chart.as_str()], "{name}");
         assert_bytes_save(&bytes, &name);
+    }
+}
+
+/// HWP의 첫 OLE를 풀어 `edit`한 뒤 다시 압축해 넣는다. 그 이름도 준다.
+fn with_ole(hwp: &[u8], edit: impl Fn(&mut Vec<u8>)) -> (String, Vec<u8>) {
+    let mut file = cfb::CompoundFile::open(Cursor::new(hwp.to_vec())).unwrap();
+    let path = (file.walk())
+        .map(|entry| entry.path().to_path_buf())
+        .find(|path| path.extension().is_some_and(|ext| ext == "OLE"))
+        .unwrap();
+    let mut raw = Vec::new();
+    let mut stream = file.open_stream(&path).unwrap();
+    stream.read_to_end(&mut raw).unwrap();
+    drop(stream);
+    let mut ole = Vec::new();
+    flate2::read::DeflateDecoder::new(&raw[..])
+        .read_to_end(&mut ole)
+        .unwrap();
+    edit(&mut ole);
+    let mut packed = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+    packed.write_all(&ole).unwrap();
+    let mut stream = file.create_stream(&path).unwrap();
+    stream.write_all(&packed.finish().unwrap()).unwrap();
+    drop(stream);
+    file.flush().unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+    (name, file.into_inner().into_inner())
+}
+
+/// HWP의 압축에는 검사값이 없어 OLE가 풀려도 안의 차트가 깨졌을 수 있다.
+#[test]
+fn an_hwp_chart_broken_inside_its_ole_is_named() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/hancom_chart_insert/rchart-body.hwp"
+    );
+    let whole = std::fs::read(path).unwrap();
+    let find = |ole: &[u8], text: &[u8]| ole.windows(text.len()).position(|w| w == text).unwrap();
+    let (_, same) = with_ole(&whole, |_| {});
+    let (name, no_data) = with_ole(&whole, |ole| {
+        let at = find(ole, b"<c:plotArea");
+        ole[at..at + 64].fill(b'<');
+    });
+    // 디렉터리가 깨지면 그릴 것도 찾지 못한다.
+    let (_, nothing) = with_ole(&whole, |ole| {
+        let magic = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        let at = find(ole, &magic) + 8;
+        ole[at..].fill(0xFF);
+    });
+    // 계열과 제목이 없는 차트는 그리지 못해도 온전하다.
+    let (_, empty) = with_ole(&whole, |ole| {
+        let start = find(ole, b"<c:chartSpace");
+        let end = find(ole, b"</c:chartSpace>");
+        let close = start + ole[start..end].iter().position(|b| *b == b'>').unwrap() + 1;
+        ole[close..end].fill(b' ');
+    });
+    for (case, bytes, missing) in [
+        ("원본", &whole, None),
+        ("다시 압축", &same, None),
+        ("빈 차트", &empty, None),
+        ("데이터", &no_data, Some(format!("BinData/{name}#data"))),
+        ("전체", &nothing, Some(format!("BinData/{name}"))),
+    ] {
+        let parsed = parse(bytes).unwrap();
+        assert_eq!(parsed.partially_read, missing.is_some(), "{case}");
+        let missing: Vec<String> = missing.into_iter().collect();
+        assert_eq!(parsed.missing_parts, missing, "{case}");
+        // 그린 뒤에 물어도 답이 같고, 확인해도 모양이 그대로다.
+        let core = DocumentCore::from_bytes(bytes).unwrap();
+        let drawn = core.render_page_svg_native(0).unwrap();
+        assert_eq!(core.missing_parts(), missing, "{case}");
+        assert!(core.render_page_svg_native(0).unwrap() == drawn, "{case}");
+        // 읽지 못한 바이트도 저장본에 그대로 옮긴다.
+        let saved = core.export_hwp_native().unwrap();
+        assert_eq!(parse(&saved).unwrap().missing_parts, missing, "{case}");
     }
 }
 

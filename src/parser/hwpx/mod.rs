@@ -625,15 +625,17 @@ fn canonicalize_bin_item_refs(
 
 /// 파일 안에 없거나 풀 수 없는 차트를 대체 OLE에서 되살린다.
 ///
-/// 한컴은 차트 XML을 대체 OLE 안에도 똑같이 담는다. 그 사본이 있으면 차트 파일을 다시 만들어 데이터를 그대로
-/// 고치고 저장하므로 잃은 것이 없어 알리지 않는다. 사본 없이 그림만 있으면 OLE로 그리고 데이터가 없다고
+/// 한컴은 차트 XML을 대체 OLE 안에도 담는다. 그 사본이 있으면 차트 파일을 다시 만들어 데이터를 고치고 저장할 수
+/// 있다. 다만 두 사본이 다른 문서가 있고 깨진 뒤에는 견줄 수 없으므로, 사본으로 되살렸다고
+/// (`Chart/chart1.xml#copy`) 알린다. 사본 없이 그림만 있으면 OLE로 그리고 데이터가 없다고
 /// (`Chart/chart1.xml#data`), 그릴 것도 없으면 차트가 없다고(`Chart/chart1.xml`) 알린다.
 fn recover_charts(doc: &mut Document) {
-    use crate::ole_chart::parse_ole_chart_contents;
+    /// 많이 잃은 차례.
+    const LOSSES: [&str; 3] = ["", "#data", "#copy"];
 
     let mut contents = std::mem::take(&mut doc.bin_data_content);
-    // 같은 차트를 여러 자리에서 쓰면 가장 많이 잃은 자리로 알린다. 값은 그릴 수 있는지다.
-    let mut lost: std::collections::BTreeMap<String, bool> = Default::default();
+    // 같은 차트를 여러 자리에서 쓰면 가장 많이 잃은 자리로 알린다.
+    let mut lost: std::collections::BTreeMap<String, usize> = Default::default();
     // 같은 대체 OLE를 가리키는 차트가 많아도 한 번만 푼다.
     let mut oles: std::collections::HashMap<u32, Option<super::ole_container::OleContainer>> =
         Default::default();
@@ -663,25 +665,19 @@ fn recover_charts(doc: &mut Document) {
         });
         let copy = (ole.as_ref().and_then(|ole| ole.ooxml_chart.as_ref()))
             .filter(|xml| crate::ooxml_chart::OoxmlChart::parse(xml).is_some());
-        match copy {
-            Some(xml) if numbered => {
-                contents.push(BinDataContent {
-                    id: CHART_ID_BASE + number,
-                    data: xml.clone().into(),
-                    extension: OOXML_CHART.to_owned(),
-                });
-                return;
-            }
-            Some(_) => {}
-            None => {
-                let drawn = ole.as_ref().is_some_and(|ole| {
-                    ole.has_preview()
-                        || ole.native_image.is_some()
-                        || (ole.raw_contents.as_deref())
-                            .is_some_and(|raw| parse_ole_chart_contents(raw).is_ok())
-                });
-                *lost.entry(path).or_insert(true) &= drawn;
-            }
+        let loss = match copy {
+            Some(_) => 2,
+            None => usize::from(ole.as_ref().is_some_and(|ole| ole.draws_without_data())),
+        };
+        let most = lost.entry(path).or_insert(loss);
+        *most = loss.min(*most);
+        if let Some(xml) = copy.filter(|_| numbered) {
+            contents.push(BinDataContent {
+                id: CHART_ID_BASE + number,
+                data: xml.clone().into(),
+                extension: OOXML_CHART.to_owned(),
+            });
+            return;
         }
         chart.fold_unread_chart();
         if ole.is_none() {
@@ -713,8 +709,8 @@ fn recover_charts(doc: &mut Document) {
             super::partial_read::forget_missing(key);
         }
     }
-    for (path, drawn) in lost {
-        let part = if drawn { format!("{path}#data") } else { path };
+    for (path, loss) in lost {
+        let part = format!("{path}{}", LOSSES[loss]);
         super::partial_read::mark_missing(&part, &"차트를 읽을 수 없다");
     }
 }

@@ -13,6 +13,7 @@ use crate::model::bin_data::{
 };
 use crate::model::document::Document;
 use crate::model::style::HeadType;
+use crate::parser::ole_container::damaged_ole;
 
 /// 화면에 나오는 자료 가운데 아직 풀리는지 확인하지 않은 것과 풀 수 없던 것의 이름.
 #[derive(Default)]
@@ -45,10 +46,21 @@ impl BinDataCheck {
                 None if budget == 0 => return false,
                 None => resolver.probe(key, &mut budget),
             };
+            let folder = if key.contains('/') { "" } else { "BinData/" };
             let damaged = match probe {
                 BinDataProbe::Known { damaged } => damaged,
                 BinDataProbe::Inflate(mut inflate) => match inflate.step(&mut budget) {
-                    Some(damaged) => damaged,
+                    Some(true) => true,
+                    Some(false) => {
+                        // 내용만 깨진 것은 남은 것을 그리고 바이트를 그대로 저장하도록 빼지 않고 알리기만 한다.
+                        if let Some(bytes) = inflate.kept() {
+                            budget = budget.saturating_sub(bytes.len());
+                            if let Some(part) = damaged_ole(bytes) {
+                                self.lost.push(format!("{folder}{key}{part}"));
+                            }
+                        }
+                        false
+                    }
                     None => {
                         self.current = Some(inflate);
                         return false;
@@ -57,7 +69,6 @@ impl BinDataCheck {
             };
             if damaged {
                 resolver.set_lost(key);
-                let folder = if key.contains('/') { "" } else { "BinData/" };
                 self.lost.push(format!("{folder}{key}"));
             }
             self.queue.pop_front();

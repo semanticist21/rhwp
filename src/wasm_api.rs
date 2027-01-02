@@ -11948,7 +11948,8 @@ impl HwpDocument {
 
     /// 내용을 하나도 읽지 못한 패키지 파일 이름의 JSON 배열(예: `["Contents/section1.xml"]`). 없으면 `[]`다.
     /// `Contents/header.xml`만 있으면 글은 모두 열렸고 서식이 기본값이다. 끝에 `#data`가 붙은 차트
-    /// (`Chart/chart1.xml#data`)는 화면에 나오지만 데이터가 없어 고칠 수 없다.
+    /// (`Chart/chart1.xml#data`)는 화면에 나오지만 데이터가 없어 고칠 수 없다. `#copy`가 붙은 차트는 파일에 함께 든
+    /// 사본으로 되살려 고칠 수 있지만, 원래 차트와 다를 수 있다.
     #[wasm_bindgen(js_name = getMissingParts)]
     pub fn get_missing_parts(&self) -> String {
         serde_json::Value::from(self.core.missing_parts()).to_string()

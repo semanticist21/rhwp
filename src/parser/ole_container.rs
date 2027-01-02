@@ -54,6 +54,52 @@ impl OleContainer {
         self.preview_emf.as_ref().is_some_and(|b| !b.is_empty())
             || self.preview_wmf.as_ref().is_some_and(|b| !b.is_empty())
     }
+
+    /// 차트 XML 없이도 그릴 것이 있는지 여부. 미리 보기 그림이나 옛 형식 차트가 있다.
+    pub(crate) fn draws_without_data(&self) -> bool {
+        self.has_preview()
+            || self.native_image.is_some()
+            || (self.raw_contents.as_deref())
+                .is_some_and(|raw| crate::ole_chart::parse_ole_chart_contents(raw).is_ok())
+    }
+}
+
+fn is_well_formed(xml: &[u8]) -> bool {
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// 압축은 풀렸지만 내용이 깨진 OLE인가. HWP의 압축에는 검사값이 없어 풀리는지만 봐서는 모른다.
+///
+/// 차트 데이터만 깨지고 그릴 것이 남았으면 `#data`, 아무것도 읽을 수 없으면 빈 글이다. OLE가 아닌 자료는 보지 않는다.
+pub(crate) fn damaged_ole(bytes: &[u8]) -> Option<&'static str> {
+    const CFB_MAGIC: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    const CHART: &str = "/OOXMLChartContents";
+    let cfb = [bytes, bytes.get(4..)?]
+        .into_iter()
+        .find(|cfb| cfb.starts_with(CFB_MAGIC))?;
+    let Ok(mut file) = CompoundFile::open(Cursor::new(cfb)) else {
+        return Some("");
+    };
+    if !file.is_stream(CHART) {
+        return None;
+    }
+    let mut xml = Vec::new();
+    let read = (file.open_stream(CHART)).and_then(|mut stream| stream.read_to_end(&mut xml));
+    // 계열과 제목이 없는 온전한 차트도 그리지 못한다. XML이 깨진 것만 손상이다.
+    if read.is_ok()
+        && (crate::ooxml_chart::OoxmlChart::parse(&xml).is_some() || is_well_formed(&xml))
+    {
+        return None;
+    }
+    let drawn = parse_ole_container(cfb).is_some_and(|ole| ole.draws_without_data());
+    Some(if drawn { "#data" } else { "" })
 }
 
 /// 해제된 BinData 바이트(CFB 컨테이너)에서 주요 스트림 추출

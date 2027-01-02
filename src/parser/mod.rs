@@ -2450,7 +2450,9 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
     }
 
     fn probe(&self, key: &str, budget: &mut usize) -> BinDataProbe {
-        if let Some(damaged) = self.states.known(key) {
+        // OLE는 풀렸어도 내용이 깨졌을 수 있어 그리느라 푼 것도 확인한다.
+        let ole = self.ole_streams.contains(key);
+        if let Some(damaged) = self.states.known(key).filter(|damaged| *damaged || !ole) {
             return BinDataProbe::Known { damaged };
         }
         let stream = match self.password.filter(|_| self.is_compressed(key)) {
@@ -2469,10 +2471,8 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
         if !self.is_compressed(key) {
             return BinDataProbe::Known { damaged: false };
         }
-        BinDataProbe::Inflate(Box::new(BinDataInflate::hwp(
-            stream,
-            damaged_bin_data::is_stored,
-        )))
+        let inflate = BinDataInflate::hwp(stream, damaged_bin_data::is_stored).keeping(ole);
+        BinDataProbe::Inflate(Box::new(inflate))
     }
 
     fn set_lost(&self, key: &str) {
