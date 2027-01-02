@@ -11,7 +11,7 @@ use crate::document_core::{header_footer_apply_to_u8, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::paragraph::{normalize_text_newlines, Paragraph};
-use crate::renderer::composer::{reflow_body_line_segs, ParagraphBox};
+use crate::renderer::composer::{reflow_line_segs, ParagraphBox};
 
 /// 본문 찾기(`search_query::MAX_NEST_DEPTH`)와 같은 중첩 상한.
 const MAX_NEST_DEPTH: usize = 8;
@@ -294,6 +294,8 @@ impl DocumentCore {
             .get(para.para_shape_id as usize)
             .map_or(0.0, |style| style.margin_left + style.margin_right);
         let paragraph_box = ParagraphBox::content_width_px((width - margins).max(0.0), dpi);
-        reflow_body_line_segs(para, paragraph_box, text_direction, &styles, dpi);
+        // 본문에 바로 달린 주석(`reflow_footnote_paragraph`)처럼 세로 전진만 쓴다.
+        let _direction = styles.text_direction_scope(text_direction);
+        reflow_line_segs(para, paragraph_box, &styles, dpi);
     }
 }

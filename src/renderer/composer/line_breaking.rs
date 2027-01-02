@@ -8888,7 +8888,8 @@ pub(crate) fn rebreak_vertical_line_segs_after(
         Vec::new()
     };
     let px = |length: i32| crate::renderer::hwpunit_to_px(length, dpi);
-    let mut objects: Vec<(usize, u32, f64, i32)> = if in_body {
+    // 글이 없는 문단은 이 목록이 비므로(`flow_inline_controls`) 조합한 줄의 그림을 센다.
+    let mut objects: Vec<(usize, u32, f64, i32)> = if !flow.is_empty() {
         flow.iter()
             .map(|c| {
                 (
