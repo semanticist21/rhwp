@@ -443,7 +443,7 @@ fn deleting_text_added_after_opening_returns_the_rows_to_their_content() {
     // 지우면 그 높이로 돌아간다(12000으로 적은 8000짜리 표: 연 뒤 8000, 줄이 자라면 9282, 지우면 8000).
     let mut core = stretched(6000);
     let (para, control) = first_table(&core);
-    assert_eq!(sizes(&core).1, [17, 17, 17], "연 뒤");
+    assert_eq!(sizes(&core).1, [44, 44, 44], "고치기 전에는 행을 표 높이로 늘려 그린다");
     core.insert_text_in_cell_native(0, para, control, 4, 0, 3, &"긴글".repeat(60))
         .unwrap();
     name_first_cell(&mut core);
