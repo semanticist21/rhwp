@@ -72,7 +72,10 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
         return None;
     }
     let rows = row_heights(table);
-    let explained = sum(table, &rows).abs_diff(table.common.height.into()) <= 2;
+    let height = sum(table, &rows);
+    // 쪽에서 잘라 저장한 표에는 첫 조각의 높이만 있다. 다시 열어도 편집한 화면과 같은 행으로 그린다.
+    let explained = height.abs_diff(table.common.height.into()) <= 2
+        || runs_past_stated_height(table, height);
     let mut text = (table.cells.iter())
         .filter(|cell| cell.text_direction == 0)
         .map(|cell| &cell.paragraphs);
@@ -118,13 +121,17 @@ pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64
     }
 }
 
-/// 표에 첫 쪽 조각의 높이만 적혀 있는가. 칸에 적힌 높이의 합이 그보다 크면 쪽에서 자른 표다.
+/// 표에 첫 쪽 조각의 높이만 적혀 있는가.
 pub(crate) fn states_first_piece(table: &Table) -> bool {
-    let declared = rows_of(table, |cell| cell.height.into());
-    states_heights(table)
-        && !table.common.treat_as_char
+    states_heights(table) && runs_past_stated_height(table, table_height(table))
+}
+
+/// 규칙으로 정한 높이가 적힌 높이보다 크면 쪽에서 자른 표다. 칸 높이는 그대로 두고 그림이나 글이 자란 표도 그렇다. 1282
+/// 이하는 한컴이 쪽 끝에서 버린 자리다.
+fn runs_past_stated_height(table: &Table, height: i64) -> bool {
+    !table.common.treat_as_char
         && table.layout_page_break() == TablePageBreak::RowBreak
-        && sum(table, &declared)
+        && height
             > i64::from(table.common.height) + i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU)
 }
 
