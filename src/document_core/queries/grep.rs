@@ -358,7 +358,7 @@ impl DocumentCore {
                 };
 
                 for (offset, length) in
-                    super::search_query::find_matches(&para.text, query, case_sensitive)
+                    super::search_query::find_in_paragraph(para, query, case_sensitive)
                 {
                     out.push(make(&para.text, offset, length, None, None, None));
                     if limit.is_some_and(|n| out.len() >= n) {
@@ -412,11 +412,13 @@ impl DocumentCore {
                                         } else {
                                             None
                                         };
-                                        for (offset, length) in super::search_query::find_matches(
-                                            &cp.text,
-                                            query,
-                                            case_sensitive,
-                                        ) {
+                                        for (offset, length) in
+                                            super::search_query::find_in_paragraph(
+                                                cp,
+                                                query,
+                                                case_sensitive,
+                                            )
+                                        {
                                             let mut hit = make_at(
                                                 match_page,
                                                 &cp.text,
@@ -498,8 +500,8 @@ impl DocumentCore {
                                         }
                                         None => (None, None),
                                     };
-                                    for (offset, length) in super::search_query::find_matches(
-                                        &tp.text,
+                                    for (offset, length) in super::search_query::find_in_paragraph(
+                                        tp,
                                         query,
                                         case_sensitive,
                                     ) {
@@ -603,8 +605,8 @@ impl DocumentCore {
                                                                 None
                                                             };
                                                             for (offset, length) in
-                                                                super::search_query::find_matches(
-                                                                    &cp.text,
+                                                                super::search_query::find_in_paragraph(
+                                                                    cp,
                                                                     query,
                                                                     case_sensitive,
                                                                 )

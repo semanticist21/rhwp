@@ -380,11 +380,20 @@ fn replacing_across_a_link_end_drops_the_link() {
     assert_none(failures);
 }
 
-/// 모두 바꾸기도 링크 글 안에서 찾은 낱말의 새 글을 링크에 담는다.
+/// 모두 바꾸기도 링크 글 안에서 찾은 낱말의 새 글을 링크에 담는다. 링크 끝을 가로지르는 낱말은 찾지 않는다(한컴 2024
+/// find-cross1, l-find-L·R·all).
 #[test]
 fn find_and_replace_inside_a_link_keeps_the_new_text_in_it() {
     let mut failures = Vec::new();
-    for (query, want) in [("CD", "ab[새]ef"), ("C", "ab[새D]ef"), ("D", "ab[C새]ef")] {
+    for (query, want) in [
+        ("CD", "ab[새]ef"),
+        ("C", "ab[새D]ef"),
+        ("D", "ab[C새]ef"),
+        ("ef", "ab[CD]새"),
+        ("bC", "ab[CD]ef"),
+        ("De", "ab[CD]ef"),
+        ("bCDe", "ab[CD]ef"),
+    ] {
         for cell in [false, true] {
             let (mut doc, path) = sample_in(Kind::Link, cell);
             doc.replace_all_native(query, "새", true).unwrap();

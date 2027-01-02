@@ -5,8 +5,8 @@
 use crate::document_core::helpers::get_textbox_from_shape;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
-use crate::model::control::Control;
-use crate::model::paragraph::normalize_text_newlines;
+use crate::model::control::{Control, FieldType};
+use crate::model::paragraph::{normalize_text_newlines, Paragraph};
 
 /// 병적으로 깊은 중첩(손상/악의적 문서)에서 순회가 스택을 태우지 않게 하는 상한.
 /// `grep` / `table_extract::MAX_NEST_DEPTH` / `explain` / `hidden_text` / `chart_extract` 와
@@ -82,6 +82,35 @@ pub(crate) fn find_matches(text: &str, query: &str, case_sensitive: bool) -> Vec
     find_in_text(text, query, case_sensitive)
 }
 
+/// 문단에서 query를 찾는다. 한글처럼 링크의 한쪽 끝을 가로지르는 낱말은 찾지 않는다(한컴 2024 실측, 링크 `ab«CD»ef` 에서
+/// `bC`·`De`·`bCDe` 는 없고 `CD`·`ef` 는 있다). 글이 없는 링크는 재지 않아 막지 않는다.
+pub(crate) fn find_in_paragraph(
+    para: &Paragraph,
+    query: &str,
+    case_sensitive: bool,
+) -> Vec<(usize, usize)> {
+    let links: Vec<(usize, usize)> = (para.field_ranges.iter())
+        .filter(|range| range.start_char_idx < range.end_char_idx)
+        .filter(|range| {
+            matches!(para.controls.get(range.control_idx),
+                Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink)
+        })
+        .map(|range| (range.start_char_idx, range.end_char_idx))
+        .collect();
+    find_accepted(
+        &para.text,
+        query,
+        case_sensitive,
+        usize::MAX,
+        |start, length| {
+            let inside = |mark| start < mark && mark < start + length;
+            !links
+                .iter()
+                .any(|&(begin, end)| inside(begin) || inside(end))
+        },
+    )
+}
+
 /// 문단 텍스트에서 query를 검색하여 겹치지 않는 매치의 원문 문자 (오프셋, 길이)를 반환
 fn find_in_text(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
     find_matches_limited(text, query, case_sensitive, usize::MAX)
@@ -93,6 +122,17 @@ pub(crate) fn find_matches_limited(
     query: &str,
     case_sensitive: bool,
     limit: usize,
+) -> Vec<(usize, usize)> {
+    find_accepted(text, query, case_sensitive, limit, |_, _| true)
+}
+
+/// `accept` 가 물리친 매치는 글을 차지하지 않아, 겹쳐서 뒤따르는 매치를 찾는다.
+fn find_accepted(
+    text: &str,
+    query: &str,
+    case_sensitive: bool,
+    limit: usize,
+    accept: impl Fn(usize, usize) -> bool,
 ) -> Vec<(usize, usize)> {
     if query.is_empty() || text.is_empty() || limit == 0 {
         return vec![];
@@ -108,7 +148,7 @@ pub(crate) fn find_matches_limited(
             return results;
         }
         for i in 0..=chars.len() - qlen {
-            if i >= match_end && chars[i..i + qlen] == qchars[..] {
+            if i >= match_end && chars[i..i + qlen] == qchars[..] && accept(i, qlen) {
                 results.push((i, qlen));
                 if results.len() == limit {
                     break;
@@ -143,6 +183,9 @@ pub(crate) fn find_matches_limited(
             {
                 let offset = chars[i].1;
                 let length = chars[i + qlen - 1].1 + 1 - offset;
+                if !accept(offset, length) {
+                    continue;
+                }
                 results.push((offset, length));
                 if results.len() == limit {
                     break;
@@ -158,7 +201,7 @@ pub(crate) fn find_matches_limited(
 fn search_first_body(doc: &DocumentCore, query: &str, case_sensitive: bool) -> Option<SearchHit> {
     for (sec_idx, section) in doc.document.sections.iter().enumerate() {
         for (para_idx, para) in section.paragraphs.iter().enumerate() {
-            if let Some(&(offset, length)) = find_in_text(&para.text, query, case_sensitive).first()
+            if let Some(&(offset, length)) = find_in_paragraph(para, query, case_sensitive).first()
             {
                 return Some(SearchHit {
                     sec: sec_idx,
@@ -190,7 +233,7 @@ fn push_container_hits(
     case_sensitive: bool,
     results: &mut Vec<SearchHit>,
 ) {
-    for (offset, length) in find_in_text(&container.text, query, case_sensitive) {
+    for (offset, length) in find_in_paragraph(container, query, case_sensitive) {
         results.push(SearchHit {
             sec: sec_idx,
             para: para_idx,

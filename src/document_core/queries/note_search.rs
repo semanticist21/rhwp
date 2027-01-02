@@ -5,7 +5,7 @@
 //! 엉뚱한 본문 글자를 고친다. 그래서 별도 조회로 두고 영역 종류와 경로를 함께 준다.
 
 use super::memo_query::delete_text_at_keeping_memos;
-use super::search_query::find_matches;
+use super::search_query::find_in_paragraph;
 use crate::document_core::helpers::get_textbox_from_shape;
 use crate::document_core::{header_footer_apply_to_u8, DocumentCore};
 use crate::error::HwpError;
@@ -130,7 +130,7 @@ impl AreaSearch<'_> {
         for (para_idx, para) in paragraphs.iter().enumerate() {
             self.path.push((control_idx, cell_idx, para_idx));
             if let Some(area) = area {
-                let matches = find_matches(&para.text, self.query, self.case_sensitive);
+                let matches = find_in_paragraph(para, self.query, self.case_sensitive);
                 if !matches.is_empty() {
                     self.found.push(AreaParagraph {
                         section: self.section,
