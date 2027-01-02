@@ -553,6 +553,28 @@ fn drawn(core: &DocumentCore) -> Drawn {
     found
 }
 
+/// 표 앞에 글이 있는 문단에서 표만 쪽보다 크게 자라도 그 글은 화면과 저장본에 모두 남는다.
+#[test]
+fn text_beside_an_inline_table_stays_when_the_table_outgrows_the_page() {
+    let mut core = open("tests/fixtures/semanticist21-20261103/grow-nested-unchanged.hwpx");
+    let text = "위글을늘린다".repeat(87);
+    core.insert_text_native(0, 0, 0, &text).unwrap();
+    core.resize_table_cells_by_cell_path_native(
+        0,
+        0,
+        &[(2, 0, 0), (0, 0, 0)],
+        r#"[{"cellIdx":2,"height":80000}]"#,
+    )
+    .unwrap();
+    let shown = everywhere(&core, |core| {
+        let runs = drawn(core).1;
+        (runs.iter())
+            .map(|(_, text, _)| text.matches("늘").count())
+            .sum::<usize>()
+    });
+    assert_eq!(shown, [87; 3]);
+}
+
 /// 편집한 화면과 그 저장본은 표를 같은 자리에서 자른다.
 #[test]
 fn an_edited_table_is_cut_where_its_saved_file_is_cut() {
@@ -598,6 +620,8 @@ fn an_edited_table_is_cut_where_its_saved_file_is_cut() {
             1,
             "그림",
         ),
+        // 안쪽 표가 세로 자리만큼 칸을 키운 표에 줄 없는 빈 칸을 더한다.
+        ("samples/task2279/36395825_gyeoljae.hwpx", (9, 0), 0, "줄"),
         (ORDER, (2, 0), 5, "12000"),
         (ORDER, (2, 1), 5, "80000"),
         (
