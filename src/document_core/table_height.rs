@@ -21,7 +21,9 @@ use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{Caption, CaptionDirection, ShapeObject};
 use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::cell_object_box::ObjectBox;
-use crate::renderer::composer::{caption_height_px_in_context, inline_control_occupied_size_hwp};
+use crate::renderer::composer::{
+    caption_height_px_in_context, inline_control_occupied_size_hwp, reflow_line_segs,
+};
 use crate::renderer::layout::control_line_seg_index;
 use crate::renderer::layout::table_layout::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
 use crate::renderer::style_resolver::ResolvedStyleSet;
@@ -29,6 +31,7 @@ use crate::renderer::{
     cell_reflowed_vpos_ladder_is_anchored, cell_vpos_ladder_is_intact,
     para_has_no_stored_line_segs, px_to_hwpunit, HWPUNIT_PER_INCH,
 };
+use std::cell::LazyCell;
 
 /// 규칙으로 정한 행 높이(HWPUNIT).
 pub(crate) fn row_heights(table: &Table) -> Vec<i64> {
@@ -62,7 +65,6 @@ fn rows_of(table: &Table, height: impl Fn(&Cell) -> i64) -> Vec<i64> {
 
 /// 측정과 그리기가 함께 쓰는 행 높이(px). 규칙이 표에 적힌 높이를 설명하는 표는 규칙의 행을 그대로 그린다. 편집한 표는
 /// 쪽을 나누기 앞에서 규칙으로 높이를 정하므로 늘 그렇다. 줄 자리를 모르는 칸이 있거나 높이가 맞지 않으면 None이다.
-/// 편집한 표의 나누지 않는 칸에 정하지 않은 자리가 남았으면 이어 놓아도 칸에 적힌 높이에 드는 칸이다(`Settle::place_lines`).
 pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
     if !states_heights(table) {
         return None;
@@ -72,14 +74,12 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
     let mut text = (table.cells.iter())
         .filter(|cell| cell.text_direction == 0)
         .map(|cell| &cell.paragraphs);
-    let fits_unplaced = table.loaded_frame.is_none() && !cuts_cells(table);
     let known = explained
         && rows.iter().all(|&row| row > 0)
         && holds_whole_tables(table)
         && text.all(|paragraphs| {
             paragraphs.iter().all(|para| !para.line_segs.is_empty())
-                && (fits_unplaced
-                    || cell_vpos_ladder_is_intact(paragraphs)
+                && (cell_vpos_ladder_is_intact(paragraphs)
                     || cell_reflowed_vpos_ladder_is_anchored(paragraphs))
         });
     known.then(|| (rows.iter()).map(|&row| px(row, dpi)).collect())
@@ -396,7 +396,7 @@ impl Settle<'_> {
                         }
                     }
                 }
-                if table.height_edited() && !cuts_cells(table) {
+                if table.height_edited() {
                     self.place_lines(table);
                 }
                 changed
@@ -412,23 +412,39 @@ impl Settle<'_> {
         }
     }
 
-    /// 문단마다 줄 자리를 0에서 다시 센 칸(PDF에서 가져온 표 등)의 줄을 이어 놓는다. 나누지 않는 칸에서는 0이 다음 쪽의
-    /// 시작이 아니라 정하지 않은 자리라, 그대로 두면 내용이 겹쳐 높이가 모자란다. 이어 놓아도 칸 높이에 드는 칸은 원본을 둔다.
+    /// 줄 자리를 모르는 칸의 줄을 놓는다. 문단마다 0에서 다시 센 칸(PDF에서 가져온 표 등)은 이어 놓는다. 나누지 않는
+    /// 표에서는 0이 다음 쪽의 시작이 아니라 정하지 않은 자리라, 그대로 두면 내용이 겹쳐 높이가 모자란다. 개체가 든 칸을
+    /// 본떠 만든 빈 칸에는 줄이 없으므로 빈 줄을 만든다. 모든 칸이 적힌 높이에 들면 행은 그 높이이므로 원본을 둔다.
     fn place_lines(&self, table: &mut Table) {
-        for index in 0..table.cells.len() {
-            let cell = &table.cells[index];
-            let unplaced = (cell.paragraphs.iter().skip(1))
-                .filter_map(|para| para.line_segs.first())
-                .any(|line| line.vertical_pos == 0);
-            if cell.text_direction != 0 || !unplaced {
+        let cut = cuts_cells(table);
+        let metrics = LazyCell::new(|| DocumentCore::table_cell_reflow_metrics(table));
+        let mut placed: Vec<(usize, Cell)> = Vec::new();
+        for (index, cell) in table.cells.iter().enumerate() {
+            let lineless = matches!(cell.paragraphs.as_slice(), [para]
+                if para.line_segs.is_empty() && para.controls.is_empty() && para.text.is_empty());
+            let unplaced = !cut
+                && (cell.paragraphs.iter().skip(1))
+                    .filter_map(|para| para.line_segs.first())
+                    .any(|line| line.vertical_pos == 0);
+            if cell.text_direction != 0 || !(lineless || unplaced) {
                 continue;
             }
-            let mut placed = cell.clone();
-            let end = placed.paragraphs.len();
-            let paragraphs = &mut placed.paragraphs;
+            let mut cell = cell.clone();
+            let paragraphs = &mut cell.paragraphs;
+            if let (true, Some(metrics)) = (lineless, metrics.get(index)) {
+                let para = &mut paragraphs[0];
+                let style = self.styles.para_styles.get(usize::from(para.para_shape_id));
+                let area = metrics.paragraph_box(style, self.dpi);
+                reflow_line_segs(para, area, self.styles, self.dpi);
+            }
+            let end = paragraphs.len();
             apply_cell_vpos_ladder(paragraphs, 1, end, self.styles, self.dpi, self.hwp3);
-            if cell_height(table, &placed) > i64::from(placed.height) {
-                table.cells[index] = placed;
+            placed.push((index, cell));
+        }
+        let grows = |cell: &Cell| cell_height(table, cell) > i64::from(cell.height);
+        if placed.iter().any(|(_, cell)| grows(cell)) || table.cells.iter().any(grows) {
+            for (index, cell) in placed {
+                table.cells[index] = cell;
             }
         }
     }

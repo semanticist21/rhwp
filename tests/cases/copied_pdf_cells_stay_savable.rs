@@ -303,7 +303,7 @@ fn a_table_with_drawn_borders_takes_lines_after_cells_are_inserted() {
                     core.edit_table_lines_by_path(0, para, &path, row, false, 0, true)
                         .unwrap_or_else(|error| panic!("{label}, 줄 {row}: {error}"));
                 }
-                save(&core, &format!("{label}, 줄·칸 넣기"));
+                check(&core, &format!("{label}, 줄·칸 넣기"));
             }
         }
     }

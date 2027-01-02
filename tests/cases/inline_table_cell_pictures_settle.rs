@@ -557,3 +557,37 @@ fn random_picture_edits_in_inline_table_cells_always_settle() {
     }
     assert!(bad.is_empty(), "{}곳\n{}", bad.len(), bad.join("\n"));
 }
+
+/// 칸마다 그림이 든 줄·칸 곁에 새 줄·칸을 넣으면 본뜰 글줄이 없는 빈 칸이 생긴다. 새 칸에도 한 줄 높이를 세지 않으면 표를
+/// 그린 것보다 낮게 저장한다.
+#[test]
+fn a_line_inserted_next_to_cells_with_pictures_counts_an_empty_line() {
+    let mut wrong = Vec::new();
+    for inline in [true, false] {
+        for row in [true, false] {
+            let mut doc = DocumentCore::new_empty();
+            doc.create_blank_document_native().expect("새 문서");
+            let made = doc
+                .create_table_ex_native(0, 0, 0, 2, 2, inline, None, None)
+                .expect("표");
+            let made: serde_json::Value = serde_json::from_str(&made).expect("표 자리");
+            let at = |key: &str| made[key].as_u64().expect("번호") as usize;
+            let (para, control) = (at("paraIdx"), at("controlIdx"));
+            for cell in 0..4 {
+                insert(&mut doc, para, &[(control, cell, 0)], (9000, 6000));
+            }
+            if row {
+                doc.insert_table_row_native(0, para, control, 1, true)
+            } else {
+                doc.insert_table_column_native(0, para, control, 1, true)
+            }
+            .expect("줄·칸 넣기");
+            let (stated, shown) = (declared(&doc)[0], drawn(&doc)[0].2);
+            if (stated - shown).abs() > 2 {
+                wrong.push(format!("{inline} {row}: 표 높이 {stated}, 그린 표 {shown}"));
+            }
+            wrong.extend(Some(reopened_differences(&doc)).filter(|found| !found.is_empty()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
