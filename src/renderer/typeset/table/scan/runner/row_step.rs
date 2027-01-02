@@ -1366,6 +1366,13 @@ impl TypesetEngine {
                 // 이 근거는 자리차지 표의 것이다. 어울림 표는 같은 형상에서 한/글이 행을 넘긴
                 // 사례가 있어(수산업법 시행령 별표 6, 남은 25.2px · 내용 19.8px) 종전 하한을 둔다.
                 let declared_overflow_rest = (avail_for_rows - consumed - cs_before).max(0.0);
+                // 쪽 끝 101을 비우는 예산에는 같은 높이까지 들고, 비우지 않은 예산은 내용보다 커야 한다(34105 366쪽:
+                // 한컴은 남은 1582에 1582짜리 행을 두지 않는다).
+                let content_rest = if avail_for_rows < v.avail_for_rows {
+                    declared_overflow_rest
+                } else {
+                    declared_overflow_rest - crate::renderer::hwpunit_to_px(1, self.dpi)
+                };
                 let page_rest_admits_content_row = matches!(
                     table.common.text_wrap,
                     crate::model::shape::TextWrap::TopAndBottom
@@ -1388,7 +1395,7 @@ impl TypesetEngine {
                             &res.end_cut,
                             styles,
                         ),
-                        declared_overflow_rest,
+                        content_rest,
                     )
                 {
                     if std::env::var("RHWP_DIAG_SCAN").is_ok() {
