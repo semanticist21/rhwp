@@ -1,7 +1,7 @@
 //! 저장 vpos 가 되감긴 atomic TAC 그림은 하단 여백 top-fit 스필 대상이 아니다.
 //!
-//! `atomic TAC top-fit`(#409)은 분할할 수 없는 인라인 그림이 본문 하단을 60px 안에서
-//! 넘쳐도 현재 쪽에 남긴다. 그런데 그 그림 문단의 저장 줄이 앞 문단보다 위로 되감기면
+//! `atomic TAC top-fit`(#409)은 분할할 수 없는 인라인 그림의 저장 줄이 이 쪽 본문 안에
+//! 있으면 흐름이 본문 하단을 60px 안에서 넘쳐도 현재 쪽에 남긴다. 그런데 그 그림 문단의 저장 줄이 앞 문단보다 위로 되감기면
 //! 한/글은 그 문단을 다음 쪽 첫머리에 둔 것이다(#5755 의 되감김 + 전체 fit 실패).
 //! 1480000-201900698 `pi=88`(그림 6, 370px)은 남은 공간보다 27px 커서 19쪽에 남았고
 //! 쪽이 984.7px 로 본문 948.7px 를 넘겼다. 한/글 2020 PDF 는 그 그림을 20쪽 첫머리에
@@ -42,9 +42,9 @@ fn text_paragraph(text: &str, seg: LineSeg) -> Paragraph {
     }
 }
 
-/// 본문 70,018 HU 중 앞 두 문단이 45,620 HU 를 쓴 뒤 357px 그림 문단이 온다.
+/// 둘째 문단이 24,000 HU 이면 본문 70,018 HU 중 앞 두 문단이 45,620 HU 를 쓴 뒤 357px 그림 문단이 온다.
 /// 그림은 남은 24,398 HU 보다 2,398 HU(약 32px) 커서 #409 의 60px 허용 안에 든다.
-fn document(picture_vpos: i32) -> DocumentCore {
+fn document(second_height: i32, picture_vpos: i32) -> DocumentCore {
     let mut doc = Document::default();
     doc.doc_info.para_shapes = vec![ParaShape::default()];
 
@@ -81,7 +81,7 @@ fn document(picture_vpos: i32) -> DocumentCore {
     };
     section.paragraphs = vec![
         text_paragraph("앞 문단", line(300, 20_000, 660)),
-        text_paragraph("둘째 문단", line(20_960, 24_000, 660)),
+        text_paragraph("둘째 문단", line(20_960, second_height, 660)),
         picture_paragraph,
         text_paragraph(
             "뒤 문단",
@@ -111,7 +111,7 @@ fn page_has_paragraph(core: &DocumentCore, page: u32, para_index: u64) -> bool {
 #[test]
 fn rewound_atomic_picture_starts_the_next_page() {
     // 저장 줄이 쪽 위쪽 띠(300 HU)로 되감긴다 — 한/글이 그림 문단에서 쪽을 끊었다.
-    let core = document(300);
+    let core = document(24_000, 300);
 
     assert_eq!(core.page_count(), 2);
     assert!(
@@ -133,14 +133,25 @@ fn rewound_atomic_picture_starts_the_next_page() {
 }
 
 #[test]
-fn continuing_atomic_picture_keeps_the_existing_top_fit_spill() {
-    // 저장 줄이 앞 문단 바로 뒤(45,620 HU)에서 이어진다 — 한/글이 같은 쪽에 둔 배치.
-    let core = document(45_620);
+fn picture_stored_inside_the_body_keeps_the_top_fit_spill() {
+    // 저장 줄이 첫 쪽 본문 안(43,200 + 26,796 <= 70,018)에서 끝난다. 우리 흐름(43,320)이 조금 앞서
+    // 넘쳐도 한/글이 둔 쪽에 남긴다.
+    let core = document(22_000, 43_200);
 
     assert!(
         page_has_paragraph(&core, 0, 2),
-        "되감김이 없는 atomic 그림은 #409 top-fit 대로 첫 쪽에 남아야 한다"
+        "이 쪽 본문 안에 저장된 atomic 그림은 첫 쪽에 남아야 한다"
     );
+}
+
+#[test]
+fn picture_stored_past_the_body_bottom_starts_the_next_page() {
+    // 앞 줄 끝(45,620)에 이으면 본문을 2,398 HU 넘는다. 되감지 않은 사다리는 한/글 배치가 아니라
+    // 편집이 이은 좌표다. 한/글은 50 HU만 넘쳐도 다음 쪽에 둔다(1480000-201900698 구역 5 문단 65).
+    let core = document(24_000, 45_620);
+
+    assert!(!page_has_paragraph(&core, 0, 2));
+    assert!(page_has_paragraph(&core, 1, 2));
 }
 
 #[test]

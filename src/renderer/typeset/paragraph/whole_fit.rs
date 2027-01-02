@@ -201,21 +201,14 @@ pub(super) fn inspect(
         && current_page_vpos_base
             .and_then(|base| single_line_visible_bounds_px(para, base, dpi))
             .is_some_and(|bounds| {
-                // [#2137] tac TopAndBottom 소형 개체 줄은 한컴이 하단 여백으로
-                // 스필해 현재 쪽에 유지한다 (156637323 pi=19: 저장 vpos+lh
-                // 956.6 > 본문 933.6 인데 한글 1쪽). 저장 page-last 증거가
-                // 있을 때만 발동하므로 스필 허용폭은 하단 여백 급(40px)로 한정.
-                let spill = if para_controls_only_tac_topbottom_objects(para) {
-                    40.0
-                } else {
-                    0.0
-                };
-                let (top, bottom) = bounds;
+                // 글자처럼 취급한 개체의 줄도 본문 안에 저장된 만큼만 믿는다. #2137 의 156637323
+                // pi=19 는 vpos 67140 + lh 4287 = 71427 로 본문 71435 안이다. 본문을 넘게 저장된
+                // 도형 줄(30269 문단 99)은 한/글 PDF가 다음 쪽 맨 위에 그린다.
                 saved_bounds_fit_at_flow_tail(
-                    (top, bottom),
+                    bounds,
                     page.current_height,
                     available_height(),
-                    spill,
+                    0.0,
                 )
             });
     let saved_list_tail_body_vpos_fits = !strict_after_empty_host_float

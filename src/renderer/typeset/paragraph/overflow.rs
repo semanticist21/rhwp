@@ -2,7 +2,8 @@
 
 use super::super::{
     line_seg_visible_bounds_px, paragraph_forces_page_boundary_after,
-    stored_vpos_overflow_defers_paragraph, stored_zero_vpos_after_near_full_line,
+    single_line_visible_bounds_px, stored_vpos_overflow_defers_paragraph,
+    stored_zero_vpos_after_near_full_line,
 };
 use super::metrics::FormattedParagraph;
 use crate::model::{
@@ -65,7 +66,16 @@ pub(in crate::renderer::typeset) fn atomic_overflow_fits(
     // 규칙이다. 1480000-201900698 pi=88(그림 370px, 저장 vpos 44640 → 300): 남은
     // 334px 에 27px 넘친 채 19쪽에 남아 984.7px 로 본문을 넘쳤고, 한/글 PDF 는 20쪽
     // 첫머리에 둔다.
+    // 한/글은 글자처럼 취급한 개체의 줄(캡션 포함)도 글줄처럼 본문을 넘으면 다음 쪽으로 보낸다.
+    // 0.7px(50 HU)만 넘쳐도(1480000-201900698 구역 5 문단 65), 캡션 몫만 넘쳐도
+    // (prism-1140100-201300006 구역 4 문단 565: 그림 43465 + 캡션 2450) 그렇다. 저장 줄이 쪽 중간에서
+    // 시작해 본문 바닥을 넘는 30269 문단 99도 한/글 PDF는 다음 쪽 맨 위에 그린다. 그러므로 스필은
+    // 이 줄이 이 쪽 본문 안에 저장됐는데 우리 흐름이 조금 앞선 경우에만 쓴다.
+    let stored_inside_body =
+        single_line_visible_bounds_px(para, page.current_page_vpos_base.unwrap_or(0), dpi)
+            .is_some_and(|(_, bottom)| bottom <= page.body_height);
     if is_atomic_tac_singleton
+        && stored_inside_body
         && !stored_next_page_atomic
         && !stored_vpos_rewind_overflow_break
         && page.current_height < available

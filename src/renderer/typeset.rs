@@ -2838,9 +2838,8 @@ fn para_controls_only_topbottom_floats(para: &Paragraph) -> bool {
 }
 
 /// [#2137] 단일 줄의 treat_as_char TopAndBottom 그림/도형만 가진 문단.
-/// 한컴은 이런 소형 개체 줄을 쪽 하단 여백으로 스필해 현재 쪽에 유지한다
-/// (156637323 pi=19 실측). 저장 page-last 증거와 결합해서만 신뢰한다 —
-/// 대형 박스는 저장 vpos 가 다음 쪽을 인코딩해 bounds 검사에서 자연 배제
+/// 저장 page-last 증거가 있고 저장 줄이 본문 안이면 그 쪽에 둔다
+/// (156637323 pi=19: 71427 ≤ 본문 71435). 대형 박스는 저장 vpos 가 다음 쪽을 인코딩해 bounds 검사에서 자연 배제
 /// (#1027-E2 push 정합 유지).
 fn para_controls_only_tac_topbottom_objects(para: &Paragraph) -> bool {
     use crate::model::shape::TextWrap;
