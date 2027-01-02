@@ -2418,6 +2418,7 @@ impl DocumentCore {
                     dpi,
                     admit_stored,
                     false,
+                    false,
                 ) {
                     let range = band.paragraph_range.clone();
                     if range.start == host
