@@ -74,6 +74,30 @@ fn splitting_inside_a_block_and_merging_back_keeps_its_range() {
     assert_eq!(field_range(&core), [(0, 2, 5)]);
 }
 
+/// 블록 안에서 시작해 다음 문단까지 복사하면 시작이 없는 끝 표지를 붙이지 않는다.
+#[test]
+fn copying_from_inside_a_block_leaves_its_end_behind() {
+    // 블록 "다라마"의 '라'부터 복사한다. 블록은 한 문단에 있거나 "다라|마"로 두 문단에 걸친다.
+    for split in [false, true] {
+        let mut core = fixture();
+        if split {
+            core.split_paragraph_native(0, 0, 4, None).unwrap();
+        }
+        let ends = |core: &DocumentCore| -> usize {
+            let paragraphs = &core.document().sections[0].paragraphs;
+            paragraphs.iter().map(|p| p.orphan_field_ends.len()).sum()
+        };
+        let before = ends(&core);
+        core.copy_selection_native(0, 0, 3, 1, 3).unwrap();
+        let last = core.document().sections[0].paragraphs.len() - 1;
+        core.paste_internal_native(0, last, 7).unwrap();
+        assert_eq!(ends(&core), before, "나눔 {split}");
+        for hwpx in [false, true] {
+            assert_eq!(ends(&reopened(&core, hwpx)), before, "나눔 {split} {hwpx}");
+        }
+    }
+}
+
 /// 두 블록 책갈피의 문서: 한 문단 블록 "한"(0,2)-(0,5)과 두 문단에 걸친 "여러"(0,6)-(1,3).
 fn two_blocks() -> DocumentCore {
     let mut core = DocumentCore::new_empty();

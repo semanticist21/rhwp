@@ -2437,6 +2437,8 @@ impl LayoutEngine {
         matrix_positioned: bool,
         edit_source: Option<(usize, usize, &CellContext)>,
     ) {
+        // 개체 안의 글은 세로쓰기 구역에서도 제 방향으로 짠다.
+        let _direction = styles.text_direction_scope(0);
         let container_path = Self::shape_container_path(parent_cell_path, table_cell_ref);
         let first_child = parent.children.len();
         self.layout_shape_object_with_group_origin(
@@ -4521,6 +4523,8 @@ impl LayoutEngine {
         textbox_vpos_origin_hu: Option<(i32, i32)>,
         edit_source: Option<(usize, usize, &CellContext)>,
     ) {
+        // 개체 안의 글은 세로쓰기 구역에서도 제 방향으로 짠다.
+        let _direction = styles.text_direction_scope(0);
         let text_box = match &drawing.text_box {
             Some(tb) => tb,
             None => return,

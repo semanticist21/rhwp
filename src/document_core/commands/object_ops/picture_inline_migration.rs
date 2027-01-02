@@ -3,18 +3,19 @@
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::{control::Control, paragraph::Paragraph, shape::ShapeObject};
-use crate::renderer::composer::{reflow_line_segs, ParagraphBox};
+use crate::renderer::composer::{reflow_body_line_segs, ParagraphBox};
 use crate::renderer::style_resolver::ResolvedStyleSet;
 
 pub(super) fn reflow_text_host(
     para: &mut Paragraph,
     frame: ParagraphBox,
+    body_direction: u8,
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) {
     // 개체의 줄 참여가 바뀌었으므로 이전 줄 소속도 현재 입력의 캐시가 아니다.
     para.invalidate_layout_inputs();
-    reflow_line_segs(para, frame, styles, dpi);
+    reflow_body_line_segs(para, frame, body_direction, styles, dpi);
 }
 
 impl DocumentCore {
@@ -57,6 +58,7 @@ impl DocumentCore {
         para: &mut Paragraph,
         control_idx: usize,
         frame: ParagraphBox,
+        body_direction: u8,
         styles: &ResolvedStyleSet,
         dpi: f64,
     ) {
@@ -77,7 +79,7 @@ impl DocumentCore {
 
         let picture_height_hu = crate::renderer::composer::inline_picture_line_box_hu(pic).1;
         if !para.text.is_empty() {
-            reflow_text_host(para, frame, styles, dpi);
+            reflow_text_host(para, frame, body_direction, styles, dpi);
             return;
         }
         // #1151의 독립 한컴 저장본은 텍스트 없는 개체 문단이다. 그 계약을

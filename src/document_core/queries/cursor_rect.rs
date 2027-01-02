@@ -5206,8 +5206,12 @@ impl DocumentCore {
                     end_fallback.get_or_insert(hit);
                 }
             }
-            // 같은 줄에서는 다음 런의 시작을 우선하되 줄을 넘는 경계는 앞 줄 끝이다.
-            if matches!(node.node_type, RenderNodeType::TextLine(_)) {
+            // 같은 줄에서는 다음 런의 시작을 우선하되 줄을 넘는 경계는 앞 줄 끝이다. 세로쓰기는 글자마다 줄 노드가
+            // 하나라 줄 끝이 아니다.
+            let upright = (node.children.iter()).any(
+                |child| matches!(&child.node_type, RenderNodeType::TextRun(run) if run.is_vertical),
+            );
+            if matches!(node.node_type, RenderNodeType::TextLine(_)) && !upright {
                 if let Some((hit, _)) = &mut end_fallback {
                     hit.at_run_end = false;
                 }
@@ -5736,18 +5740,15 @@ impl DocumentCore {
         {
             // CASE A: 같은 문단 내 다른 줄 — preferredX 기반 오프셋 찾기
             let target_range = Self::range_from_starts(para, &starts, target_line as usize);
-            let hit = self.cell_path_line_hit(
-                section_idx,
-                parent_para_idx,
-                &path,
-                target_range,
-                actual_px,
-            )?;
-            line_rect = hit.rect;
-            let best = if line_rect.is_some() {
-                hit.offset
-            } else {
-                self.find_best_offset_by_x_in_path(
+            // 바탕쪽은 본문 문단으로 쪽을 찾을 수 없으므로 글자 자리마다 캐럿을 견준다.
+            let hit = self
+                .cell_path_line_hit(section_idx, parent_para_idx, &path, target_range, actual_px)
+                .ok()
+                .filter(|hit| hit.rect.is_some());
+            line_rect = hit.as_ref().and_then(|hit| hit.rect);
+            let best = match hit {
+                Some(hit) => hit.offset,
+                None => self.find_best_offset_by_x_in_path(
                     section_idx,
                     parent_para_idx,
                     &path,
@@ -5755,7 +5756,7 @@ impl DocumentCore {
                     target_range.0,
                     target_range.1,
                     actual_px,
-                )
+                ),
             };
             (path.clone(), best)
         } else if delta < 0 && current_para_idx > 0 {
@@ -5941,17 +5942,21 @@ impl DocumentCore {
             return Ok(None);
         }
         let mut parent_path = path[..path.len() - 1].to_vec();
-        let parent_cell = self.resolve_cell_by_path(sec, ppi, &parent_path)?;
         let parent_cpi = parent_path.last().unwrap().2;
 
-        // 바깥 칸의 이전/다음 문단
+        // 바깥 칸(글상자·캡션·머리말·주석·바탕쪽도 같다)의 이전/다음 문단
         let sibling = if delta > 0 {
-            Some(parent_cpi + 1).filter(|&cpi| cpi < parent_cell.paragraphs.len())
+            Some(parent_cpi + 1)
         } else {
             parent_cpi.checked_sub(1)
-        };
-        if let Some(cpi) = sibling {
-            let para = &parent_cell.paragraphs[cpi];
+        }
+        .and_then(|cpi| {
+            let mut sibling = parent_path.clone();
+            sibling.last_mut().unwrap().2 = cpi;
+            let para = self.resolve_paragraph_by_path(sec, ppi, &sibling).ok()?;
+            Some((cpi, para))
+        });
+        if let Some((cpi, para)) = sibling {
             let line = if delta > 0 {
                 0
             } else {
@@ -5976,9 +5981,13 @@ impl DocumentCore {
 
         // 바깥 표의 위/아래 칸 — CASE C 와 같은 규칙(같은 열의 칸, 아래는 첫 문단 첫 줄,
         // 위는 마지막 문단 마지막 줄)
-        let table = self.resolve_table_by_path(sec, ppi, &parent_path)?;
         let (_, cell_idx, _) = *parent_path.last().unwrap();
-        let cell = &table.cells[cell_idx];
+        let Some((table, cell)) = (self.resolve_table_by_path(sec, ppi, &parent_path).ok())
+            .and_then(|table| Some((table, table.cells.get(cell_idx)?)))
+        else {
+            // 표 칸이 아닌 글상자·캡션·머리말·주석·바탕쪽의 처음과 끝 — 현재 위치 유지
+            return Ok(Some((origin.0.to_vec(), origin.1)));
+        };
         let target_row = if delta > 0 {
             (cell.row + cell.row_span) as i32
         } else {

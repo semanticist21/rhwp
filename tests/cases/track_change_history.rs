@@ -785,3 +785,231 @@ fn a_link_around_recorded_text_follows_that_text() {
         }
     }
 }
+
+/// 글과 함께 지운 그림은 저장하고 다시 연 뒤 거절해도 제 내용으로 돌아온다.
+#[test]
+fn rejecting_a_reopened_deletion_brings_its_picture_back() {
+    use rhwp::model::control::Control;
+    use rhwp::model::paragraph::Paragraph;
+    let deleted: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
+    let kept: &[u8] = include_bytes!("../../assets/logo/logo-32.png");
+    /// 문단 안 그림의 바이트 수.
+    fn objects(core: &DocumentCore, para: &Paragraph) -> Vec<usize> {
+        let contents = &core.document().bin_data_content;
+        (para.controls.iter())
+            .filter_map(|control| match control {
+                Control::Picture(picture) => {
+                    let id = usize::from(picture.image_attr.bin_data_id);
+                    let bytes = (id.checked_sub(1)).and_then(|index| contents.get(index));
+                    Some(bytes.map_or(0, |bytes| bytes.data.load().len()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let table = core.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let table: serde_json::Value = serde_json::from_str(&table).unwrap();
+    let para = table["paraIdx"].as_u64().unwrap() as usize;
+    let path = [(table["controlIdx"].as_u64().unwrap() as usize, 0, 0)];
+    let put_picture = |core: &mut DocumentCore, at, bytes, size| {
+        core.insert_picture_in_cell_native(
+            0, para, at, &path, bytes, 1000, 1000, size, size, "png", "", None, None,
+        )
+        .unwrap();
+    };
+    core.insert_text_in_cell_native(0, para, path[0].0, 0, 0, 0, "abcdef")
+        .unwrap();
+    put_picture(&mut core, 2, deleted, 16);
+    put_picture(&mut core, 6, kept, 32);
+    let state = |core: &DocumentCore| {
+        let Control::Table(table) =
+            &core.document().sections[0].paragraphs[para].controls[path[0].0]
+        else {
+            panic!("표")
+        };
+        let cell = &table.cells[0].paragraphs[0];
+        (cell.text.clone(), objects(core, cell))
+    };
+    let original = state(&core);
+    core.record_text_edit(0, para, &path, 1, 4, "", "김", "2026-12-24T06:15:00Z", true)
+        .unwrap();
+    let shown = state(&core);
+    assert_ne!(shown, original);
+    let hwp = core.export_hwp_native().unwrap();
+    let hwpx = core.export_hwpx_native().unwrap();
+    let crossed = [
+        open(&hwpx).export_hwp_native().unwrap(),
+        open(&hwp).export_hwpx_native().unwrap(),
+    ];
+    for (name, mut core) in [
+        ("화면", core),
+        ("HWP", open(&hwp)),
+        ("HWPX", open(&hwpx)),
+        ("HWPX에서 HWP", open(&crossed[0])),
+        ("HWP에서 HWPX", open(&crossed[1])),
+    ] {
+        assert_eq!(state(&core), shown, "{name}");
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(state(&core), original, "{name}");
+        assert_eq!(state(&open(&core.export_hwp_native().unwrap())), original);
+    }
+}
+
+/// 필드 값과 함께 지운 글은 저장하고 다시 연 뒤 거절해도 필드 안팎의 제자리로 돌아온다.
+#[test]
+fn rejecting_a_reopened_deletion_puts_the_value_back_into_its_field() {
+    let date = "2026-12-24T06:15:00Z";
+    let fields = |core: &DocumentCore| {
+        let para = &core.document().sections[0].paragraphs[0];
+        let ranges: Vec<_> = (para.field_ranges.iter())
+            .map(|field| (field.start_char_idx, field.end_char_idx))
+            .collect();
+        (para.text.clone(), ranges)
+    };
+    let mut wrong = Vec::new();
+    // 필드는 "값글"을 감싼다.
+    for (text, memo) in [("ab값글끝", false), ("ab값글", false), ("ab값글끝", true)] {
+        let length = text.chars().count();
+        for (from, to) in [
+            (0, length),
+            (1, length),
+            (2, length),
+            (2, 4),
+            (3, length),
+            (0, 4),
+        ] {
+            for typed in ["", "접수"] {
+                let mut core = DocumentCore::new_empty();
+                core.create_blank_document_native().unwrap();
+                core.insert_text_native(0, 0, 0, &text.replace("값글", ""))
+                    .unwrap();
+                if memo {
+                    core.insert_text_native(0, 0, 2, "값글").unwrap();
+                    core.insert_memo_at(0, 0, 2, 4, "저자", "메모").unwrap();
+                } else {
+                    let field = core
+                        .insert_click_here_field_at(0, 0, 2, "안내", "", "이름", true)
+                        .unwrap();
+                    let field: serde_json::Value = serde_json::from_str(&field).unwrap();
+                    core.set_field_value_by_id(field["fieldId"].as_u64().unwrap() as u32, "값글")
+                        .unwrap();
+                }
+                let original = fields(&core);
+                let case = format!("{text} 메모 {memo} {from}..{to} {typed:?}");
+                // 앱처럼 필드에 걸친 범위는 필드 경계에서 나누어 뒤부터 지운다.
+                let mut edges = vec![from, 2, 4, to];
+                edges.retain(|edge| (from..=to).contains(edge));
+                edges.dedup();
+                for piece in edges.windows(2).rev() {
+                    let typed = if piece[0] == from { typed } else { "" };
+                    core.record_text_edit(0, 0, &[], piece[0], piece[1], typed, "김", date, true)
+                        .unwrap();
+                }
+                let shown = fields(&core);
+                for (name, bytes) in [
+                    ("HWP", core.export_hwp_native().unwrap()),
+                    ("HWPX", core.export_hwpx_native().unwrap()),
+                ] {
+                    let opened = open(&bytes);
+                    if fields(&opened) != shown {
+                        wrong.push(format!("{case} {name}: 연 뒤 {:?}", fields(&opened)));
+                    }
+                    // 앞 기록부터, 또는 뒤 기록부터 거절한다.
+                    for (order, mut core) in [("앞", opened), ("뒤", open(&bytes))] {
+                        loop {
+                            let last =
+                                track_change::change_records(&core.document().doc_info).count();
+                            if last == 0 {
+                                break;
+                            }
+                            let id = if order == "앞" { 1 } else { last as u32 };
+                            core.decide_text_change(id, false).unwrap();
+                        }
+                        if fields(&core) != original {
+                            wrong.push(format!(
+                                "{case} {name} {order}: {:?} != {original:?}",
+                                fields(&core)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}개\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 덧말이나 글자 겹침으로 끝나는 문단도 기록하며 이을 수 있다.
+#[test]
+fn a_paragraph_that_ends_in_ruby_can_be_joined_while_recording() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "가").unwrap();
+    core.split_paragraph_native(0, 0, 1, None).unwrap();
+    core.insert_text_native(0, 1, 0, "나").unwrap();
+    core.insert_ruby_native(0, 0, 1, r#"{"mainText":"본말","rubyText":"덧"}"#)
+        .unwrap();
+    core.record_boundary_before_merge(0, 0, &[], 1, "박", "2026-12-24T06:15:00Z")
+        .unwrap();
+    core.merge_paragraph_native(0, 1).unwrap();
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        for (accept, want) in [(true, vec!["가나"]), (false, vec!["가", "나"])] {
+            let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+            core.decide_text_change(1, accept).unwrap();
+            let paragraphs = &core.document().sections[0].paragraphs;
+            assert_eq!(
+                paragraphs
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>(),
+                want
+            );
+            assert!((paragraphs[0].controls.iter())
+                .any(|c| matches!(c, rhwp::model::control::Control::Ruby(_))));
+        }
+    }
+}
+
+/// 블록 책갈피에 걸친 글은 책갈피 없이 복사된다. 빈 자리가 남으면 HWP로 저장할 때 붙인 글에 기록한 변경이 어긋난다.
+#[test]
+fn a_change_in_text_copied_from_inside_a_block_bookmark_can_be_rejected() {
+    let date = "2026-12-24T06:15:00Z";
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "앞줄").unwrap();
+    core.split_paragraph_native(0, 0, 2, None).unwrap();
+    core.insert_text_native(0, 1, 0, "가나다라").unwrap();
+    let place = rhwp::document_core::queries::BookmarkPlace {
+        section: 0,
+        para: 1,
+        cell_path: vec![],
+        header_footer: None,
+    };
+    core.add_block_bookmark_native(&place, 0, 1, 4, "블")
+        .unwrap();
+    // 앞 문단 끝부터 책갈피 중간까지 복사해 문서 끝에 붙인다.
+    core.copy_selection_logical_native(0, 0, 1, 1, 2).unwrap();
+    core.paste_internal_logical_native(0, 1, 4).unwrap();
+    let texts = |core: &DocumentCore| -> Vec<String> {
+        (core.document().sections[0].paragraphs.iter())
+            .map(|p| p.text.clone())
+            .collect()
+    };
+    assert_eq!(texts(&core), ["앞줄", "가나다라줄", "가나"]);
+    core.record_text_edit(0, 2, &[], 1, 1, "새글", "김", date, true)
+        .unwrap();
+    assert_eq!(texts(&core)[2], "가새글나");
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(texts(&core), ["앞줄", "가나다라줄", "가나"]);
+    }
+}

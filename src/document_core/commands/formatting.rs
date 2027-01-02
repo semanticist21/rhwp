@@ -9,7 +9,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::event::DocumentEvent;
 use crate::renderer::composer::{
-    paragraph_flow_end, paragraph_flow_state, recalculate_section_vpos, reflow_line_segs,
+    paragraph_flow_end, paragraph_flow_state, recalculate_section_vpos, reflow_body_line_segs,
     restamp_indentation, ParagraphBox,
 };
 use crate::renderer::page_layout::PageLayoutInfo;
@@ -158,11 +158,12 @@ pub(crate) fn body_paragraph_box_for_para_shape(
 fn reflow_body_paragraph_in_box(
     para: &mut crate::model::paragraph::Paragraph,
     paragraph_box: ParagraphBox,
+    text_direction: u8,
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) {
     para.line_segs.clear();
-    reflow_line_segs(para, paragraph_box, styles, dpi);
+    reflow_body_line_segs(para, paragraph_box, text_direction, styles, dpi);
 }
 
 /// [#7490] 병합 undo 로 되살린 문단에 사라졌던 문단의 메타를 돌려준다.
@@ -214,6 +215,7 @@ impl DocumentCore {
 
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
+        let text_direction = section.section_def.text_direction;
         // 어느 저장 줄도 비우기 전에 모든 문단 상자를 검사한다. 문단 여백이 단 폭을
         // 넘는 요청은 기존 저장 줄을 잃거나 범위 일부만 바꾸지 않고 거절한다.
         let boxes: Vec<_> = range
@@ -251,6 +253,7 @@ impl DocumentCore {
             reflow_body_paragraph_in_box(
                 &mut self.document.sections[sec_idx].paragraphs[para_idx],
                 paragraph_box,
+                text_direction,
                 &styles,
                 dpi,
             );
@@ -1301,10 +1304,12 @@ impl DocumentCore {
             let para_style = styles.para_styles.get(para_shape_id as usize);
             // 본문: 열 상자.
             let paragraph_box = ParagraphBox::body_for_style(col_width, para_style, self.dpi);
+            let text_direction = section.section_def.text_direction;
             // 저장된 첫 줄의 시작 위치를 유지하며 조판한 줄을 교체한다.
-            reflow_line_segs(
+            reflow_body_line_segs(
                 &mut self.document.sections[sec_idx].paragraphs[para_idx],
                 paragraph_box,
+                text_direction,
                 &styles,
                 self.dpi,
             );
@@ -1381,9 +1386,11 @@ impl DocumentCore {
         };
 
         {
-            let para = &mut self.document.sections[sec_idx].paragraphs[para_idx];
+            let section = &mut self.document.sections[sec_idx];
+            let text_direction = section.section_def.text_direction;
+            let para = &mut section.paragraphs[para_idx];
             para.apply_char_shape_range(start_offset, end_offset, char_shape_id);
-            reflow_line_segs(para, available_box, &styles, self.dpi);
+            reflow_body_line_segs(para, available_box, text_direction, &styles, self.dpi);
         }
         self.fit_cell_grid(sec_idx, para_idx, &styles);
         let hwp3 = self.document.layout_profile().hwp3_layout();
@@ -1961,10 +1968,12 @@ impl DocumentCore {
                 .map(|a| a.width)
                 .unwrap_or(layout.body_area.width);
             let para_style = styles.para_styles.get(new_id as usize);
+            let text_direction = section.section_def.text_direction;
             // 본문: 열 상자.
-            reflow_line_segs(
+            reflow_body_line_segs(
                 &mut self.document.sections[sec_idx].paragraphs[para_idx],
                 ParagraphBox::body_for_style(col_width, para_style, self.dpi),
+                text_direction,
                 &styles,
                 self.dpi,
             );
@@ -2063,8 +2072,10 @@ impl DocumentCore {
             self.settle_numbering_marker(|core| {
                 core.document.sections[sec_idx].paragraphs.get(para_idx)
             });
-            let para = &mut self.document.sections[sec_idx].paragraphs[para_idx];
-            reflow_line_segs(para, available_box, &styles, self.dpi);
+            let section = &mut self.document.sections[sec_idx];
+            let text_direction = section.section_def.text_direction;
+            let para = &mut section.paragraphs[para_idx];
+            reflow_body_line_segs(para, available_box, text_direction, &styles, self.dpi);
         }
         self.fit_cell_grid(sec_idx, para_idx, &styles);
 
@@ -2519,6 +2530,7 @@ impl DocumentCore {
         let styles = self.resolve_render_styles();
         let paragraph_box =
             body_paragraph_box_for_para_shape(self, sec_idx, para_shape_id, &styles);
+        let text_direction = self.document.sections[sec_idx].section_def.text_direction;
         let stored_end = paragraph_flow_end(&self.document.sections[sec_idx].paragraphs[para_idx]);
         if let Some(para) = self
             .document
@@ -2547,7 +2559,7 @@ impl DocumentCore {
             // 저장 줄은 devel처럼 남겨 뒤 줄과 잇는다. 탭의 저장 폭은 옛 모양으로 잰 값이라 버린다.
             // 남기면 바뀐 탭 정의 대신 옛 전진 폭으로 조판한다.
             para.drop_stored_tab_widths();
-            reflow_line_segs(para, paragraph_box, &styles, self.dpi);
+            reflow_body_line_segs(para, paragraph_box, text_direction, &styles, self.dpi);
             if let (Some(original), [row]) = (original_equation_row, para.line_segs.as_mut_slice())
             {
                 if original.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
@@ -2609,7 +2621,8 @@ impl DocumentCore {
                 styles.para_styles.get(para.para_shape_id as usize),
                 dpi,
             );
-            reflow_body_paragraph_in_box(para, paragraph_box, &styles, dpi);
+            let text_direction = section.section_def.text_direction;
+            reflow_body_paragraph_in_box(para, paragraph_box, text_direction, &styles, dpi);
         }
         for para_idx in 0..self.document.sections[sec_idx].paragraphs.len() {
             self.fit_cell_grid(sec_idx, para_idx, &styles);
@@ -2740,10 +2753,12 @@ impl DocumentCore {
         let paragraph_box =
             body_paragraph_box_for_para_shape(self, sec_idx, new_para_shape_id, &styles);
         let (old_indent, new_indent) = self.para_shape_indents(current_psid, new_para_shape_id);
-        let para = &mut self.document.sections[sec_idx].paragraphs[para_idx];
+        let section = &mut self.document.sections[sec_idx];
+        let text_direction = section.section_def.text_direction;
+        let para = &mut section.paragraphs[para_idx];
         // 스타일 재조판도 저장 원점과 태그를 이어받아 HWPX 캐시의 출처를 보존한다.
         restamp_indentation(&mut para.line_segs, old_indent, new_indent);
-        reflow_line_segs(para, paragraph_box, &styles, self.dpi);
+        reflow_body_line_segs(para, paragraph_box, text_direction, &styles, self.dpi);
         self.fit_cell_grid(sec_idx, para_idx, &styles);
         let hwp3 = self.document.layout_profile().hwp3_layout();
         recalculate_section_vpos(

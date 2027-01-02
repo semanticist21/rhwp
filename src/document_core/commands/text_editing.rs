@@ -25,7 +25,8 @@ use crate::model::shape::{ShapeObject, TextWrap, VertRelTo};
 use crate::model::style::Alignment;
 use crate::renderer::composer::{
     compose_paragraph, control_owns_edited_band, layout_edited_picture_band,
-    layout_paragraph_in_frame, reflow_line_segs, reflow_line_segs_after, ParagraphBox,
+    layout_paragraph_in_frame, reflow_body_line_segs, reflow_line_segs, reflow_line_segs_after,
+    ParagraphBox,
 };
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
@@ -1937,9 +1938,10 @@ impl DocumentCore {
                 .para_styles
                 .get(paragraph.para_shape_id as usize);
             // 본문: 열 상자.
-            reflow_line_segs(
+            reflow_body_line_segs(
                 paragraph,
                 ParagraphBox::body_for_style(column_area.width, para_style, self.dpi),
+                section.section_def.text_direction,
                 &self.styles,
                 self.dpi,
             );
@@ -3621,6 +3623,7 @@ impl DocumentCore {
         } else {
             Vec::new()
         };
+        let direction_scope = self.styles.text_direction_scope(direction);
         reflow_line_segs(
             para,
             ParagraphBox::body_for_style(
@@ -3664,6 +3667,7 @@ impl DocumentCore {
             );
             vertical_objects::restore(para, originals);
         }
+        drop(direction_scope);
         // 원고지 구역: 칸 수로 줄을 다시 나누고, 문단 세로 위치를 셈하는 줄 간격을 격자에 맞춘다.
         let document = &mut self.document;
         crate::renderer::cell_grid::fit_body_paragraph(

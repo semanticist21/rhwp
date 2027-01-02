@@ -32,23 +32,6 @@ impl DocumentCore {
                 == offset
         };
         let kind = if inserted { tc::INSERT } else { tc::DELETE };
-        if inserted
-            && history.items.iter().any(|entry| {
-                at_caret(entry.pos)
-                    && matches!(
-                        entry.item,
-                        TrackedItem::End {
-                            kind: tc::CHAR_SHAPE | tc::PARA_SHAPE,
-                            paraend: true,
-                            ..
-                        }
-                    )
-            })
-        {
-            return Err(HwpError::RenderError(
-                "이 문단 끝의 서식 변경을 먼저 검토해 주세요.".into(),
-            ));
-        }
         let ids = history.items.iter().enumerate().filter_map(|(i, entry)| {
             if !at_caret(entry.pos) {
                 return None;

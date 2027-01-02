@@ -3,7 +3,7 @@
 //! 문단 텍스트를 토큰화하고 줄 나눔을 수행한다.
 //! 한글 어절/글자, 영어 단어/하이픈/글자, CJK 개별 분할을 지원한다.
 
-use super::english_hyphenation::{joined_ending, measured_syllables};
+use super::english_hyphenation::{joined_ending, lone_tail, measured_syllables};
 use super::picture_anchor_projection::{self, FramePurpose};
 use super::supplemental_clusters::{ParagraphMetricScope, SourceScalars};
 use super::{char_lang_slot, find_active_char_shape, is_lang_neutral, ComposedParagraph};
@@ -1787,6 +1787,10 @@ pub(crate) fn for_each_english_syllable_break(
                 }
                 emit(p);
                 emitted += 1;
+            }
+            // 패턴이 뒤에 세 글자를 남기느라 못 나눈 낱말은 한컴처럼 어미 앞에서 나눈다.
+            if emitted == 0 && b - 2 < end && lone_tail(word) {
+                emit(b - 2);
             }
         }
         a = b;
@@ -8918,6 +8922,17 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     let mut columns = vec![(from, 0i32, 0i32)];
     let (mut filled, mut forced) = (0.0f64, false);
     let style = styles.para_styles.get(para.para_shape_id as usize);
+    // 본문의 들여쓰기는 문단 첫 열을, 내어쓰기는 나머지 열을 짧게 하고 탭은 다음 탭 자리까지 나아간다.
+    // ponytail: 세로 칸·글상자는 새로 짠 줄의 들여쓰기와 탭을 그리지 않으므로 그리기와 맞춰 세지 않는다.
+    let body = style.filter(|_| styles.text_direction() != 0);
+    let indent = body.map_or(0.0, |style| style.indent);
+    let inset = |column: usize| {
+        if column == 0 {
+            indent.max(0.0)
+        } else {
+            (-indent).max(0.0)
+        }
+    };
     let (latin, hangul) = style.map_or((0, 0), |style| {
         (style.english_break_unit, style.korean_break_unit)
     });
@@ -8952,7 +8967,23 @@ pub(crate) fn rebreak_vertical_line_segs_after(
             forced = true;
             continue;
         }
-        let overflows = filled > 0.0 && filled + advance > extent_px + 1e-6;
+        let inset = inset(kept + columns.len() - 1);
+        let mut advance = advance;
+        if let Some(style) = body.filter(|_| ch == Some('\t')) {
+            let from = style.margin_left + inset + filled;
+            let (stop, kind, _) = crate::renderer::layout::find_next_tab_stop(
+                from,
+                &style.tab_stops,
+                styles.default_tab_width(style.default_tab_width),
+                style.auto_tab_right,
+                extent_px,
+                style.margin_left,
+            );
+            if kind == 0 {
+                advance = stop - from;
+            }
+        }
+        let overflows = filled > 0.0 && filled + advance > extent_px - inset + 1e-6;
         // 열 끝을 넘는 빈칸은 그 열 끝에 매달고 다음 열은 글자부터 연다(한컴 12.30 세로 글상자).
         if ch == Some(' ') && !forced && overflows {
             continue;
@@ -9017,6 +9048,22 @@ pub(crate) fn rebreak_vertical_line_segs_after(
         segs.push(seg);
     }
     para.line_segs = segs;
+}
+
+/// 본문 문단의 줄을 다시 나눈다. `text_direction`은 그 구역의 글자 방향이다.
+///
+/// 세로쓰기 본문은 그리기와 같은 세로 전진으로 열을 나누고, 칸과 달리 들여쓰기와 탭도 센다. 둘 가운데
+/// 하나라도 빠지면 열이 쪽 아래에 못 미치거나 넘으므로, 본문은 `reflow_line_segs` 대신 이 함수로 나눈다.
+pub(crate) fn reflow_body_line_segs(
+    para: &mut Paragraph,
+    paragraph_box: ParagraphBox,
+    text_direction: u8,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) {
+    let _direction = styles.text_direction_scope(text_direction);
+    let paragraph_box = paragraph_box.with_text_direction(text_direction);
+    reflow_line_segs(para, paragraph_box, styles, dpi);
 }
 
 /// 셀 분할로 저장 폭이 stale해진 문단을 다시 조판한다.

@@ -871,6 +871,12 @@ impl DocumentCore {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
             })?;
             let body_len = section.paragraphs.len();
+            // 미주 문단은 본문의 세로 전진으로 나누지 않는다.
+            let body_direction = if parent_para_idx < body_len {
+                section.section_def.text_direction
+            } else {
+                0
+            };
             let para = if parent_para_idx < body_len {
                 section.paragraphs.get_mut(parent_para_idx).ok_or_else(|| {
                     HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", parent_para_idx))
@@ -906,13 +912,20 @@ impl DocumentCore {
                     para,
                     control_idx,
                     frame,
+                    body_direction,
                     &styles,
                     self.dpi,
                 );
             } else if para.text.is_empty() && para.char_offsets.is_empty() {
                 Self::migrate_empty_picture_para_inline_to_floating(para);
             } else if has_text {
-                super::picture_inline_migration::reflow_text_host(para, frame, &styles, self.dpi);
+                super::picture_inline_migration::reflow_text_host(
+                    para,
+                    frame,
+                    body_direction,
+                    &styles,
+                    self.dpi,
+                );
             }
             if has_text && parent_para_idx < body_len {
                 reflowed_body_end = Some(stored_end);
@@ -1119,6 +1132,7 @@ impl DocumentCore {
                     inner_para,
                     inner_control_idx,
                     frame,
+                    0,
                     &styles,
                     self.dpi,
                 );
@@ -1127,12 +1141,12 @@ impl DocumentCore {
                     Self::migrate_empty_picture_para_inline_to_floating(inner_para);
                 } else {
                     super::picture_inline_migration::reflow_text_host(
-                        inner_para, frame, &styles, self.dpi,
+                        inner_para, frame, 0, &styles, self.dpi,
                     );
                 }
             } else if changed_inline_size {
                 super::picture_inline_migration::reflow_text_host(
-                    inner_para, frame, &styles, self.dpi,
+                    inner_para, frame, 0, &styles, self.dpi,
                 );
             }
         }
@@ -1744,6 +1758,11 @@ impl DocumentCore {
             let section = self.document.sections.get_mut(src_section).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", src_section))
             })?;
+            let body_direction = if src_cell_path.is_empty() {
+                section.section_def.text_direction
+            } else {
+                0
+            };
             let para = Self::resolve_cell_paragraph_mut(section, src_para, src_cell_path)?;
             match para.controls.get(src_control) {
                 Some(Control::Picture(pic)) if !pic.common.treat_as_char => {}
@@ -1763,6 +1782,7 @@ impl DocumentCore {
             Self::reflow_paragraph_line_segs_after_control_delete(
                 para,
                 &removed,
+                body_direction,
                 &self.styles,
                 self.dpi,
             );
@@ -1913,6 +1933,7 @@ impl DocumentCore {
         Self::reflow_paragraph_line_segs_after_control_delete(
             para,
             &removed,
+            section.section_def.text_direction,
             &self.styles,
             self.dpi,
         );

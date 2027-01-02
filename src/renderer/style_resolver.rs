@@ -978,6 +978,10 @@ fn try_resolve_styles_with_variant<S: storage::Storage>(
             storage.bytes(2 * std::mem::size_of::<usize>() + std::mem::size_of::<u64>())?;
             Default::default()
         },
+        text_direction_bits: {
+            storage.bytes(2 * std::mem::size_of::<usize>() + std::mem::size_of::<u64>())?;
+            Default::default()
+        },
         resolved_dpi: Some(dpi),
         isolated_jamo_font: None,
         page_number_char_style_id,

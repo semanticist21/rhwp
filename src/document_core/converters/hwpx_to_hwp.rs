@@ -307,10 +307,13 @@ pub(crate) fn keep_chart_drop_caps(doc: &mut Document) {
     });
 }
 
-fn for_each_ole_mut(doc: &mut Document, f: &mut dyn FnMut(&mut OleShape)) {
+pub(crate) fn for_each_ole_mut(doc: &mut Document, f: &mut dyn FnMut(&mut OleShape)) {
     fn walk_paragraphs(paragraphs: &mut [Paragraph], f: &mut dyn FnMut(&mut OleShape)) {
         for para in paragraphs {
             walk_controls(&mut para.controls, f);
+            for fragment in para.hidden_fragments_mut() {
+                walk_paragraphs(std::slice::from_mut(fragment), f);
+            }
         }
     }
 
@@ -708,6 +711,15 @@ fn collect_bin_order_from_paragraphs<S: crate::storage::Storage>(
         for ctrl in &para.controls {
             collect_bin_order_from_control(ctrl, bin_count, order, seen, storage)?;
         }
+        for fragment in para.hidden_fragments() {
+            collect_bin_order_from_paragraphs(
+                std::slice::from_ref(fragment),
+                bin_count,
+                order,
+                seen,
+                storage,
+            )?;
+        }
     }
 
     Ok(())
@@ -881,6 +893,9 @@ fn remap_bin_refs_in_paragraphs(paragraphs: &mut [Paragraph], remap: &[u16]) {
     for para in paragraphs {
         for ctrl in &mut para.controls {
             remap_bin_refs_in_control(ctrl, remap);
+        }
+        for fragment in para.hidden_fragments_mut() {
+            remap_bin_refs_in_paragraphs(std::slice::from_mut(fragment), remap);
         }
     }
 }
@@ -1186,6 +1201,9 @@ fn normalize_picture_geometry_for_hwp<S: crate::storage::Storage>(
     ) -> Result<(), S::Error> {
         for para in paragraphs {
             walk_controls(&mut para.controls, context, storage)?;
+            for fragment in para.hidden_fragments_mut() {
+                walk_paragraphs(std::slice::from_mut(fragment), context, storage)?;
+            }
         }
 
         Ok(())
@@ -1804,6 +1822,9 @@ fn collect_object_border_fill_refs_from_paragraph<S: crate::storage::Storage>(
             _ => {}
         }
     }
+    for fragment in para.hidden_fragments() {
+        collect_object_border_fill_refs_from_paragraph(fragment, refs, storage)?;
+    }
 
     Ok(())
 }
@@ -2002,6 +2023,9 @@ fn adapt_paragraph_with_context<S: crate::storage::Storage>(
             }
             _ => {}
         }
+    }
+    for fragment in para.hidden_fragments_mut() {
+        adapt_paragraph_with_context(fragment, report, context, storage)?;
     }
 
     Ok(())
@@ -2230,6 +2254,9 @@ fn materialize_object_attr_bit28(doc: &mut Document, report: &mut AdapterReport)
         for para in paragraphs {
             for ctrl in &mut para.controls {
                 walk_control(ctrl, all, page_frame, report);
+            }
+            for fragment in para.hidden_fragments_mut() {
+                walk_paragraphs(std::slice::from_mut(fragment), all, page_frame, report);
             }
         }
     }

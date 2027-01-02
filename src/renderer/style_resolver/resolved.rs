@@ -627,6 +627,8 @@ pub struct ResolvedStyleSet {
     /// 문단 모양과 독립적인 현재 구역의 기본 탭 폭. 내부 composition/측정/배치
     /// 범위에서만 설정하며 문서의 공유 문단 모양을 변경하지 않는다.
     pub(crate) section_tab_width_bits: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// 세로쓰기 구역의 글줄을 짜는 동안의 글자 방향. 칸·글상자·캡션 안에서는 0이다.
+    pub(crate) text_direction_bits: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// 원본 HWP3 또는 그 HWPX 변환의 글꼴 꾸밈 출처.
     pub(crate) source_hwp3_native: bool,
     /// Body text is decoded before composition; original UTF-16 offsets stay in the IR.
@@ -743,6 +745,21 @@ impl ResolvedStyleSet {
         } else {
             f64::from_bits(bits)
         }
+    }
+
+    /// 이 범위에서 만드는 글자 모양이 세로쓰기 전진을 쓰게 한다. 0은 가로쓰기다.
+    pub(crate) fn text_direction_scope(&self, direction: u8) -> SectionTabScope {
+        SectionTabScope {
+            previous: self
+                .text_direction_bits
+                .swap(u64::from(direction), std::sync::atomic::Ordering::Relaxed),
+            bits: std::sync::Arc::clone(&self.text_direction_bits),
+        }
+    }
+
+    pub(crate) fn text_direction(&self) -> u8 {
+        self.text_direction_bits
+            .load(std::sync::atomic::Ordering::Relaxed) as u8
     }
 
     pub(crate) fn section_tab_key(&self) -> u64 {
@@ -867,6 +884,6 @@ crate::storage::clone_fields!(ResolvedParaStyle, {alignment, vertical_alignment,
 
 crate::storage::clone_fields!(ResolvedBorderStyle, {borders, fill_color, pattern, gradient, image_fill, diagonal_attr, break_cell_separate_line, diagonal, center_line});
 
-crate::storage::clone_fields!(ResolvedStyleSet, {preserve_hwp2007_hft_round_marker, section_tab_width_bits, script_metrics, hangul2024_layout, modern_hft_triangle_advance, stored_rows_before_hancom_2024, legacy_hft_symbol_point, source_hwp3_native, legacy_body_symbols, word_compat_target, word_spacing, source_program_projection_slots, native_pua_fonts, display_only_otf_slots, inferred_ttf_requires_selection, unsubstituted_font_slots, char_overlap_size_bounds, source_char_shapes, resolved_dpi, isolated_jamo_font, page_number_char_style_id, page_number_font_is_hft, supplemental_metrics, style_char_shapes, char_styles, para_styles, border_styles, numberings, bullets, hwp3_variant, hft_ascii_halfwidth, kerning_measurement_context, horizontal_shaping_context, word_line_factors, user_forbidden});
+crate::storage::clone_fields!(ResolvedStyleSet, {preserve_hwp2007_hft_round_marker, section_tab_width_bits, text_direction_bits, script_metrics, hangul2024_layout, modern_hft_triangle_advance, stored_rows_before_hancom_2024, legacy_hft_symbol_point, source_hwp3_native, legacy_body_symbols, word_compat_target, word_spacing, source_program_projection_slots, native_pua_fonts, display_only_otf_slots, inferred_ttf_requires_selection, unsubstituted_font_slots, char_overlap_size_bounds, source_char_shapes, resolved_dpi, isolated_jamo_font, page_number_char_style_id, page_number_font_is_hft, supplemental_metrics, style_char_shapes, char_styles, para_styles, border_styles, numberings, bullets, hwp3_variant, hft_ascii_halfwidth, kerning_measurement_context, horizontal_shaping_context, word_line_factors, user_forbidden});
 
 crate::storage::clone_fields!(ResolvedImageFill, {bin_data_id, fill_mode, brightness, contrast, effect});

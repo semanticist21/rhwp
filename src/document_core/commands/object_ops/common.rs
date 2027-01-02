@@ -428,10 +428,11 @@ impl DocumentCore {
     ///
     /// `removed`는 방금 `remove_control`로 뺀 컨트롤이다. 줄을 차지하던 개체(글자처럼 취급,
     /// 어울림·자리 차지)를 지웠으면 남은 글과 개체로 줄을 다시 나누고, 줄을 차지하지 않던 개체는
-    /// 저장 줄을 그대로 둔다.
+    /// 저장 줄을 그대로 둔다. `body_direction`은 본문 문단이면 그 구역의 글자 방향이고, 칸·글상자 안이면 0이다.
     pub(crate) fn reflow_paragraph_line_segs_after_control_delete(
         para: &mut Paragraph,
         removed: &Control,
+        body_direction: u8,
         styles: &crate::renderer::style_resolver::ResolvedStyleSet,
         dpi: f64,
     ) {
@@ -487,11 +488,12 @@ impl DocumentCore {
             let stored = para.line_segs.first();
             let column_start = stored.map(|s| s.column_start).unwrap_or(0);
             let seg_width = stored.map(|s| s.segment_width).unwrap_or(0);
-            crate::renderer::composer::reflow_line_segs(
+            crate::renderer::composer::reflow_body_line_segs(
                 para,
                 crate::renderer::composer::ParagraphBox::content(
                     column_start..column_start.saturating_add(seg_width),
                 ),
+                body_direction,
                 styles,
                 dpi,
             );
