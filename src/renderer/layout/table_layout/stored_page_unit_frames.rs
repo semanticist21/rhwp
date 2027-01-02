@@ -173,7 +173,7 @@ impl LayoutEngine {
         if !height.is_finite()
             || content_opening <= unit.height + epsilon
             || remainder <= epsilon
-            || (table.height_settled && body > 0.0 && remainder > body)
+            || (body > 0.0 && remainder > body)
             || self
                 .render_normalization
                 .borrow()

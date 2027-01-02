@@ -744,8 +744,8 @@ fn resizing_a_row_of_a_table_stored_taller_than_its_rows_sets_that_row() {
     assert_eq!(declared(&doc).2, 20000, "적힌 높이");
     let px = |hu: u32| f64::from(hu) * 96.0 / 7200.0;
     assert!(
-        (drawn_height(&doc) - px(20000)).abs() <= 1.0,
-        "고치기 전에는 행을 표 높이로 늘려 그린다: {:.1}",
+        (drawn_height(&doc) - px(3 * 1282)).abs() <= 1.0,
+        "열어도 행을 표 높이로 늘리지 않는다: {:.1}",
         drawn_height(&doc)
     );
 

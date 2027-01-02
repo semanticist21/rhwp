@@ -212,10 +212,6 @@ pub struct Table {
     /// 파일에 적혀 있던 표 높이. 편집이 표 높이를 다시 정해도 남는다. 새 표는 0이다. 저장되지 않는다.
     #[serde(skip)]
     pub loaded_height: HwpUnit,
-    /// 편집해서 표 높이를 한컴 규칙(`document_core::table_height`)으로 정한 표인가. 이런 표만 그 규칙으로 재고 자르고
-    /// 그린다. 불러온 그대로인 표는 파일에 적힌 높이로 그린다. 저장되지 않는다.
-    #[serde(skip)]
-    pub height_settled: bool,
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어
@@ -842,7 +838,6 @@ impl Table {
     pub(crate) fn capture_loaded_frame(&mut self) {
         self.loaded_height = self.common.height;
         self.loaded_frame = Some(self.height_frame());
-        self.height_settled = false;
     }
 
     /// 행 높이를 정하는 값이 불러온 때와 하나라도 달라진 표인가. 한 번 달라진 표는 값을 되돌려도 편집한 표다. 한컴은
@@ -1975,27 +1970,6 @@ impl Table {
         // dual maintenance 가 필수 — 한쪽만 갱신 시 stale 결함.
         self.common.width = total_width;
         self.common.height = total_height;
-    }
-
-    /// 표 높이(sz)가 첫 쪽에 놓인 조각의 높이인가. 한/글은 여러 쪽에 걸친 표의 높이를 그렇게 적어 칸 높이의
-    /// 합보다 작다. 내용이 자라도 표 전체 높이로 바꾸지 않는다.
-    pub(crate) fn holds_first_page_height(&self) -> bool {
-        const ROUNDING_HU: u32 = 10;
-        let rows = self.edited_row_height_sum();
-        // 간격을 표 높이에 적지 않던 옛 저장본은 줄 높이의 합만 담고 있다. 조각으로 읽지 않는다.
-        let gaps = self.grid_cell_spacing_hu(self.row_count);
-        let unspaced =
-            gaps > 0 && rows.saturating_sub(gaps).abs_diff(self.common.height) <= ROUNDING_HU;
-        !self.common.treat_as_char
-            && self.layout_page_break() != TablePageBreak::None
-            && rows > self.common.height.saturating_add(ROUNDING_HU)
-            && !unspaced
-    }
-
-    /// 표 높이가 첫 쪽 조각임이 확실한 간격 있는 표인가. 조판은 이 높이로 표 전체가 들어가는지 정하거나 행을 줄이지
-    /// 않는다. 간격이 없는 표는 저장 줄과 행 경계로 가린다.
-    pub(crate) fn spaced_first_page_height(&self) -> bool {
-        self.cell_spacing > 0 && self.holds_first_page_height()
     }
 
     /// 저장한 행·병합 셀 높이로 구한 행 점유와 간격의 합.

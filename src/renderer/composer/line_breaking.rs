@@ -8394,7 +8394,6 @@ pub(crate) fn layout_edited_picture_band(
 /// Container flows carry the actual exclusion geometry, so stored rows can be
 /// admitted against that frame instead of being treated as full-width text.
 /// `split_by_topbottom` 이면 글 있는 문단의 자리차지 그림도 폭 전체를 막는 배제 띠로 본다(칸·글상자).
-/// `stacks` 이면 고친 칸의 개체를 한컴 규칙대로 쌓는다.
 pub(crate) fn layout_container_picture_band(
     paragraphs: &[Paragraph],
     host_index: usize,
@@ -8403,7 +8402,6 @@ pub(crate) fn layout_container_picture_band(
     dpi: f64,
     admit_stored: bool,
     split_by_topbottom: bool,
-    stacks: bool,
 ) -> Option<PictureBandLayout> {
     let splits: fn(&Paragraph, &Control) -> bool = if split_by_topbottom {
         crate::renderer::float_placement::control_splits_area_text
@@ -8422,7 +8420,7 @@ pub(crate) fn layout_container_picture_band(
         true,
         None,
         false,
-        stacks,
+        split_by_topbottom,
     )
 }
 

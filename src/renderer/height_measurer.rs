@@ -1824,7 +1824,6 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     if fitted.row_heights.is_empty()
         || table.common.height == 0
         || table.stored_size_includes_hidden_guide()
-        || !table.height_settled && table.spaced_first_page_height()
     {
         return Ok((fitted, false));
     }
@@ -1835,10 +1834,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     let target_row_sum = (target_body_height - cell_spacing_total).max(0.0);
     let current_row_sum = fitted.row_heights.iter().sum::<f64>();
     // 한컴 2024는 적힌 표 높이가 행보다 커도 행을 늘리지 않는다(8000 행에 12000을 적은 표는 8000으로 열린다).
-    if table.height_settled && target_row_sum >= current_row_sum
-        || crate::renderer::float_placement::reflow_table_uses_row_height_constraints(table)
-            && target_row_sum > current_row_sum + 0.5
-    {
+    if target_row_sum >= current_row_sum {
         return Ok((fitted, false));
     }
 
@@ -1867,8 +1863,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     }
     // 행을 쪽에서 자르는 표는 행 중간에서 끊긴 첫 조각의 높이도 적는다. 위 둘째 보기의 차이(1088HU)도 쪽 끝에서
     // 버린 몫이다. 어느 쪽인지는 쪽을 나눌 때 정한다(한컴 2024의 126경우).
-    if table.height_settled
-        && table.layout_page_break() == TablePageBreak::RowBreak
+    if table.layout_page_break() == TablePageBreak::RowBreak
         && measured_rows_match_declared(&fitted, table, dpi)
     {
         return Ok((fitted, false));
@@ -1885,8 +1880,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     // 적용한다. 콘텐츠가 선언 높이보다 훨씬 큰 표를 강제로 압축하면 행/중첩 표 분할
     // 페이지가 앞당겨진다(#1073).
     let min_reasonable = current_row_sum * 0.75;
-    let max_reasonable = current_row_sum * 1.35;
-    if target_row_sum < min_reasonable || target_row_sum > max_reasonable {
+    if target_row_sum < min_reasonable {
         return Ok((fitted, false));
     }
 
@@ -1905,7 +1899,7 @@ pub(crate) fn fit_measured_table_to_declared_height_with_outcome_with_storage<
     // 줄어드는 몫이 정확히 패딩이면 글자는 하나도 안 잘린다. 반면 #5879 는
     // `decl=541.0 req=589.2 content=585.5` 로 내용 자체가 선언보다 크다.
     // 내용을 안 자르는 축소는 종전 그대로다.
-    if target_row_sum > 0.0 && target_row_sum < current_row_sum {
+    if target_row_sum > 0.0 {
         let scale = target_row_sum / current_row_sum;
         let cuts_content = (0..row_count).any(|row| {
             let floor = fitted
@@ -2988,18 +2982,9 @@ impl HeightMeasurer {
                 // 표 높이 측정
                 for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                     if let Control::Table(table) = ctrl {
-                        let mut measured_table = self.measure_table_with_storage(
+                        let measured_table = self.measure_table_with_storage(
                             table, para_idx, ctrl_idx, styles, storage,
                         )?;
-                        if self.is_native_hwp5 && !table.height_settled {
-                            restore_declared_rows_for_stored_continuation(
-                                para,
-                                paragraphs.get(para_idx + 1),
-                                table,
-                                &mut measured_table,
-                                self.dpi,
-                            );
-                        }
                         storage.push(&mut measured.tables, measured_table)?;
                     }
                 }
@@ -6869,12 +6854,7 @@ let body_height=match nested_body_heights
             && raw_table_height <= common_h * 1.05
             // 행을 쪽에서 자르는 표의 높이는 첫 쪽 조각의 높이다. 행 높이와의 차이는 모순이 아니라 다음 쪽으로 넘어갔거나
             // 쪽 끝에서 버린 몫이라, 쪽을 나눌 때 정한다(한컴 2024의 126경우).
-            && if table.height_settled {
-                table.layout_page_break() != crate::model::table::TablePageBreak::RowBreak
-            } else {
-                !crate::renderer::stored_float_anchor::stored_last_row_split_inside_cell(table)
-                    && !table.spaced_first_page_height()
-            }
+            && table.layout_page_break() != crate::model::table::TablePageBreak::RowBreak
             && {
                 // [#5757] 비-TAC 표의 **선언끼리 모순** 축소: Σ셀선언(cellSz)이 표
                 // 선언높이(hp:sz)를 넘는 문서에서 한글은 표 선언을 지킨다
@@ -6936,51 +6916,13 @@ let body_height=match nested_body_heights
             && !table.stored_size_includes_hidden_guide()
             && raw_table_height > 0.0
             && common_h > raw_table_height + 0.5
-            && (table.height_settled || common_h > 0.0 && {
-                // stale-min 셀 판별: 셀 선언높이(cellSz) 합이 표 선언높이의 절반
-                // 미만인 생성계 문서에서만 발동 (정상 저장 문서는 Σ셀선언 ≈ 표선언
-                // 이라 무해 — 전역 발동 시 콘텐츠<선언 표가 광역 팽창, 163쪽 회귀).
-                let mut per_row = storage.filled(row_count, 0.0f64)?;
-                for cell in &table.cells {
-                    if cell.row_span == 1
-                        && (cell.row as usize) < row_count
-                        && cell.height < 0x80000000
-                    {
-                        let h = hwpunit_to_px(cell.height as i32, self.dpi);
-                        if h > per_row[cell.row as usize] {
-                            per_row[cell.row as usize] = h;
-                        }
-                    }
-                }
-                let declared_rows_sum: f64 = per_row.iter().sum::<f64>()
-                    + cell_spacing * (row_count.saturating_sub(1) as f64);
-                // [#2195] stale-min(x0.5) 한정을 일반 발동으로 완화 — 한글은 콘텐츠가
-                // 선언보다 작아도 표 선언높이를 유지한다 (80168 pi=419). #2070 당시 전면
-                // 발동의 163쪽 폭발은 타 축 미정합 상태의 결과.
-                //
-                // [#7418] 단, 칸 선언(cellSz)이 **모든 행을 이미 담고 있으면**(내용이 어느 행도
-                // 키우지 않았으면) 칸 선언이 권위다 — 표 선언은 낡은 값이다. `70833`(전기안전관리법
-                // 규제영향분석서) `pi=79` 는 칸 선언 행합 159.2px 가 내용을 담고 표 선언만 823.8px 인데,
-                // 한/글 2020 정본의 괘선은 34.8·31.2·31.0·31.0·31.0px(합 159px)로 칸 선언 그대로다.
-                // 80168 `pi=354` 는 칸 선언이 284HU 로 내용보다 작아(행이 내용으로 자람) 종전대로
-                // 표 선언을 따른다.
-                let content_grew_rows = raw_table_height > declared_rows_sum + 0.5;
-                content_grew_rows
-                    && (declared_rows_sum < common_h * 0.5 || raw_table_height + 0.5 < common_h)
-            })
             // 한컴은 적힌 표 높이로 행을 늘리지 않는다. 엇갈린 병합 칸 사이의, 어떤 칸도 높이를 정하지 않은 행만 표
-            // 높이의 나머지로 정한다. 불러온 그대로인 표는 다른 행도 적힌 높이까지 늘린다.
-            && {
-                let closed = crate::renderer::table_row_frame::fit_staggered_rowspan_height(
-                    table,
-                    &mut row_heights,
-                    common_h - raw_table_height,
-                );
-                if !closed && !table.height_settled {
-                    scale_rows_to_table_height(&mut row_heights, row_gaps, common_h);
-                }
-                closed || !table.height_settled
-            }
+            // 높이의 나머지로 정한다.
+            && crate::renderer::table_row_frame::fit_staggered_rowspan_height(
+                table,
+                &mut row_heights,
+                common_h - raw_table_height,
+            )
         {
             common_h
         } else {
@@ -7580,18 +7522,9 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                                 )?;
                                 continue;
                             }
-                            let mut mt = self.measure_table_with_storage(
+                            let mt = self.measure_table_with_storage(
                                 table, para_idx, ctrl_idx, styles, storage,
                             )?;
-                            if self.is_native_hwp5 && !table.height_settled {
-                                restore_declared_rows_for_stored_continuation(
-                                    para,
-                                    paragraphs.get(para_idx + 1),
-                                    table,
-                                    &mut mt,
-                                    self.dpi,
-                                );
-                            }
                             storage.push(&mut measured_tables, mt)?;
                         }
                     }
@@ -7615,17 +7548,8 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
 
             for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                 if let Control::Table(table) = ctrl {
-                    let mut mt = self
+                    let mt = self
                         .measure_table_with_storage(table, para_idx, ctrl_idx, styles, storage)?;
-                    if self.is_native_hwp5 && !table.height_settled {
-                        restore_declared_rows_for_stored_continuation(
-                            para,
-                            paragraphs.get(para_idx + 1),
-                            table,
-                            &mut mt,
-                            self.dpi,
-                        );
-                    }
                     storage.push(&mut measured_tables, mt)?;
                 }
             }
@@ -8361,48 +8285,6 @@ pub(crate) fn stored_continuation_declared_rows(
             .map(|height| hwpunit_to_px(*height as i32, dpi))
             .collect(),
     )
-}
-
-fn restore_declared_rows_for_stored_continuation(
-    para: &Paragraph,
-    next: Option<&Paragraph>,
-    table: &Table,
-    measured: &mut MeasuredTable,
-    dpi: f64,
-) {
-    let row_count = usize::from(table.row_count);
-    if measured.row_heights.len() != row_count {
-        return;
-    }
-    let Some(declared_px) = stored_continuation_declared_rows(para, next, table, dpi) else {
-        return;
-    };
-    let unit = dpi / 7200.0;
-    // 측정이 칸 선언을 표 선언에 맞춰 줄이기만 한 경우로 한정한다. 마지막 행만 줄였든
-    // 모든 행을 비례로 줄였든 같은 저장 등식이 되돌린다. 내용이 선언보다 키운 행이 있으면
-    // 저장 등식이 그 행을 설명하지 못한다.
-    if measured
-        .row_heights
-        .iter()
-        .zip(&declared_px)
-        .any(|(measured_row, declared_row)| *measured_row > declared_row + unit)
-    {
-        return;
-    }
-    let previous_body: f64 = measured.row_heights.iter().sum();
-    measured.row_heights = declared_px;
-    let mut cumulative = vec![0.0; row_count + 1];
-    for (index, height) in measured.row_heights.iter().enumerate() {
-        let spacing = if index > 0 {
-            measured.cell_spacing
-        } else {
-            0.0
-        };
-        cumulative[index + 1] = cumulative[index] + height + spacing;
-    }
-    measured.cumulative_heights = cumulative;
-    let body: f64 = measured.row_heights.iter().sum();
-    measured.total_height += body - previous_body;
 }
 
 #[cfg(test)]

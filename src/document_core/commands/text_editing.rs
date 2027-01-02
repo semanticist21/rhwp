@@ -766,7 +766,6 @@ pub(crate) fn reflow_caption_to_width(
             styles,
             dpi,
             is_hwp3_variant,
-            false,
         );
     }
 }
@@ -971,14 +970,7 @@ pub(crate) fn wrap_cell_around_objects(
     if cell.text_direction == 0 && cell.paragraphs.iter().any(wraps) {
         let width = metrics.width.saturating_sub(metrics.horizontal_padding);
         let width = crate::renderer::hwpunit_to_px(width, dpi).max(0.0);
-        wrap_area_text_around_objects(
-            &mut cell.paragraphs,
-            width,
-            styles,
-            dpi,
-            is_hwp3_variant,
-            true,
-        );
+        wrap_area_text_around_objects(&mut cell.paragraphs, width, styles, dpi, is_hwp3_variant);
     }
 }
 
@@ -1002,7 +994,6 @@ pub(super) fn wrap_area_text_around_objects(
     styles: &ResolvedStyleSet,
     dpi: f64,
     is_hwp3_variant: bool,
-    stacks: bool,
 ) -> bool {
     use super::footnote_ops::publish_float_band;
     // 저장 줄이 없는 칸은 문단마다 제 원점에서 시작할 수 있어 모든 줄을 다시 낸다.
@@ -1045,7 +1036,7 @@ pub(super) fn wrap_area_text_around_objects(
         let host = paragraphs[index].controls.iter().any(wraps_cell_text)
             && (!last || has_flow(&paragraphs[index]));
         let range = host
-            .then(|| publish_float_band(paragraphs, index, width_px, styles, dpi, true, stacks))
+            .then(|| publish_float_band(paragraphs, index, width_px, styles, dpi, true))
             .flatten();
         let Some(range) = range else {
             let para = &mut paragraphs[index];
@@ -1092,7 +1083,7 @@ pub(super) fn wrap_area_text_around_objects(
             .controls
             .iter()
             .filter(|c| wraps_cell_text(c));
-        if (!stacks || objects.count() == 1) && !has_flow(&paragraphs[index]) {
+        if objects.count() == 1 && !has_flow(&paragraphs[index]) {
             if let Some(row) = paragraphs[index]
                 .line_segs
                 .first_mut()
@@ -1222,8 +1213,7 @@ pub(super) fn wrap_unstored_area_text(
         return false;
     }
     let mut projected = paragraphs.clone();
-    let wrapped =
-        wrap_area_text_around_objects(&mut projected, width_px, styles, dpi, false, false);
+    let wrapped = wrap_area_text_around_objects(&mut projected, width_px, styles, dpi, false);
     if wrapped {
         *paragraphs = projected;
     }
@@ -5927,10 +5917,6 @@ impl DocumentCore {
         let Some(metrics) = self.wrapping_area_metrics(section_idx, parent_para_idx, path) else {
             return;
         };
-        let in_cell = matches!(
-            self.innermost_path_control(section_idx, parent_para_idx, path),
-            Some((Control::Table(table), cell)) if cell < table.cells.len()
-        );
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
         let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
@@ -5938,14 +5924,7 @@ impl DocumentCore {
         if let Ok(paragraphs) =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
         {
-            wrap_area_text_around_objects(
-                paragraphs,
-                width,
-                &styles,
-                dpi,
-                is_hwp3_variant,
-                in_cell,
-            );
+            wrap_area_text_around_objects(paragraphs, width, &styles, dpi, is_hwp3_variant);
         }
     }
 

@@ -473,7 +473,6 @@ fn build_table_paragraph(
         layout_page_break_cache: Default::default(),
         loaded_frame: None,
         loaded_height: 0,
-        height_settled: false,
         label: None,
     };
     table.rebuild_grid();

@@ -1246,8 +1246,7 @@ impl TypesetEngine {
                 let blank_rest =
                     (v.blank_row_available_height().min(avail_for_rows) - consumed - cs_before)
                         .max(0.0);
-                let drops_blank_rest = table.height_settled
-                    && r + 1 == row_count
+                let drops_blank_rest = r + 1 == row_count
                     && row_total > blank_rest
                     && layout_engine.complete_row_blank_tail_is_absorbed(row_total - blank_rest);
                 let band_avail = if declared_band_row || drops_blank_rest {
@@ -1381,7 +1380,7 @@ impl TypesetEngine {
                     // 내용은 칸마다 자기 안 여백과 함께 잰다. 행의 최대 안 여백을 다른 칸의
                     // 내용에 더하면 실제로 어느 칸도 차지하지 않는 높이가 된다(#10235
                     // LIPS 공고 19쪽: 내용 칸 여백 141+141HU · 제목 칸 283+283HU).
-                    && layout_engine.row_content_fits_page_rest(table,
+                    && layout_engine.row_content_fits_page_rest(
                         layout_engine.row_cut_content_height(
                             table,
                             r,
@@ -1622,7 +1621,6 @@ impl TypesetEngine {
                         .is_some_and(|height| {
                             // 선언 높이 초과 경로와 같은 HWPUNIT 경계로 판정한다.
                             layout_engine.row_content_fits_page_rest(
-                                table,
                                 height,
                                 avail_for_rows - consumed - cs_before,
                             )

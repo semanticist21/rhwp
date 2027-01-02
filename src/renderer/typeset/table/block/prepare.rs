@@ -1441,7 +1441,6 @@ impl TypesetEngine {
                         && res.consumed_height > 0.0
                         && res.end_cut.iter().any(|&units| units > 0)
                         && layout_engine.row_content_fits_page_rest(
-                            table,
                             res.consumed_height + mt.max_padding_for_row(0),
                             remaining_on_page_for_first_unit,
                         )
@@ -1542,7 +1541,6 @@ impl TypesetEngine {
                 );
                 !res.end_cut.is_empty()
                     && layout_engine.row_content_fits_page_rest(
-                        table,
                         res.consumed_height + mt.max_padding_for_row(0),
                         remaining_on_page_for_first_unit,
                     )
@@ -1569,7 +1567,7 @@ impl TypesetEngine {
                     );
                     res.fully_consumed
                         && !res.end_cut.is_empty()
-                        && layout_engine.row_content_fits_page_rest(table,
+                        && layout_engine.row_content_fits_page_rest(
                             res.consumed_height + mt.max_padding_for_row(0),
                             remaining_on_page_for_first_unit,
                         )
