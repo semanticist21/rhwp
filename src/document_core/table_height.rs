@@ -62,6 +62,7 @@ fn rows_of(table: &Table, height: impl Fn(&Cell) -> i64) -> Vec<i64> {
 
 /// 측정과 그리기가 함께 쓰는 행 높이(px). 규칙이 표에 적힌 높이를 설명하는 표는 규칙의 행을 그대로 그린다. 편집한 표는
 /// 쪽을 나누기 앞에서 규칙으로 높이를 정하므로 늘 그렇다. 줄 자리를 모르는 칸이 있거나 높이가 맞지 않으면 None이다.
+/// 편집한 표의 나누지 않는 칸에 정하지 않은 자리가 남았으면 이어 놓아도 칸에 적힌 높이에 드는 칸이다(`Settle::place_lines`).
 pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
     if !states_heights(table) {
         return None;
@@ -71,12 +72,14 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
     let mut text = (table.cells.iter())
         .filter(|cell| cell.text_direction == 0)
         .map(|cell| &cell.paragraphs);
+    let fits_unplaced = table.loaded_frame.is_none() && !cuts_cells(table);
     let known = explained
         && rows.iter().all(|&row| row > 0)
         && holds_whole_tables(table)
         && text.all(|paragraphs| {
             paragraphs.iter().all(|para| !para.line_segs.is_empty())
-                && (cell_vpos_ladder_is_intact(paragraphs)
+                && (fits_unplaced
+                    || cell_vpos_ladder_is_intact(paragraphs)
                     || cell_reflowed_vpos_ladder_is_anchored(paragraphs))
         });
     known.then(|| (rows.iter()).map(|&row| px(row, dpi)).collect())
