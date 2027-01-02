@@ -1160,19 +1160,43 @@ fn spacing_before_the_text_below_a_pasted_table_is_not_added_to_the_table() {
     }
 }
 
-/// 표가 쪽을 넘으며 밀어낸 표는 처음 그린 쪽의 자리로 저장한다. 이어진 쪽의 자리를 적으면 다시 열 때 앞 쪽의 표가 움직인다.
+/// 붙인 표가 아래로 민, 쪽을 넘는 표는 처음 그린 쪽의 자리로 저장한다. 이어진 쪽의 자리를 적으면 다시 열 때 앞 쪽의 표가
+/// 움직인다.
 #[test]
 fn a_split_table_pushed_by_a_pasted_table_reopens_where_it_was() {
-    let lines: Vec<String> = (0..30).map(|line| format!("k{line}.")).collect();
-    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    for (rows, at) in [(40, 20), (60, 10), (40, 0)] {
-        let mut core = with_lines(&lines);
-        core.paste_html_native(0, at, 0, &long(rows))
-            .expect("first");
-        // 저장한 문서의 표는 붙인 표로 보지 않는다.
-        for (format, mut core) in reopened(&core) {
-            core.paste_html_native(0, 0, 1, &long(4)).expect("second");
-            assert_reopens_the_same(&core, &format!("{rows}행 {at}번째 줄 {format}"));
+    for rows in [1, 4, 10, 30] {
+        for at in [0, 1] {
+            let mut core = hancom("6-long-tac0-s0.hwpx");
+            core.paste_html_native(0, 0, at, &long(rows))
+                .expect("paste");
+            assert_reopens_the_same(&core, &format!("{rows}행 {at}번째 자리"));
+        }
+    }
+}
+
+/// 저장하고 다시 연 문서의 표 앞에 표를 또 붙여도 두 표가 겹치지 않고, 다시 저장해도 그 자리에 남는다.
+#[test]
+fn pasting_before_a_reopened_pasted_table_keeps_both_in_place() {
+    for rows in [2, 40] {
+        let mut core = with_lines(&["가나", "다"]);
+        core.paste_html_native(0, 0, 0, &long(rows)).expect("first");
+        for (format, saved) in reopened(&core) {
+            for more in [1, 4, 30] {
+                let bytes = saved.export_hwpx_native().expect("copy");
+                let mut core = DocumentCore::from_bytes(&bytes).expect("copy");
+                core.paste_html_native(0, 0, 0, &long(more))
+                    .expect("second");
+                let case = format!("{format} {rows}행 앞 {more}행");
+                let drawn: Vec<(usize, f64)> = (pages(&core).iter().enumerate())
+                    .flat_map(|(page, runs)| {
+                        let rows = runs.iter().filter(|run| run.0.starts_with('r'));
+                        rows.map(|run| (page, run.2)).collect::<Vec<_>>()
+                    })
+                    .collect();
+                assert_eq!(drawn.len(), rows + more, "{case}");
+                assert!(drawn.is_sorted_by(|a, b| a < b), "{case}: {drawn:?}");
+                assert_reopens_the_same(&core, &case);
+            }
         }
     }
 }

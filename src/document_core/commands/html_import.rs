@@ -11,7 +11,10 @@ use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::Paragraph;
-use crate::renderer::float_placement::{holds_only_pasted_float, is_unlined_table_host};
+use crate::renderer::float_placement::{
+    computed_empty_table_host, holds_only_pasted_float, is_para_topbottom_float,
+    is_unlined_table_host,
+};
 use crate::renderer::page_layout::PageLayoutInfo;
 
 /// parse_inline_content 가 서식으로 읽는 span·b·strong·i·em·u 태그면
@@ -397,7 +400,18 @@ fn begins_with_inline_paragraph(html: &str) -> bool {
 /// 붙일 자리에서 문단을 나눈다. 붙인 표만 든 문단에는 글줄이 없다. 나누며 생긴 줄이 남으면 그 표가 줄에
 /// 매여 앞 표와 겹친다.
 fn split_for_paste(paragraph: &mut Paragraph, offset: usize) -> Paragraph {
+    // 저장하고 다시 연 문서에서는 붙인 표라는 표시가 없다. 줄 없이 표만 든 문단이면 붙인 표와 같은 자리를 쓴다.
+    let unlined = (paragraph.controls.iter()).any(
+        |control| matches!(control, Control::Table(table) if computed_empty_table_host(paragraph, table)),
+    );
     let mut right = paragraph.split_at(offset);
+    if unlined {
+        for control in &mut right.controls {
+            if let Control::Table(table) = control {
+                table.pasted_float = is_para_topbottom_float(&table.common);
+            }
+        }
+    }
     if holds_only_pasted_float(&right) {
         right.line_segs.clear();
     }
