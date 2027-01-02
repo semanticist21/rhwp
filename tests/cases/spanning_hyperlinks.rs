@@ -211,3 +211,52 @@ fn a_range_that_cuts_another_link_or_is_empty_changes_nothing() {
     }
     assert_eq!(doc.export_hwpx_native().unwrap(), before);
 }
+
+/// HWP5 끝 표지에는 짝의 번호가 없어, 엇갈린 두 링크는 다시 열 때 글과 주소가 바뀐다.
+#[test]
+fn a_link_in_one_paragraph_does_not_cut_a_longer_link() {
+    let mut doc = lines(&["가나다라마바", "사아자차카"]);
+    let at = HyperlinkTarget::body;
+    doc.insert_spanning_hyperlink_native(&at(0, 0), 4, (1, 2), &uri(URL), "", false)
+        .unwrap();
+    let before = doc.export_hwpx_native().unwrap();
+    for (para, start, end) in [(0, 2, 5), (0, 2, 6), (1, 1, 4), (1, 0, 4)] {
+        let error = doc
+            .insert_hyperlink_native(&at(0, para), start, end, URL)
+            .unwrap_err();
+        assert!(
+            error.to_string().starts_with("다른 필드의"),
+            "{para}:{start}-{end}: {error}"
+        );
+    }
+    assert_eq!(doc.export_hwpx_native().unwrap(), before);
+
+    // 맞닿거나 안에 드는 링크는 걸린다.
+    const OTHER: &str = "https://example.org/";
+    for (para, start, end) in [(0, 0, 4), (1, 2, 5), (0, 4, 6), (1, 0, 2)] {
+        doc.insert_hyperlink_native(&at(0, para), start, end, OTHER)
+            .unwrap();
+    }
+    for core in reopened(&doc) {
+        assert_eq!(covered(&core), covered(&doc));
+    }
+}
+
+#[test]
+fn a_range_that_ends_before_it_starts_is_an_error() {
+    let mut doc = lines(&["가나다", "라마바", "사아자"]);
+    let before = doc.export_hwpx_native().unwrap();
+    for end in [(1, 1), (0, 1)] {
+        assert!(doc
+            .insert_spanning_hyperlink_native(
+                &HyperlinkTarget::body(0, 2),
+                1,
+                end,
+                &uri(URL),
+                "",
+                false
+            )
+            .is_err());
+    }
+    assert_eq!(doc.export_hwpx_native().unwrap(), before);
+}

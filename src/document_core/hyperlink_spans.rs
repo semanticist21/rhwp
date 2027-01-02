@@ -97,6 +97,13 @@ fn place(target: &HyperlinkTarget) -> BookmarkPlace {
     }
 }
 
+/// 다른 필드의 한쪽 끝만 덮은 범위. 필드는 서로 안에 들 수만 있다.
+pub(super) fn cuts_field() -> HwpError {
+    HwpError::refusal(
+        "다른 필드의 한쪽 끝에 걸친 글에는 하이퍼링크를 넣을 수 없습니다. 필드 전체나 필드 안의 글을 골라 주세요",
+    )
+}
+
 fn invalid(message: &str) -> HwpError {
     HwpError::InvalidField(message.into())
 }
@@ -125,6 +132,9 @@ impl DocumentCore {
         mail_as_web: bool,
     ) -> Result<u32, HwpError> {
         let (list, first) = self.hyperlink_paragraph_list(target)?;
+        if end.0 < first {
+            return Err(invalid("하이퍼링크는 앞에서 뒤로의 범위가 필요합니다"));
+        }
         if end.0 == first {
             return self.insert_described_hyperlink_native(
                 target,
@@ -157,9 +167,7 @@ impl DocumentCore {
             ("하이퍼링크는", "하이퍼링크를"),
         )?;
         if !wrapped {
-            return Err(HwpError::refusal(
-                "다른 필드의 한쪽 끝에 걸친 글에는 하이퍼링크를 넣을 수 없습니다. 필드 전체나 필드 안의 글을 골라 주세요",
-            ));
+            return Err(cuts_field());
         }
         let control = (self.hyperlink_paragraph(target)?.controls.iter())
             .position(|c| matches!(c, Control::Field(field) if field.field_id == field_id))

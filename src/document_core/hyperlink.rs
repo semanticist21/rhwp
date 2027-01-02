@@ -689,9 +689,11 @@ impl DocumentCore {
             let around = start <= r.start_char_idx && r.end_char_idx <= end;
             start < r.end_char_idx && r.start_char_idx < end && !inside && !around
         }) {
-            return Err(invalid(
-                "다른 필드의 한쪽 끝에 걸친 글에는 하이퍼링크를 넣을 수 없습니다. 필드 전체나 필드 안의 글을 골라 주세요",
-            ));
+            return Err(super::hyperlink_spans::cuts_field());
+        }
+        let (list, index) = self.hyperlink_paragraph_list(target)?;
+        if super::queries::bookmark_query::cuts_spanning_field(list, index, start, end) {
+            return Err(super::hyperlink_spans::cuts_field());
         }
         let mut max_id = 0;
         for s in &self.document.sections {
