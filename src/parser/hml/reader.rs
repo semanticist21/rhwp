@@ -2,7 +2,7 @@
 //! 저장하지 않는다.
 //!
 //! 다음은 한컴이 거의 모든 문서에 적어 경고하지 않으며, HML로 저장하면 사라진다: 문서 요약
-//! (`DOCSUMMARY`), 캐럿 자리(`CARETPOS`), 호환 문서 설정(`COMPATIBLEDOCUMENT`), 글꼴의 대체 글꼴과
+//! (`DOCSUMMARY`), 캐럿 자리(`CARETPOS`), 글꼴의 대체 글꼴과
 //! 분류(`SUBSTFONT`·`TYPEINFO`), 개체 설명(`SHAPECOMMENT`)과 번호(`InstId`), 캡션 번호 종류
 //! (`NumberingType`).
 //!

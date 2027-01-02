@@ -422,7 +422,9 @@ fn lawful_hml_fixtures_export_and_reparse_with_equivalent_public_ir() {
         assert!(exported_xml.contains("<HWPML Version=\"2.91\""));
         assert!(exported_xml.contains("SubVersion=\"10.0.0.0\""));
         assert!(exported_xml.contains("Style=\"embed\""));
-        assert!(!exported_xml.contains("<DOCSETTING"));
+        // 시작 번호는 옮기고 캐럿 자리는 옮기지 않는다.
+        assert!(exported_xml.contains("<DOCSETTING><BEGINNUMBER "));
+        assert!(!exported_xml.contains("<CARETPOS"));
         assert!(!exported_xml.contains("<hp:"));
         let after = DocumentCore::from_bytes(&exported).expect("exported HML should reparse");
         assert_public_ir_equivalent(&before, &after);

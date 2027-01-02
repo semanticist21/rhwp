@@ -41,6 +41,8 @@ fn warnings(core: &DocumentCore) -> Vec<String> {
     metadata
         .warnings
         .iter()
+        // 원문을 간직했다가 그대로 저장하는 요소(`SCRIPTCODE` 등)는 잃는 것이 아니다.
+        .filter(|warning| !warning.preserved)
         .map(|warning| format!("{} {}", warning.xml_path, warning.message))
         .collect()
 }
@@ -178,7 +180,8 @@ fn table_view(doc: &Document) -> Value {
         table.repeat_header,
         table.zones,
         table.common.text_wrap,
-        table.common.text_flow,
+        // 한컴은 어울림일 때만 `TextFlow` 를 쓴다.
+        (table.common.text_wrap == TextWrap::Square).then_some(table.common.text_flow),
         cells
     ])
 }
