@@ -1217,3 +1217,63 @@ fn master_page_text_after_a_page_anchored_topbottom_table_starts_below_it_like_h
         }
     }
 }
+
+/// 글자처럼 놓인 표는 한컴 12.30처럼 바탕쪽 글 영역의 제 줄에 그린다. 표만 있으면 글 영역 맨 위이고, 글이 앞에 있으면
+/// 그 글 다음 줄이다. 웹에서 복사한 표를 바탕쪽 문단에 붙이면 이런 표가 된다.
+#[test]
+fn an_inline_table_in_a_master_page_sits_on_its_text_line() {
+    use rhwp::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
+    fn tables(node: &RenderNode, out: &mut Vec<BoundingBox>) {
+        if matches!(node.node_type, RenderNodeType::Table(_)) {
+            out.push(node.bbox);
+        }
+        for child in &node.children {
+            tables(child, out);
+        }
+    }
+    let drawn = |core: &DocumentCore| {
+        let mut out = Vec::new();
+        tables(&core.build_page_render_tree(0).unwrap().root, &mut out);
+        assert_eq!(out.len(), 1, "표는 한 번만 그린다");
+        out[0]
+    };
+    let mut core = HwpDocument::create_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "본문").unwrap();
+    core.create_master_page_native(0, r#"{"applyTo":0}"#)
+        .unwrap();
+    let pasted = core
+        .paste_html_in_cell_by_path_native(
+            0,
+            ROOT,
+            &[(0, 0, 0)],
+            0,
+            "<table><tr><td>갑</td><td>을</td></tr></table>",
+        )
+        .unwrap();
+    assert!(pasted.contains("\"ok\":true"), "{pasted}");
+    let host = (master(&core).paragraphs.iter())
+        .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        .unwrap();
+    let page = &core.document().sections[0].section_def.page_def;
+    let (left, top) = (
+        f64::from(page.margin_left) / 75.0,
+        f64::from(page.margin_top + page.margin_header) / 75.0,
+    );
+    let alone = drawn(&core);
+    assert!((alone.x - left).abs() < 8.0, "{alone:?} {left}");
+    assert!((alone.y - top).abs() < 8.0, "{alone:?} {top}");
+
+    core.insert_text_in_header_footer_native(0, false, MASTER, host, 0, "가나")
+        .unwrap();
+    let after = drawn(&core);
+    assert!((after.x - alone.x).abs() < 1.0);
+    assert!(after.y > alone.y + 10.0, "{alone:?} {after:?}");
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let saved = drawn(&DocumentCore::from_bytes(&bytes).unwrap());
+        assert!((saved.y - after.y).abs() < 1.0, "{saved:?} {after:?}");
+    }
+}

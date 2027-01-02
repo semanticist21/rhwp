@@ -10,7 +10,10 @@ impl DocumentCore {
         paragraph: usize,
         control: usize,
     ) {
-        let host = &self.document.sections[section].paragraphs[paragraph];
+        // 바탕쪽 문단은 본문 문단 목록에 없다. 그 문단의 줄은 경로 붙이기가 이미 짰다.
+        let Some(host) = self.document.sections[section].paragraphs.get(paragraph) else {
+            return;
+        };
         if !matches!(host.controls.get(control), Some(Control::Table(table)) if table.common.treat_as_char)
         {
             return;

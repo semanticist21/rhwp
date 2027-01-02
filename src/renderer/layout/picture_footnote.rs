@@ -2209,7 +2209,7 @@ impl LayoutEngine {
             || !matches!(table.common.text_wrap, TextWrap::TopAndBottom)
             || !matches!(table.common.vert_rel_to, VertRelTo::Para)
             || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
-            || table.caption.is_some()
+            || (table.caption.is_some() && table.common.treat_as_char)
             || table.row_count == 0
             || table.col_count == 0
         {
@@ -2384,8 +2384,16 @@ impl LayoutEngine {
         } else {
             hwpunit_to_px(offset, self.dpi) + hwpunit_to_px(table.outer_margin_top as i32, self.dpi)
         };
-        let mut advance =
-            top_offset + body_height + hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi);
+        // 한컴 12.30처럼 위·아래 캡션은 각주 영역을 그 높이와 간격만큼 늘린다. 옆 캡션은 늘리지 않는다.
+        let caption = super::table_layout::caption_flow_extra(
+            &table.caption,
+            self.calculate_caption_height(&table.caption, styles),
+            (table.caption.as_ref()).map_or(0.0, |c| hwpunit_to_px(c.spacing as i32, self.dpi)),
+        );
+        let mut advance = top_offset
+            + body_height
+            + caption
+            + hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi);
         let (trailing_line_spacing, line_left_offset) = if table.common.treat_as_char {
             composed.lines.first()?;
             let metrics = self.footnote_line_metrics(para, composed, 0, styles);
@@ -3107,7 +3115,7 @@ impl LayoutEngine {
                             paragraph_number.trim_end(),
                         );
                     }
-                    self.layout_footnote_line_owned_tac_tables(
+                    self.layout_line_owned_tac_tables(
                         tree,
                         fn_node,
                         first_new_child,
@@ -3117,6 +3125,7 @@ impl LayoutEngine {
                         fn_area,
                         selected_start..selected_end,
                         marker_section,
+                        marker_para,
                         marker_para,
                         bin_data_content,
                     );
@@ -3346,7 +3355,7 @@ impl LayoutEngine {
     /// 여백에서 시작하며(본문 TAC 표의 `tac_table_stored_outer_band_top` 계약),
     /// 위 캡션은 `layout_table`이 그 상자 안에서 표 본체 앞에 둔다.
     #[allow(clippy::too_many_arguments)]
-    fn layout_footnote_line_owned_tac_tables(
+    pub(super) fn layout_line_owned_tac_tables(
         &self,
         tree: &mut PageLayoutContext,
         fn_node: &mut RenderNode,
@@ -3358,6 +3367,7 @@ impl LayoutEngine {
         selected: std::ops::Range<usize>,
         marker_section: usize,
         marker_para: usize,
+        table_para: usize,
         bin_data_content: &[BinDataContent],
     ) {
         let tables = Self::footnote_line_owned_tac_tables(para, composed);
@@ -3397,7 +3407,7 @@ impl LayoutEngine {
                 bin_data_content,
                 Some(&measured),
                 0,
-                Some((marker_para, control_index)),
+                Some((table_para, control_index)),
                 style.map_or(Alignment::Left, |style| style.alignment),
                 None,
                 style.map_or(0.0, |style| style.margin_left),

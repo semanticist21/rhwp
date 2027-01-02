@@ -1762,7 +1762,7 @@ pub(super) fn table_caption_span(
     (x - left, width + left + right)
 }
 
-fn caption_flow_extra(caption: &Option<Caption>, caption_height: f64, caption_spacing: f64) -> f64 {
+pub(super) fn caption_flow_extra(caption: &Option<Caption>, caption_height: f64, caption_spacing: f64) -> f64 {
     let is_lr_caption = caption.as_ref().is_some_and(|cap| {
         matches!(
             cap.direction,

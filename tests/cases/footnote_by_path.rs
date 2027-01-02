@@ -183,3 +183,93 @@ fn box_paragraph(
         .expect("글상자 글")
         .paragraphs[0]
 }
+
+/// 한컴 12.30처럼 각주 안 표는 캡션이 있어도 그리고, 위·아래 캡션은 각주 영역을 그만큼 늘린다. 왼쪽 캡션은 표를 옆으로
+/// 민다.
+#[test]
+fn a_captioned_table_in_a_footnote_is_drawn_with_its_caption() {
+    use rhwp::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
+    fn find(node: &RenderNode, wanted: &dyn Fn(&RenderNode) -> bool) -> Option<BoundingBox> {
+        if wanted(node) {
+            return Some(node.bbox);
+        }
+        node.children.iter().find_map(|child| find(child, wanted))
+    }
+    // 각주 글, 표, 캡션 상자.
+    let draw = |direction: Option<u8>| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "본문").unwrap();
+        let note: serde_json::Value =
+            serde_json::from_str(&core.insert_footnote_native(0, 0, 2).unwrap()).unwrap();
+        let control = note["controlIdx"].as_u64().unwrap() as usize;
+        core.insert_text_in_footnote_native(0, 0, control, 0, 2, "주석")
+            .unwrap();
+        let table: serde_json::Value = serde_json::from_str(
+            &core
+                .create_table_in_cell_by_path_native(
+                    0,
+                    0,
+                    &[(control, 0, 0)],
+                    4,
+                    2,
+                    2,
+                    None,
+                    None,
+                    false,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let path = [
+            (control, 0, table["cellParaIdx"].as_u64().unwrap() as usize),
+            (table["controlIdx"].as_u64().unwrap() as usize, 0, 0),
+        ];
+        core.insert_text_in_cell_by_path(0, 0, &path, 0, "칸글")
+            .unwrap();
+        if let Some(direction) = direction {
+            core.set_table_properties_by_path_native(
+                0,
+                0,
+                &path,
+                &format!(
+                    r#"{{"hasCaption":true,"captionDirection":{direction},"captionSpacing":850}}"#
+                ),
+            )
+            .unwrap();
+            let caption = [path[0], (path[1].0, 65534, 0)];
+            core.insert_text_in_cell_by_path(0, 0, &caption, 0, "제목")
+                .unwrap();
+        }
+        let root = core.build_page_render_tree(0).unwrap().root;
+        let text = |wanted: &'static str| {
+            find(
+                &root,
+                &move |node| matches!(&node.node_type, RenderNodeType::TextRun(run) if run.text.contains(wanted)),
+            )
+        };
+        let table = find(&root, &|node| {
+            matches!(node.node_type, RenderNodeType::Table(_))
+        });
+        (text("주석").unwrap(), table.expect("각주 표"), text("제목"))
+    };
+    let (plain_text, plain, _) = draw(None);
+    let bottom_edge = |b: &BoundingBox| b.y + b.height;
+
+    let (text, table, caption) = draw(Some(3));
+    let caption = caption.unwrap();
+    assert!(caption.y >= bottom_edge(&table), "{caption:?} {table:?}");
+    assert!(
+        text.y < plain_text.y - caption.height,
+        "각주 영역이 캡션만큼 는다"
+    );
+
+    let (text, table, caption) = draw(Some(2));
+    let caption = caption.unwrap();
+    assert!(caption.y >= bottom_edge(&text) - 1.0 && bottom_edge(&caption) <= table.y);
+    assert!((table.y - plain.y).abs() < 1.0, "아래 끝은 그대로다");
+
+    let (text, table, caption) = draw(Some(0));
+    assert!(caption.unwrap().x < table.x && table.x > plain.x + 1.0);
+    assert!((text.y - plain_text.y).abs() < 1.0);
+}

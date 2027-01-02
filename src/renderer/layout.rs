@@ -7568,8 +7568,11 @@ impl LayoutEngine {
                         }
                     }
                     // 줄 정보 없이 저장된 HWPX 문단은 편집 중과 같은 줄을 내야 글 기준선이 같다.
-                    let mixed = !para.text.is_empty()
-                        && para.controls.iter().any(Control::is_treat_as_char_object);
+                    // 글자처럼 놓인 표는 글이 없어도 한컴 12.30처럼 글 영역의 제 줄에 앉는다.
+                    let mixed = para.controls.iter().any(|control| {
+                        control.is_treat_as_char_object()
+                            && (!para.text.is_empty() || matches!(control, Control::Table(_)))
+                    });
                     let has_table_text = para_has_visible_text(para)
                         && para
                             .controls
@@ -7846,7 +7849,7 @@ impl LayoutEngine {
                     mp_y_offset = mp_y_offset.max(para_top);
                     // 글 없이 개체만 있는 문단은 빈 글줄을 더하지 않는다. 자리차지 표만 든 문단은 한컴처럼 빈 줄을
                     // 문단 위끝에 두고, 그 줄은 제 표가 밀지 않는다.
-                    lineless = has_controls && para.text.is_empty() && !hosts_table;
+                    lineless = has_controls && para.text.is_empty() && !hosts_table && !mixed;
                     if !lineless {
                         let bands = if para.text.is_empty() {
                             &bands[..earlier_bands]
@@ -7968,6 +7971,7 @@ impl LayoutEngine {
                                 }
                                 if end > start {
                                     let comp = compose(current);
+                                    let first_child = mp_node.children.len();
                                     mp_y_offset = self.layout_partial_paragraph(
                                         tree.frame_mut(),
                                         &mut mp_node,
@@ -7985,6 +7989,22 @@ impl LayoutEngine {
                                         None,
                                         None,
                                     );
+                                    if mixed {
+                                        self.layout_line_owned_tac_tables(
+                                            tree.frame_mut(),
+                                            &mut mp_node,
+                                            first_child,
+                                            current,
+                                            &comp,
+                                            styles,
+                                            &area,
+                                            start..end,
+                                            section_index,
+                                            usize::MAX - pi,
+                                            pi,
+                                            bin_data_content,
+                                        );
+                                    }
                                     zone_bottom = zone_bottom.max(mp_y_offset);
                                     start = end;
                                 }
@@ -8017,6 +8037,7 @@ impl LayoutEngine {
                                 }
                             }
                             let lines = para.line_segs.len().max(1);
+                            let first_child = mp_node.children.len();
                             let mut start = 0;
                             while start < lines {
                                 let (top, end) = master_table_bands::seat_lines(
@@ -8052,6 +8073,22 @@ impl LayoutEngine {
                                     false,
                                 );
                                 start = end;
+                            }
+                            if mixed {
+                                self.layout_line_owned_tac_tables(
+                                    tree.frame_mut(),
+                                    &mut mp_node,
+                                    first_child,
+                                    para,
+                                    &comp,
+                                    styles,
+                                    &text_area,
+                                    0..lines,
+                                    section_index,
+                                    usize::MAX - pi,
+                                    pi,
+                                    bin_data_content,
+                                );
                             }
                             zone_bottom = zone_bottom.max(mp_y_offset);
                         }

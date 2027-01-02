@@ -3206,7 +3206,8 @@ impl Paginator {
             let page_num_u32 = assigner.assign_with_storage(page, storage)?;
             page.page_number = page_num_u32;
             page.page_number_restarted = assigner.last_restarted();
-            page.page_starts_on = crate::renderer::page_number::starts_on(&events.parity_adjusts, i);
+            page.page_starts_on =
+                crate::renderer::page_number::starts_on(&events.parity_adjusts, i);
 
             let (active_header, active_footer) =
                 active_hf.active_with_storage(page_num_u32, storage)?;
