@@ -2,6 +2,8 @@
 //!
 //! 문서 전체에서 필드를 재귀 탐색하여 조회·설정하는 기능을 제공한다.
 
+use crate::document_core::commands::is_proof_link;
+use crate::document_core::hyperlink_spans::field_spans;
 use crate::document_core::{DocumentCore, TABLE_CAPTION_CELL_SENTINEL};
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType, CTRL_CHAR_CODE_UNITS};
@@ -528,16 +530,31 @@ impl DocumentCore {
     /// 문서의 모든 필드(본문·표 셀·글상자·캡션·머리말·꼬리말·각주·미주·바탕쪽)를 구역마다 본문 차례 다음
     /// 바탕쪽 차례로 문단 주소와 함께 돌려준다. [`Self::collect_all_fields`]와 달리 머리말·꼬리말·주석 안 필드도 든다.
     pub fn field_targets_native(&self) -> Vec<FieldTarget> {
+        self.field_targets(false)
+    }
+
+    /// [`Self::field_targets_native`]에 여러 문단에 걸친 하이퍼링크와 자료 연결을 덮인 문단마다 하나씩 더한 목록.
+    pub fn field_targets_with_link_parts_native(&self) -> Vec<FieldTarget> {
+        self.field_targets(true)
+    }
+
+    fn field_targets(&self, parts: bool) -> Vec<FieldTarget> {
         let mut out = Vec::new();
         for (section, sec) in self.document.sections.iter().enumerate() {
+            if parts {
+                collect_link_parts(&sec.paragraphs, section, None, &mut out);
+            }
             for (para, p) in sec.paragraphs.iter().enumerate() {
-                collect_field_targets(p, section, para, &mut Vec::new(), &mut out);
+                collect_field_targets(p, section, para, parts, &mut Vec::new(), &mut out);
             }
             // 바탕쪽 필드는 바탕쪽 번호와 그 바탕쪽 문단 번호를 주소로 둔다.
             for (slot, master) in sec.section_def.master_pages.iter().enumerate() {
                 let from = out.len();
+                if parts {
+                    collect_link_parts(&master.paragraphs, section, None, &mut out);
+                }
                 for (para, p) in master.paragraphs.iter().enumerate() {
-                    collect_field_targets(p, section, para, &mut Vec::new(), &mut out);
+                    collect_field_targets(p, section, para, parts, &mut Vec::new(), &mut out);
                 }
                 for target in &mut out[from..] {
                     target.master = Some(slot);
@@ -3293,6 +3310,10 @@ pub struct FieldTarget {
     /// 두 문단 이상에 걸친 계산식이면 끝 글자가 든 셀 문단이다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_cell_para: Option<usize>,
+    /// 여러 문단에 걸친 링크가 이 문단에서 덮은 부분이면, 같은 문단 목록에서 링크를 여는 문단이다.
+    /// `control_index`는 그 문단의 컨트롤 번호다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opener_para: Option<usize>,
     pub value: String,
     /// 양식 모드에서 편집 가능(속성 비트 0). 누름틀뿐 아니라 파일 이름 같은 코드도 이 값을 싣는다.
     pub editable_in_form: bool,
@@ -3378,10 +3399,56 @@ pub(crate) fn spanning_formulas(paragraphs: &[Paragraph]) -> Vec<SpanningFormula
     spans
 }
 
+/// `list`에서 여러 문단에 걸친 하이퍼링크와 자료 연결을 덮인 문단마다 하나씩 담는다. `child`는 목록이 든 자리
+/// (본문 문단, 앞 경로, 컨트롤, 칸)이고 본문과 바탕쪽은 없다.
+fn collect_link_parts(
+    list: &[Paragraph],
+    section: usize,
+    child: Option<(usize, &[(usize, usize, usize)], usize, usize)>,
+    out: &mut Vec<FieldTarget>,
+) {
+    for span in field_spans(list, |field| {
+        field.field_type == FieldType::Hyperlink || is_proof_link(field)
+    }) {
+        let Some(field) = span.field(list) else {
+            continue;
+        };
+        for (index, p) in list.iter().enumerate() {
+            let Some((start, end)) = span.part(list, index) else {
+                continue;
+            };
+            let (para, cell_path) = match child {
+                Some((para, path, control, cell)) => {
+                    (para, [path, &[(control, cell, index)]].concat())
+                }
+                None => (index, Vec::new()),
+            };
+            out.push(FieldTarget {
+                section,
+                para,
+                cell_path,
+                master: None,
+                control_index: span.control,
+                field_id: field.field_id,
+                field_type: field.field_type_str(),
+                command: field.command.clone(),
+                name: field.ctrl_data_name.clone(),
+                start,
+                end,
+                end_cell_para: None,
+                opener_para: Some(span.first),
+                value: p.text.chars().skip(start).take(end - start).collect(),
+                editable_in_form: field.is_editable_in_form(),
+            });
+        }
+    }
+}
+
 fn collect_field_targets(
     p: &Paragraph,
     section: usize,
     para: usize,
+    parts: bool,
     path: &mut Vec<(usize, usize, usize)>,
     out: &mut Vec<FieldTarget>,
 ) {
@@ -3400,6 +3467,7 @@ fn collect_field_targets(
                 start: range.start_char_idx,
                 end: range.end_char_idx,
                 end_cell_para: None,
+                opener_para: None,
                 value: p
                     .text
                     .chars()
@@ -3412,6 +3480,10 @@ fn collect_field_targets(
     }
     for (ctrl_idx, control) in p.controls.iter().enumerate() {
         for (cell_idx, paragraphs) in crate::document_core::hyperlink::child_lists(control) {
+            if parts {
+                let child = (para, path.as_slice(), ctrl_idx, cell_idx);
+                collect_link_parts(paragraphs, section, Some(child), out);
+            }
             for span in spanning_formulas(paragraphs) {
                 let begin = &paragraphs[span.first];
                 let Control::Field(field) = &begin.controls[span.control] else {
@@ -3431,6 +3503,7 @@ fn collect_field_targets(
                     start: span.start,
                     end: span.end,
                     end_cell_para: Some(span.last),
+                    opener_para: None,
                     value: span.value(paragraphs),
                     editable_in_form: field.is_editable_in_form(),
                 });
@@ -3438,7 +3511,7 @@ fn collect_field_targets(
             }
             for (child, inner) in paragraphs.iter().enumerate() {
                 path.push((ctrl_idx, cell_idx, child));
-                collect_field_targets(inner, section, para, path, out);
+                collect_field_targets(inner, section, para, parts, path, out);
                 path.pop();
             }
         }

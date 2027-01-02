@@ -9,6 +9,7 @@
 //! - 구역 경계를 지우면 뒤 구역은 앞 구역의 모양(용지·단 등)을 따른다.
 
 use super::super::helpers::{json_ok_with, logical_paragraph_length};
+use crate::document_core::hyperlink_spans::divide_links;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{AutoNumberType, Control};
@@ -68,7 +69,9 @@ impl DocumentCore {
 
         self.flush_cell_format_vpos();
         let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let mut next_field_id = self.next_click_here_field_id();
         let section = &mut self.document.sections[section_idx];
+        divide_links(&mut section.paragraphs, first_moved, &mut next_field_id)?;
         let column_def = Self::find_column_def_for_paragraph(&section.paragraphs, first_moved - 1);
         // 구역 중간의 구역 정의(HWPX 한 파일의 여러 secPr 등)가 있으면 그 자리에서 쓰이는 정의를 잇는다.
         // 첫 문단의 정의는 구역 정의(`section_def`)가 주인이다.
