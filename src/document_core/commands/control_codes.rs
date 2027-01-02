@@ -271,10 +271,7 @@ fn field_kinds(field: &Field) -> Vec<&'static str> {
         FieldType::TableOfContents => "차례",
         FieldType::Unknown if field.field_type_str() == "citation" => "인용",
         FieldType::Unknown if field.field_type_str() == "bibliography" => "참고문헌",
-        FieldType::Unknown
-            if crate::serializer::hwpx::field::field_type_attr(field)
-                == "PROOFREADING_MARKS_HYPERLINK" =>
-        {
+        FieldType::Unknown if is_proof_link(field) => {
             return vec!["교정 부호", "교정 부호:자료 연결"]
         }
         FieldType::Unknown => {
@@ -284,6 +281,11 @@ fn field_kinds(field: &Field) -> Vec<&'static str> {
         }
     };
     vec![kind]
+}
+
+/// 교정 부호 `자료 연결` 필드인가.
+pub(crate) fn is_proof_link(field: &crate::model::control::Field) -> bool {
+    crate::serializer::hwpx::field::field_type_attr(field) == "PROOFREADING_MARKS_HYPERLINK"
 }
 
 /// 교정 부호 필드의 낱 이름. 한컴 12.30 저장본의 명령(`$Revision<이름>…;`)으로 가른다.

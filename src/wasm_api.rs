@@ -10826,6 +10826,14 @@ impl HwpDocument {
         serde_json::to_string(&self.field_targets_native()).unwrap_or_else(|_| "[]".into())
     }
 
+    /// `getFieldTargets`에 여러 문단에 걸친 하이퍼링크와 자료 연결을 덮인 문단마다 하나씩 더한다. `openerPara`가 있는
+    /// 줄이 그것이고, `controlIndex`는 그 문단의 컨트롤 번호다.
+    #[wasm_bindgen(js_name = getFieldTargetsWithLinkParts)]
+    pub fn get_field_targets_with_link_parts(&self) -> String {
+        serde_json::to_string(&self.field_targets_with_link_parts_native())
+            .unwrap_or_else(|_| "[]".into())
+    }
+
     /// 문서 글 전체 — `GetTextFile("TEXT")`. CP949 수치 참조를 적용한 JSON 문자열이다.
     #[wasm_bindgen(js_name = getTextFileText)]
     pub fn get_text_file_text(&self) -> String {

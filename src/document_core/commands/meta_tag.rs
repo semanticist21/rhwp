@@ -365,8 +365,8 @@ fn displaced_fields(
             } else if field.field_id != 0 && field.is_memo() {
                 marks.memos.push(field.field_id);
             } else {
-                return Err(HwpError::RenderError(
-                    "여러 문단에 걸친 필드의 범위를 유지할 수 없어 정렬하지 못했습니다.".into(),
+                return Err(HwpError::refusal(
+                    "여러 문단에 걸친 필드의 범위를 유지할 수 없어 정렬하지 못했습니다.",
                 ));
             }
         }
