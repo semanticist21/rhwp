@@ -24,6 +24,8 @@ pub(super) fn char_shape_mods_affect_text_flow(mods: &crate::model::style::CharS
         || mods.relative_sizes.is_some()
         || mods.char_offsets.is_some()
         || mods.use_font_space.is_some()
+        || mods.superscript.is_some()
+        || mods.subscript.is_some()
 }
 
 /// [#4324] `ParaShapeMods` 변경이 줄바꿈(LineSeg 재계산)에 영향을 주는지 판정한다.

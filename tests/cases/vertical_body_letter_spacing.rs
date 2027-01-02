@@ -298,3 +298,34 @@ fn moving_a_wrapped_picture_out_of_a_vertical_cell_keeps_its_columns() {
         assert_eq!(starts(&doc), typed, "{vertical} {delete}");
     }
 }
+
+/// 위첨자·아래첨자는 글자 폭을 바꾸므로 주거나 풀 때 바로 줄을 다시 나눈다. 다음 글자를 칠 때 바뀌면 안 된다.
+#[test]
+fn superscript_and_subscript_rebreak_lines_at_once() {
+    let text = "가나다라마바사아자차".repeat(20);
+    let length = text.chars().count();
+    for direction in [0, 2] {
+        for key in ["superscript", "subscript"] {
+            let mut doc = rhwp::wasm_api::HwpDocument::create_empty();
+            doc.create_blank_document_native().unwrap();
+            doc.set_section_def_native(0, &format!(r#"{{"textDirection":{direction}}}"#))
+                .unwrap();
+            doc.insert_text_native(0, 0, 0, &text).unwrap();
+            let starts = |doc: &rhwp::wasm_api::HwpDocument| -> Vec<u32> {
+                let lines = &doc.document().sections[0].paragraphs[0].line_segs;
+                lines.iter().map(|line| line.text_start).collect()
+            };
+            let plain = starts(&doc);
+            doc.apply_char_format_native(0, 0, 0, length, &format!(r#"{{"{key}":true}}"#))
+                .unwrap();
+            let small = starts(&doc);
+            assert!(small.len() < plain.len(), "{direction} {key}: {small:?}");
+            doc.insert_text_native(0, 0, length, "가").unwrap();
+            doc.delete_text_native(0, 0, length, 1).unwrap();
+            assert_eq!(starts(&doc), small, "{direction} {key}");
+            doc.apply_char_format_native(0, 0, 0, length, &format!(r#"{{"{key}":false}}"#))
+                .unwrap();
+            assert_eq!(starts(&doc), plain, "{direction} {key}");
+        }
+    }
+}

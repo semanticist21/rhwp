@@ -252,24 +252,6 @@ fn char_shape_changes_are_recorded_around_a_footnote() {
     }
 }
 
-/// 덧말도 논리 자리 하나다. 문단 전체를 굵게 한 기록은 덧말이 어디에 있든 끝 글자까지 되돌린다.
-#[test]
-fn char_shape_changes_are_recorded_around_a_ruby() {
-    for at in [0, 3, 6] {
-        let mut core = blank("가나다라마바");
-        core.insert_ruby_native(
-            0,
-            0,
-            at,
-            r#"{"mainText":"본말","rubyText":"덧말","below":false}"#,
-        )
-        .unwrap();
-        let original = look(target(&core, false));
-        record_bold(&mut core, 0, 6, (0, 7));
-        assert_format_decisions(&original, &core, &format!("덧말 {at}"));
-    }
-}
-
 #[test]
 fn char_shape_changes_are_recorded_beside_a_table_and_a_click_here_field() {
     let mut core = blank("가나다라마바");

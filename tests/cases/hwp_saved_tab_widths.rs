@@ -23,6 +23,11 @@ fn x_of(json: String) -> f64 {
     rect["x"].as_f64().unwrap()
 }
 
+fn y_of(json: String) -> f64 {
+    let rect: serde_json::Value = serde_json::from_str(&json).unwrap();
+    rect["y"].as_f64().unwrap()
+}
+
 fn tab_offsets(text: &str) -> Vec<usize> {
     text.chars()
         .enumerate()
@@ -109,6 +114,35 @@ fn hwp_save_writes_laid_out_tab_widths_and_kinds() {
         .tab_extended
         .iter()
         .all(|ext| ext[0] == 0 && ext[1] == 0));
+}
+
+/// 세로쓰기 본문의 탭도 글자 자리에서 다음 정지까지의 폭으로 적는다. 글자마다 조각이라 늘 온 탭 폭이 적혔다.
+#[test]
+fn hwp_save_writes_tab_widths_in_a_vertical_body() {
+    for (kind, text) in [
+        (None, "세로쓰\t기A\t나"),
+        (Some(0), "나\tGHI\t다"),
+        (Some(1), "가\tABC\tDEF"),
+    ] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.set_section_def_native(0, r#"{"textDirection":2}"#)
+            .unwrap();
+        core.insert_text_native(0, 0, 0, text).unwrap();
+        if let Some(kind) = kind {
+            core.apply_para_format_native(0, 0, &tabs_json(kind))
+                .unwrap();
+        }
+        let reopened = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+        check_paragraph(
+            &format!("세로 본문 {kind:?}"),
+            text,
+            &stored_tabs(&reopened.document().sections[0].paragraphs[0]),
+            u16::from(kind.unwrap_or(0)) + 1,
+            &|offset| y_of(core.get_cursor_rect_native(0, 0, offset).unwrap()),
+            &|offset| y_of(reopened.get_cursor_rect_native(0, 0, offset).unwrap()),
+        );
+    }
 }
 
 #[test]

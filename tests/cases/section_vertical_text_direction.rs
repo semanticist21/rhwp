@@ -602,7 +602,8 @@ fn clicking_a_cell_of_an_upright_table_enters_that_cell() {
 }
 
 /// 영문 세움 구역의 주석과 세로 머리말은 본문처럼 글자마다 한 칸씩 내려가며 열을 나눈다. 한컴 12.30은 세로
-/// 구역의 각주 줄 길이를 본문 열 길이(58672)로 저장한다(`objects.hwpx`). 10pt 글자는 한 열에 58자다.
+/// 구역의 각주 줄 길이를 본문 열 길이(58672)로 저장한다(`objects.hwpx`). 각주·미주 스타일은 둘째 줄부터
+/// 1310을 들여 쓰므로 10pt 글자는 그 열에 57자씩 든다.
 /// 가로 글자 폭으로 나누면 영문이 좁아서 한 열에 칠십 자 가까이 들어가 쪽 아래로 넘친다.
 #[test]
 fn vertical_notes_and_headers_break_by_vertical_advance() {
@@ -649,13 +650,13 @@ fn vertical_notes_and_headers_break_by_vertical_advance() {
             .unwrap(),
         );
         let control = made["controlIdx"].as_u64().unwrap() as usize;
-        core.insert_text_in_footnote_native(0, usize::from(endnote), control, 0, 0, &text)
+        core.insert_text_in_footnote_native(0, usize::from(endnote), control, 0, 2, &text)
             .unwrap();
     }
     let typed = notes(&core);
     assert_eq!(typed.len(), 2);
     for lines in &typed {
-        breaks_at_cells(lines, 58, "친 주석");
+        breaks_at_cells(lines, 57, "친 주석");
     }
     // 우리가 쓴 HWPX에는 우리가 나눈 줄이 없다. 다시 열 때도 같은 열로 나눈다.
     for bytes in [

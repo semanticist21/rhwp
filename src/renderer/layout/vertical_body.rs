@@ -297,6 +297,7 @@ fn erect_line(
             glyph.text = stop.unwrap_or(ch).to_string();
             glyph.display_text = None;
             glyph.layout_positions = None;
+            glyph.style.line_x_offset += positions.get(i).copied().unwrap_or(0.0);
             glyph.char_start = run.char_start.map(|s| s + i);
             glyph.is_para_end = run.is_para_end && i == last;
             glyph.is_line_break_end = run.is_line_break_end && i == last;

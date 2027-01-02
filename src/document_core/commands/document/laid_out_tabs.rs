@@ -238,7 +238,7 @@ fn collect_footnote_tab_widths(
                 _ => None,
             };
             if let Some(key) = key {
-                record_tab_widths(key, run, dpi, found);
+                record_tab_widths(key, node, run, dpi, found);
             }
         }
     }
@@ -285,11 +285,17 @@ fn collect_run_tab_widths(node: &RenderNode, run: &TextRunNode, dpi: f64, found:
         (None, None) => (sec, para_index, None, Vec::new(), None),
         (None, Some(cell)) => (sec, cell.parent_para_index, None, path(cell), None),
     };
-    record_tab_widths(key, run, dpi, found);
+    record_tab_widths(key, node, run, dpi, found);
 }
 
 /// 글 조각의 탭마다 조판한 폭과 그 탭이 쓴 정지의 종류·채움을 적는다.
-fn record_tab_widths(key: ParaKey, run: &TextRunNode, dpi: f64, found: &mut FoundTabs) {
+fn record_tab_widths(
+    key: ParaKey,
+    node: &RenderNode,
+    run: &TextRunNode,
+    dpi: f64,
+    found: &mut FoundTabs,
+) {
     let Some(start) = run.char_start else {
         return;
     };
@@ -300,7 +306,13 @@ fn record_tab_widths(key: ParaKey, run: &TextRunNode, dpi: f64, found: &mut Foun
     {
         return;
     }
-    let positions = run.replay_positions_for(text);
+    // 세로쓰기 본문은 글자마다 조각이라 탭 하나만 다시 재면 늘 온 탭 폭이 나온다. 세운 상자의 높이가 조판한
+    // 폭이다.
+    let positions = if run.is_vertical && run.cell_context.is_none() {
+        std::borrow::Cow::Owned(vec![0.0, node.bbox.height])
+    } else {
+        run.replay_positions_for(text)
+    };
     let style = &run.style;
     let default_tab = if style.default_tab_width > 0.0 {
         style.default_tab_width
