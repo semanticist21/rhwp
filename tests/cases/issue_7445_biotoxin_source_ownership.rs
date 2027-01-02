@@ -371,7 +371,10 @@ fn captioned_table_keeps_header_rows_and_reclaims_only_the_closing_slack() {
         closing.bbox.height < declared_rows[2] as f64 / 75.0,
         "끝 행의 빈 여유만 회수"
     );
-    assert!((table.bbox.height - source.common.height as f64 / 75.0).abs() < 1.0 / 75.0);
+    // 한컴이 저장한 표 높이 9766은 본문 아래에서 바깥 여백과 101을 뺀 자리다. 선언 행의 합보다 모자란 1092는 쪽 끝에서
+    // 버린 몫이라 이 표는 첫 조각으로 놓이고, 조각의 표 상자는 바깥 반 획까지 담는다. 행이 닫히는 자리를 잰다.
+    let rows_height = closing.bbox.y + closing.bbox.height - raw.bbox.y;
+    assert!((rows_height - source.common.height as f64 / 75.0).abs() < 1.0 / 75.0);
     // C82 양쪽 전205쪽90% 이상, 이 쪽 raw99.98793/99.99232% 및 직접 판독.
     // 독립 Print 수평 괘선 y=899.176/946.165/998.588/1029.275 CSSpx.
     for (actual, expected) in [

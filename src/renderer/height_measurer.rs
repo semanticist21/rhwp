@@ -706,6 +706,17 @@ pub(crate) fn is_non_flow_decoration_table(table: &Table) -> bool {
         )
 }
 
+/// 그리는 줄이 저장된 줄과 다른가. 칸 너비나 숨긴 안내문 때문에 줄 수가 달라졌거나, 다시 잰 수식·안쪽 표가 줄 높이를 바꿨다.
+fn redraws_stored_lines(
+    para: &Paragraph,
+    lines: &[crate::renderer::composer::ComposedLine],
+) -> bool {
+    !crate::renderer::para_has_no_stored_line_segs(para)
+        && (lines.len() != para.line_segs.len()
+            || (lines.iter().zip(&para.line_segs))
+                .any(|(line, stored)| line.line_height.abs_diff(stored.line_height) > 2))
+}
+
 /// 문단이 블록으로 놓이는 표(일반 표와 블록형 글자처럼 취급 표)를 품었는가.
 fn holds_block_table(para: &Paragraph, styles: &ResolvedStyleSet) -> bool {
     let seg_width = para.line_segs.first().map_or(0, |line| line.segment_width);
@@ -4833,6 +4844,7 @@ let body_height=match nested_body_heights
         let independent_rows = super::composer::uses_independent_inline_rows(table, styles);
         let mut recomposed_rows = Vec::new();
         let mut stale_recomposed_rows = Vec::new();
+        let mut redrawn_lines = false;
         // 재구성한 줄은 뒤의 선언 높이 조정·상세 컷 원장도 같은 셀에서 소비한다.
         // 원본 저장 줄로 하한을 다시 만들면 이미 수용한 새 줄이 축소·클리핑된다.
         let mut current_cell_frames =
@@ -4952,6 +4964,7 @@ let body_height=match nested_body_heights
                                 square_floor_comps.push(comp.clone());
                             }
                             // 새 프레임으로 바꾸기 전에 원본과 비교한다.
+                            redrawn_lines |= redraws_stored_lines(p, &comp.lines);
                             let stale_partition_expanded = undersized_stored_cell
                                 && !p.line_segs.is_empty()
                                 && comp.lines.len() > p.line_segs.len();
@@ -6199,6 +6212,7 @@ let body_height=match nested_body_heights
                             if square_floor_cell {
                                 square_floor_comps.push(comp.clone());
                             }
+                            redrawn_lines |= redraws_stored_lines(p, &comp.lines);
                             let frame_paragraph = comp.paragraph_with_frame_geometry_with_storage(p, storage)?;
                             if let std::borrow::Cow::Owned(ref paragraph) = frame_paragraph {
                                 if frame_paragraphs.is_none(){frame_paragraphs=Some(crate::storage::try_clone(&cell.paragraphs,storage)?);}
@@ -7356,7 +7370,8 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         )?;
         // Preserve the new row geometry through the complete-table paint
         // path, which otherwise accepts the old closed row frame again.
-        if row_frame_heights.is_none() && stale_recomposed_rows.iter().any(|changed| *changed) {
+        let redrawn = redrawn_lines || stale_recomposed_rows.iter().any(|changed| *changed);
+        if row_frame_heights.is_none() && redrawn {
             row_frame_heights = Some(storage.collect(row_heights.iter().copied())?);
         }
         if let Some(frames) = row_frame_heights.as_ref() {
@@ -7369,8 +7384,8 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                 }
             }
         }
-        // 저장된 줄 수가 칸 너비에 접히는 줄 수보다 적은 행이 있으면 그 줄로 셈한 규칙의 행도 낡았다.
-        let ruled = (!stale_recomposed_rows.iter().any(|changed| *changed))
+        // 그리는 줄이 저장된 줄과 다르면 저장된 줄로 셈한 규칙의 행도 낡았다.
+        let ruled = (!redrawn)
             .then(|| crate::document_core::table_height::rule_rows_px(table, self.dpi))
             .flatten()
             .or_else(|| {

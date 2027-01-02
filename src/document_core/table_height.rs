@@ -24,6 +24,7 @@ use crate::renderer::cell_object_box::ObjectBox;
 use crate::renderer::composer::{
     caption_height_px_in_context, inline_control_occupied_size_hwp, reflow_line_segs,
 };
+use crate::renderer::float_placement::para_float_group_is_side_by_side;
 use crate::renderer::layout::control_line_seg_index;
 use crate::renderer::layout::table_layout::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
 use crate::renderer::style_resolver::ResolvedStyleSet;
@@ -77,6 +78,7 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
     let known = explained
         && rows.iter().all(|&row| row > 0)
         && holds_whole_tables(table)
+        && places_tables_as_drawn(table)
         && text.all(|paragraphs| {
             paragraphs.iter().all(|para| !para.line_segs.is_empty())
                 && (cell_vpos_ladder_is_intact(paragraphs)
@@ -86,15 +88,28 @@ pub(crate) fn rule_rows_px(table: &Table, dpi: f64) -> Option<Vec<f64>> {
 }
 
 /// 행을 쪽에서 자른 표에는 첫 쪽 조각의 높이만 적혀 있다. 그 높이에 맞추느라 눌린 행을 칸에 적힌 높이로 돌린다. 쪽 끝에
-/// 글 없이 남은 1282 이하는 한컴이 버린 자리이므로 눌린 채 둔다.
+/// 글 없이 남은 1282 이하는 한컴이 버린 자리이므로 눌린 채 둔다. 걸친 칸의 높이가 이미 찬 행은 줄어든 몫을 다음 행이
+/// 가졌으므로 돌리지 않는다.
 pub(crate) fn release_first_piece_rows(table: &Table, rows: &mut [f64], dpi: f64) {
     if !states_first_piece(table) {
         return;
     }
     let dropped = i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU);
+    let closed: Vec<_> = (table.cells.iter().filter(|cell| cell.row_span > 1))
+        .filter_map(|cell| {
+            let first = usize::from(cell.row);
+            let span = first..first + usize::from(cell.row_span);
+            let gaps = i64::from(table.cell_spacing) * i64::from(cell.row_span - 1);
+            let have = rows.get(span.clone())?.iter().sum::<f64>() + px(gaps, dpi);
+            ((have - px(cell.height.into(), dpi)).abs() <= 0.05).then_some(span)
+        })
+        .collect();
     for cell in table.cells.iter().filter(|cell| cell.row_span == 1) {
-        let height = i64::from(cell.height);
-        if let Some(row) = rows.get_mut(usize::from(cell.row)) {
+        let (at, height) = (usize::from(cell.row), i64::from(cell.height));
+        if closed.iter().any(|span| span.contains(&at)) {
+            continue;
+        }
+        if let Some(row) = rows.get_mut(at) {
             if px(height - dropped, dpi) > *row + 0.05 {
                 *row = px(height, dpi);
             }
@@ -118,6 +133,24 @@ fn px(height: i64, dpi: f64) -> f64 {
 
 fn states_heights(table: &Table) -> bool {
     !table.common.size_protect && table.cells.iter().all(|cell| cell.height < 0x8000_0000)
+}
+
+/// 규칙과 그리기가 한 문단의 표들을 같은 자리에 놓는가. 그리기는 가로 자리가 음수인 표 등을 나란히 놓지 않고 쌓는데,
+/// 규칙은 겹치지 않는 표를 나란히 센다. 그런 칸의 행을 규칙으로 그리면 아래에 쌓인 표가 잘린다.
+fn places_tables_as_drawn(table: &Table) -> bool {
+    table.cells.iter().all(|cell| {
+        cell.paragraphs.iter().all(|para| {
+            let boxes: Vec<ObjectBox> = (para.controls.iter())
+                .filter(|control| matches!(control, Control::Table(_)))
+                .filter_map(|control| ObjectBox::new(control, cell.width.into()))
+                .filter(|object| object.takes_place)
+                .collect();
+            let beside = boxes.iter().enumerate().any(|(index, object)| {
+                (boxes[index + 1..].iter()).any(|other| object.beside(other.left, other.right))
+            });
+            !beside || para_float_group_is_side_by_side(para)
+        })
+    })
 }
 
 /// 안쪽 표에 첫 쪽 조각의 높이만 적혀 있으면 그 표를 품은 행의 높이는 알 수 없다.
