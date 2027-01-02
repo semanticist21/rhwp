@@ -5,6 +5,7 @@ use super::super::helpers::{
     logical_to_text_slot, text_to_logical_offset,
 };
 use super::super::hyperlink::{crossed_cell_links, HyperlinkTarget};
+use super::super::hyperlink_spans::{link_spans, LinkSpan};
 use super::super::queries::memo_query::prepare_memo_merge;
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{
@@ -128,6 +129,32 @@ fn boundary_controls_to_delete(
             .then_some(index)
         })
         .collect()
+}
+
+/// 지울 범위가 모두 품은 여러 문단 링크를 푼다. 한 문단 링크는 글을 모두 지우면 함께 사라진다(`mark_inside`).
+/// 남기면 글 없는 링크가 주소를 지닌 채 문서에 남는다.
+fn remove_links_within(
+    paragraphs: &mut [Paragraph],
+    (start_para, start): (usize, (usize, usize)),
+    end: (usize, usize),
+) {
+    if start_para == end.0 {
+        return;
+    }
+    let inside = |paragraphs: &[Paragraph], span: &LinkSpan| {
+        let para = &paragraphs[span.first];
+        let after_start = span.first > start_para
+            || (span.first == start_para && {
+                let positions = clamped_control_positions(para);
+                let at = positions[span.control];
+                at > start.0
+                    || (at == start.0 && split_slot_rank(para, &positions, span.control) >= start.1)
+            });
+        after_start && (span.last, span.end) <= end
+    };
+    while let Some(span) = (link_spans(paragraphs).into_iter()).find(|s| inside(paragraphs, s)) {
+        span.remove_marks(paragraphs);
+    }
 }
 
 /// 개체를 걷을 때 함께 사라진 메모(`memos`)를 남은 컨트롤 번호 목록에서 빼고 뒤 번호를 당긴다.
@@ -436,6 +463,7 @@ pub(super) fn delete_logical_cell_range(
     keep_floats: bool,
 ) -> RemovedNumbers {
     prepare_memo_merge(paragraphs, start_para, end_para, logical, true);
+    remove_links_within(paragraphs, (start_para, start), (end_para, end.0));
     let plan = BoundaryPlan::new(
         paragraphs,
         start_para,
@@ -553,6 +581,11 @@ fn delete_cell_range(
         end_para,
         (start_offset, end_offset),
         false,
+    );
+    remove_links_within(
+        paragraphs,
+        (start_para, (start_offset, 0)),
+        (end_para, end_offset),
     );
     let mut renumber = delete_paragraph_boundary(&mut paragraphs[end_para], 0, end_offset);
     renumber |= paragraphs.drain(start_para + 1..end_para).any(|mut para| {
@@ -6437,6 +6470,11 @@ impl DocumentCore {
                 end_para,
                 form_logical_offsets.unwrap_or((start_offset, end_offset)),
                 form_logical_offsets.is_some(),
+            );
+            remove_links_within(
+                &mut self.document.sections[section_idx].paragraphs,
+                (start_para, start),
+                (end_para, end.0),
             );
             BoundaryPlan::new(
                 &self.document.sections[section_idx].paragraphs,
