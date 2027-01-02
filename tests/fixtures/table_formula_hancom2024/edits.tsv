@@ -1,6 +1,6 @@
 case	formula	rows	before edit	result	edits	right after	recalculated
 a1-merge-A1C2	=SUM(A2:C2)	2	-	31	merge 0 0 1 2	31	0
-a2-merge-row12-all	=SUM(A2:C2)	2	-	31	merge 0 0 1 2; merge 0 3 1 3	31	0
+a2-merge-row12-all	=SUM(A2:C2)	2	-	31	merge 0 0 1 2; merge 0 1 1 1	31	0
 a3-delrow2	=SUM(A2:C2)	2	-	31	delete 1	0	0
 a4-merge-row34	=SUM(A4:C4)	4	-	97	merge 2 0 3 2; merge 2 3 3 3	97	0
 a5-delrow4	=SUM(A4:C4)	4	-	97	delete 3	0	0

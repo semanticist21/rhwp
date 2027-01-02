@@ -503,6 +503,20 @@ impl DocumentCore {
         if field.field_type != FieldType::TableOfContents {
             return Err(invalid("차례 필드가 아닙니다"));
         }
+        self.unwrap_field(place, control)
+    }
+
+    /// 주소 문단의 `control` 필드를 걷고 감쌌던 글을 남긴다. 여러 문단에 걸친 필드는 끝 문단의 끝 표지도 함께 걷는다.
+    pub(in crate::document_core) fn unwrap_field(
+        &mut self,
+        place: &BookmarkPlace,
+        control: usize,
+    ) -> Result<(), HwpError> {
+        let (list, idx) = self.bookmark_list_mut(place)?;
+        let paragraph = list.get(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
+        let Some(Control::Field(field)) = paragraph.controls.get(control) else {
+            return Err(invalid("필드가 아닙니다"));
+        };
         let field_id = field.field_id;
         let closed = paragraph
             .field_ranges
@@ -514,7 +528,7 @@ impl DocumentCore {
             let end = (field_id != 0)
                 .then(|| orphan_end_of(list, idx, field_id))
                 .flatten()
-                .ok_or_else(|| invalid("차례 필드의 끝을 찾을 수 없습니다"))?;
+                .ok_or_else(|| invalid("필드의 끝을 찾을 수 없습니다"))?;
             let ok = list[idx].remove_unclosed_field_begin(control);
             if ok {
                 list[end.0].remove_orphan_field_end(end.1);
@@ -523,7 +537,7 @@ impl DocumentCore {
             ok
         };
         if !removed {
-            return Err(invalid("차례 필드의 자리를 확인할 수 없습니다"));
+            return Err(invalid("필드의 자리를 확인할 수 없습니다"));
         }
         self.shift_active_field(place, control, false);
         self.bookmark_edited(place);
@@ -532,7 +546,7 @@ impl DocumentCore {
 
     /// 주소 문단의 `start`부터 같은 문단 목록 `end_para` 문단의 `end`까지를 `field`로 감싼다. 글은 그대로 둔다.
     /// 다른 필드와 엇갈리면 바꾸지 않고 `false`다. 여러 문단에 걸치면 끝 문단에 고아 끝 표지를 둔다.
-    fn wrap_field(
+    pub(in crate::document_core) fn wrap_field(
         &mut self,
         place: &BookmarkPlace,
         start: usize,
@@ -1132,6 +1146,18 @@ fn crosses(
     let outer = start <= new_start && end >= new_end;
     let inner = start > new_start && end <= new_end;
     !(apart || outer || inner)
+}
+
+/// `para` 문단의 `start..end` 글자가 여러 문단에 걸친 필드의 한쪽 끝만 덮는가.
+pub(in crate::document_core) fn cuts_spanning_field(
+    paragraphs: &[Paragraph],
+    para: usize,
+    start: usize,
+    end: usize,
+) -> bool {
+    field_spans(paragraphs, false)
+        .into_iter()
+        .any(|span| span.0 .0 != span.1 .0 && crosses(span, ((para, start), (para, end))))
 }
 
 /// 캐럿이 지나온 개체 수가 주어지면 그 다음 개체 앞에 둔다. 글자 좌표만 있으면 같은 자리 개체 뒤다.

@@ -152,7 +152,7 @@ fn first_table(core: &DocumentCore) -> (usize, usize) {
 }
 
 /// 한글 2024(13.0.0.4132)에서 소수로 채운 표의 D1에 식을 넣고 셀을 합치거나 행을 지운 값(`edits.tsv`). 행을 지우면 바로,
-/// 합치면 다시 계산할 때 값이 바뀐다. 이름이 h인 줄은 서로 참조하는 식이라 한글이 편집하고 저장한 파일을 연다.
+/// 합치면 다시 계산할 때 값이 바뀐다. 편집의 주소는 앞 합치기로 셀이 없어진 열을 지운 뒤의 것이다. 이름이 h인 줄은 서로 참조하는 식이라 한글이 편집하고 저장한 파일을 연다.
 #[test]
 fn formulas_whose_cells_are_gone_follow_hancom() {
     const PRIMES: [u8; 18] = [

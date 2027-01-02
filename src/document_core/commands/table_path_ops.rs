@@ -42,7 +42,7 @@ fn height_target(table: &Table, target: u32, drawn_rows: &[i64]) -> i64 {
 }
 
 /// [#10403] 표 선언 너비를 적는다(HWP 저장용 원본 바이트 포함).
-fn set_declared_width(table: &mut Table, width: u32) {
+pub(super) fn set_declared_width(table: &mut Table, width: u32) {
     use crate::model::shape::common_obj_offsets;
     table.common.width = width;
     if table.raw_ctrl_data.len() >= common_obj_offsets::WIDTH.end {
@@ -1537,7 +1537,10 @@ impl DocumentCore {
             .copy_transpose_range(start_row, start_col, end_row, end_col)
             .map_err(HwpError::RenderError)?;
         let (rows, cols) = (data.source_rows, data.source_cols);
-        self.table_transpose_clipboard = Some(TableTransposeClipboard { data });
+        self.table_transpose_clipboard = Some(TableTransposeClipboard {
+            data,
+            resources: None,
+        });
         Ok(transpose_json(rows, cols, cols))
     }
 

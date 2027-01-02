@@ -157,7 +157,8 @@ fn merge_table_cells_does_not_touch_untouched_cell() {
         .expect("셀 병합 (0,0)~(0,1)");
 
     let after_table = target_table(&core, para_idx, ctrl_idx);
-    let after_cell2 = &after_table.cells[cell_idx_at(after_table, 0, 2)];
+    // 한 줄뿐인 표라 합친 뒤 셀이 없어진 열을 지우고, 뒤 셀은 한 칸 앞 번호가 된다.
+    let after_cell2 = &after_table.cells[cell_idx_at(after_table, 0, 1)];
     assert_eq!(
         after_cell2.width, narrow_col_width,
         "병합 범위 밖 셀의 폭은 그대로여야 함"

@@ -15,6 +15,9 @@ struct InsertOptions {
     target: HyperlinkTarget,
     start: usize,
     end: usize,
+    /// 여러 문단을 고르면 `end`가 든 끝 문단. `target` 문단과 같은 목록의 번호다.
+    #[serde(default)]
+    end_para: Option<usize>,
     #[serde(default)]
     uri: Option<String>,
     #[serde(default)]
@@ -81,7 +84,8 @@ impl HwpDocument {
         .to_string()
     }
 
-    /// 표시 문자는 Unicode scalar 축이다. 대상 누락 시 본문으로 폴백하지 않는다.
+    /// 표시 문자는 Unicode scalar 축이다. 대상 누락 시 본문으로 폴백하지 않는다. 여러 문단 링크는 걸친 문단마다
+    /// 그 문단의 몫으로 나오고 `paragraphs`에 첫 문단과 끝 문단 번호가 있다.
     #[wasm_bindgen(js_name = getHyperlinkContext)]
     pub fn get_hyperlink_context(&self, target_json: &str) -> Result<String, JsValue> {
         let target: HyperlinkTarget = parse(target_json)?;
@@ -156,16 +160,26 @@ impl HwpDocument {
                 ))
             }
         };
-        self.core
-            .insert_described_hyperlink_native(
+        let tooltip = o.tooltip.as_deref().unwrap_or("");
+        match o.end_para {
+            Some(end_para) => self.core.insert_spanning_hyperlink_native(
+                &o.target,
+                o.start,
+                (end_para, o.end),
+                &dest,
+                tooltip,
+                o.mail_as_web,
+            ),
+            None => self.core.insert_described_hyperlink_native(
                 &o.target,
                 o.start,
                 o.end,
                 &dest,
-                o.tooltip.as_deref().unwrap_or(""),
+                tooltip,
                 o.mail_as_web,
-            )
-            .map_err(Into::into)
+            ),
+        }
+        .map_err(Into::into)
     }
 
     #[wasm_bindgen(js_name = updateHyperlinkEx)]

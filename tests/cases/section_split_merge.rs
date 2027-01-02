@@ -942,3 +942,60 @@ fn paragraph_end_before_a_break_paragraph_starts_new_section_with_an_empty_parag
         }
     }
 }
+
+/// 여러 구역을 한 번에 합쳐도 하나씩 합친 문서와 글·구역·쪽·줄 자리·저장본이 같다.
+#[test]
+fn merging_many_sections_at_once_matches_merging_them_one_by_one() {
+    let hancom = std::fs::read("samples/2026_oss_rst.hwp").unwrap();
+    let mut made = three_paragraphs();
+    for _ in 0..4 {
+        let last = made.get_section_count() as usize - 1;
+        let para = made.get_paragraph_count_native(last).unwrap() as usize - 1;
+        split(&mut made, last, para, 2);
+    }
+    // 가운데 구역만 폭이 다르면 그 글을 다시 접은 뒤 다음 구역을 잇는다.
+    let mut mixed = HwpDocument::from_bytes(&made.export_hwp_native().unwrap()).unwrap();
+    mixed
+        .set_page_def_native(2, r#"{"landscape":true}"#)
+        .unwrap();
+    for source in [
+        hancom,
+        made.export_hwp_native().unwrap(),
+        mixed.export_hwpx_native().unwrap(),
+    ] {
+        let mut once = HwpDocument::from_bytes(&source).unwrap();
+        let mut each = HwpDocument::from_bytes(&source).unwrap();
+        let last = once.get_section_count() as usize - 1;
+        assert!(last >= 1);
+        let merged = json(&once.merge_sections_native(1, last).unwrap());
+        assert_eq!(merged["section"], 0);
+        for _ in 1..=last {
+            each.merge_section_native(1).unwrap();
+        }
+        assert_eq!(once.get_section_count(), 1);
+        assert_eq!(texts(&once), texts(&each));
+        assert_eq!(pages(&once), pages(&each));
+        for page in 0..once.page_count() {
+            assert_eq!(
+                once.render_page_svg_native(page).unwrap(),
+                each.render_page_svg_native(page).unwrap(),
+                "{page}쪽"
+            );
+        }
+        assert_eq!(
+            once.export_hwp_native().unwrap(),
+            each.export_hwp_native().unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_bad_section_range_changes_nothing() {
+    let mut doc = three_paragraphs();
+    split(&mut doc, 0, 1, 3);
+    let before = doc.export_hwp_native().unwrap();
+    for (first, last) in [(0, 1), (1, 2), (1, 0)] {
+        assert!(doc.merge_sections_native(first, last).is_err());
+    }
+    assert_eq!(doc.export_hwp_native().unwrap(), before);
+}

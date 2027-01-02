@@ -3451,9 +3451,18 @@ impl Table {
         let rs = self.cells[cell_idx].row_span;
 
         // 폭 분배: 균등 분배. [#10462] 나머지는 마지막 셀에 가산한다
-        // (한글 2022 실측: 12335 → 4111·4111·4113).
-        let base_w = target_width / m_cols as u32;
-        let remainder_w = target_width - base_w * m_cols as u32;
+        // (한글 2022 실측: 12335 → 4111·4111·4113). 나눈 칸 사이에 드는 셀 간격은 먼저 뺀다
+        // (한글 2024: 간격 283에서 6000 → 2858·2859, 1811·1811·1812. 표 너비는 그대로다).
+        // 선을 그어 나눈 표는 한글에서도 간격만큼 넓어지므로 Grid에서는 빼지 않는다.
+        let gaps = self.spacing_hu() * (HwpUnit::from(m_cols) - 1);
+        let shared = match target_width.checked_sub(gaps) {
+            Some(shared) if mode != CellSplitMode::Grid && shared >= HwpUnit::from(m_cols) => {
+                shared
+            }
+            _ => target_width,
+        };
+        let base_w = shared / m_cols as u32;
+        let remainder_w = shared - base_w * m_cols as u32;
         let sub_widths: Vec<HwpUnit> = (0..m_cols)
             .map(|i| base_w + if i + 1 == m_cols { remainder_w } else { 0 })
             .collect();
@@ -3710,10 +3719,10 @@ impl Table {
         col_span: u16,
         sub_widths: &[HwpUnit],
     ) -> Option<ColumnSplitPlan> {
-        // 셀 간격을 포함한 격자 위치와 손상된 셀은 기존 분할 경로로 처리한다.
+        // 손상된 셀은 기존 분할 경로로 처리한다.
         // column_bounds는 실제 행 범위 밖의 셀을 순회하지 않으므로 모형의 모든
         // 셀을 먼저 검사해야 이후 map 인덱싱이 안전하다.
-        if self.cell_spacing != 0
+        if self.cell_spacing < 0
             || self.cells.iter().any(|cell| {
                 cell.col_span == 0
                     || cell.row_span == 0
@@ -3723,7 +3732,9 @@ impl Table {
         {
             return None;
         }
-        let xs = self.column_bounds()?;
+        // 경계 사이는 셀 너비와 그 뒤 간격이다.
+        let gap = i64::from(self.cell_spacing);
+        let xs = self.column_lines_with_gap(gap)?;
         if xs.windows(2).any(|pair| pair[0] >= pair[1]) {
             return None;
         }
@@ -3736,7 +3747,7 @@ impl Table {
         let mut cuts = Vec::with_capacity(sub_widths.len() - 1);
         let mut acc = x0;
         for w in &sub_widths[..sub_widths.len() - 1] {
-            acc += i64::from(*w);
+            acc += i64::from(*w) + gap;
             cuts.push(acc);
         }
         let mut prev = x0;
@@ -3746,7 +3757,7 @@ impl Table {
             }
             prev = c;
         }
-        if prev >= x1 {
+        if prev + gap >= x1 {
             return None;
         }
         let mut bounds = xs.clone();
@@ -3770,7 +3781,8 @@ impl Table {
             sub_bounds.push(index_of(c)?);
         }
         sub_bounds.push(map[end]);
-        let width = HwpUnit::try_from(bounds[bounds.len() - 1] - bounds[0]).ok()?;
+        // 첫 칸 앞에도 간격이 있다.
+        let width = HwpUnit::try_from(bounds[bounds.len() - 1] - bounds[0] + gap).ok()?;
         Some(ColumnSplitPlan {
             map,
             sub_bounds,

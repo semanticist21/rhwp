@@ -190,25 +190,77 @@ impl DocumentCore {
     /// `section_idx` 구역을 앞 구역에 합친다. 합친 문단은 앞 구역의 모양을 따른다.
     /// 돌려주는 `para`는 앞 구역에서 옮겨 온 첫 문단의 번호다.
     pub fn merge_section_native(&mut self, section_idx: usize) -> Result<String, HwpError> {
-        let count = self.document.sections.len();
-        if section_idx == 0 || section_idx >= count {
+        let first_moved = self.merge_section_list(&[section_idx])?;
+        Ok(json_ok_with(&format!(
+            "\"section\":{},\"para\":{}",
+            section_idx - 1,
+            first_moved
+        )))
+    }
+
+    /// `first`부터 `last`까지의 구역을 `first` 앞 구역에 차례로 합친다. 합친 문단은 그 구역의 모양을 따른다.
+    /// 구역을 하나씩 합치면 합칠 때마다 문서 전체를 다시 조판하므로 여럿이면 이것을 쓴다.
+    pub fn merge_sections_native(&mut self, first: usize, last: usize) -> Result<String, HwpError> {
+        if first > last || last >= self.document.sections.len() {
             return Err(HwpError::RenderError(format!(
-                "합칠 구역 인덱스 {} 범위 오류 (총 {}개)",
-                section_idx, count
+                "합칠 구역 범위 {first}~{last} 오류 (총 {}개)",
+                self.document.sections.len()
             )));
         }
-        let previous = section_idx - 1;
-        if self.document.sections[section_idx].paragraphs.is_empty() {
-            return Err(HwpError::RenderError(format!(
-                "합칠 구역 {}에 문단이 없습니다",
-                section_idx
-            )));
+        self.merge_section_list(&(first..=last).collect::<Vec<_>>())?;
+        Ok(json_ok_with(&format!("\"section\":{}", first - 1)))
+    }
+
+    /// 번호가 커지는 차례로 적은 구역들을 저마다 바로 앞 구역에 합치고, 마지막에 옮긴 첫 문단의 번호를 준다.
+    /// 하나라도 합칠 수 없으면 문서를 바꾸지 않는다.
+    pub(super) fn merge_section_list(&mut self, sections: &[usize]) -> Result<usize, HwpError> {
+        let count = self.document.sections.len();
+        for &section_idx in sections {
+            if section_idx == 0 || section_idx >= count {
+                return Err(HwpError::RenderError(format!(
+                    "합칠 구역 인덱스 {} 범위 오류 (총 {}개)",
+                    section_idx, count
+                )));
+            }
+            if self.document.sections[section_idx].paragraphs.is_empty() {
+                return Err(HwpError::RenderError(format!(
+                    "합칠 구역 {}에 문단이 없습니다",
+                    section_idx
+                )));
+            }
         }
         self.flush_cell_format_vpos();
+        let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let mut first_moved = 0;
+        let mut targets = std::collections::BTreeSet::new();
+        for (merged, &section_idx) in sections.iter().enumerate() {
+            let section_idx = section_idx - merged;
+            let rewrap;
+            (first_moved, rewrap) = self.append_section_to_previous(section_idx);
+            targets.insert(section_idx - 1);
+            // 다시 접을 글은 접은 뒤에야 높이를 안다. 그 뒤에 이을 구역이 있으면 먼저 조판한다.
+            if rewrap || merged + 1 == sections.len() {
+                if tail_sealed {
+                    self.document.seal_section_tail_provenance();
+                }
+                self.rebuild_after_section_change(section_idx - 1);
+                // 옮겨 온 각주는 합친 구역의 각주 모양을 따른다.
+                targets.remove(&(section_idx - 1));
+                for target in std::mem::take(&mut targets) {
+                    self.refresh_footnote_numbers(target);
+                }
+            }
+        }
+        Ok(first_moved)
+    }
+
+    /// 구역 하나를 앞 구역 끝에 옮긴다. 옮긴 첫 문단의 번호와, 접는 폭이 달라 글을 다시 접어야 하는지를 준다.
+    /// 파생 상태는 다시 만들지 않는다.
+    fn append_section_to_previous(&mut self, section_idx: usize) -> (usize, bool) {
+        let previous = section_idx - 1;
         // 뒤 구역 글은 앞 구역 폭으로 다시 접어야 한다. 접는 폭이 다르면 저장 줄 나눔을 버린다.
         let rewrap = (self.body_wrap_width(section_idx) - self.body_wrap_width(previous)).abs()
             > f64::EPSILON;
-        let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
         let mut removed = self.document.sections.remove(section_idx);
         // 지운 구역의 바탕쪽은 사라지므로 그 구역 끝의 바탕쪽 목록도 버린다. 마지막 구역 끝에 쓰는
         // 메모 목록은 합친 구역 끝으로 옮긴다.
@@ -251,14 +303,7 @@ impl DocumentCore {
             .take()
             .filter(|seal| seal.preserves_source_line_cache)
             .or(removed_source_cache);
-        if tail_sealed {
-            self.document.seal_section_tail_provenance();
-        }
-        self.rebuild_after_section_change(previous);
-        Ok(json_ok_with(&format!(
-            "\"section\":{},\"para\":{}",
-            previous, first_moved
-        )))
+        (first_moved, rewrap)
     }
 
     /// 한컴 메일 머지가 레코드마다 서식 전체를 잇듯이, 문서의 모든 구역을 `count`벌이 되게 문서 끝에

@@ -4746,6 +4746,16 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// `first`부터 `last`까지의 구역을 한 번에 `first` 앞 구역에 합친다. `mergeSection`을 거듭 부른 것과 같지만
+    /// 문서를 한 번만 다시 조판한다.
+    ///
+    /// 반환: `{"ok":true,"section":<앞 구역>}`
+    #[wasm_bindgen(js_name = mergeSections)]
+    pub fn merge_sections(&mut self, first: u32, last: u32) -> Result<String, JsValue> {
+        self.merge_sections_native(first as usize, last as usize)
+            .map_err(|e| e.into())
+    }
+
     /// 쪽 범위에 전부 들어온 구역을 그 설정과 함께 제거한다.
     #[wasm_bindgen(js_name = removePageSection)]
     pub fn remove_page_section_api(&mut self, section_idx: u32) -> Result<(), JsValue> {
@@ -6119,6 +6129,7 @@ impl HwpDocument {
     /// json: `[{"cellIdx":0,"widthDelta":150},{"cellIdx":2,"heightDelta":-100}]`
     /// `heightDelta`는 셀에 적힌 높이에 더하고, 표 높이가 행 높이의 합보다 크면 그 차이를 그대로 남긴다.
     /// 그런 표나 글로 자란 행을 보이는 높이로 정하려면 `height`로 셀 높이를 준다.
+    /// 크기는 200HU 밑으로 줄지 않는다. 선을 그어 나눈 조각처럼 준 크기를 그대로 적으려면 그 항목에 `"exact":true`를 준다.
     /// 반환: JSON `{"ok":true}`
     #[wasm_bindgen(js_name = resizeTableCells)]
     pub fn resize_table_cells(
@@ -6176,6 +6187,7 @@ impl HwpDocument {
     ///
     /// `cell_path_json`: `[{"controlIndex":0,"cellIndex":0,"cellParaIndex":9},...]`
     /// 마지막 항목이 조절할 표를 가리킨다. 깊이 1 이면 평면 API 와 같은 경로로 처리한다.
+    /// `json`은 `resizeTableCells`와 같다(`"exact":true`도 받는다).
     #[wasm_bindgen(js_name = resizeTableCellsByPath)]
     pub fn resize_table_cells_by_path(
         &mut self,
@@ -6671,7 +6683,7 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// 표 속성을 수정한다.
+    /// 표 속성을 수정한다. `tableWidth`(200HU부터)는 셀 너비를 두고 표 전체 너비만 적는다.
     ///
     /// 반환: JSON `{"ok":true}`
     #[wasm_bindgen(js_name = setTableProperties)]
@@ -13039,7 +13051,9 @@ impl HwpDocument {
             self.core.document.seal_section_tail_provenance();
         }
         // 복사해 둔 문단도 같은 스타일 표를 가리킨다. 붙이면 옮기지 않은 번호의 다른 스타일이 된다.
-        if let Some(clipboard) = &mut self.core.clipboard {
+        if let Some(clipboard) =
+            (self.core.clipboard.as_mut()).filter(|clip| clip.resources.is_none())
+        {
             remap_paragraphs(&mut clipboard.paragraphs);
         }
         for transpose in [
@@ -13048,6 +13062,7 @@ impl HwpDocument {
         ]
         .into_iter()
         .flatten()
+        .filter(|transpose| transpose.resources.is_none())
         {
             for paragraphs in transpose.data.cells.iter_mut().flatten() {
                 remap_paragraphs(paragraphs);

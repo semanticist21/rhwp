@@ -20249,7 +20249,9 @@ content_cell_y + pad_top + match cell.vertical_align {
                                                 self.stored_page_frame_floor(),
                                             )
                                     }));
-                            let span_allows_cut = if starts_span {
+                            // 블록 전체를 자를 때(`split_block`)는 이 값을 쓰지 않는다. `plain_restart_cut`은 이 행의
+                            // 일반 칸만 세어 블록의 칸 번호인 `driver`로 읽을 수 없다.
+                            let span_allows_cut = if starts_span && !split_block {
                                 !prior_span
                                     // 개체의 첫 조각이 직전 행에서 닫히면 행 전체를 이월한다.
                                     && stored_object_frame_row != Some(ri)

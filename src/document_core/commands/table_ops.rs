@@ -58,11 +58,23 @@ struct CellResizeUpdate {
     height_delta: i32,
     /// 정할 높이. 있으면 `height_delta` 대신 쓴다.
     height: Option<u32>,
+    /// 끄는 경계의 바닥(`MIN_RESIZED_CELL_SIZE`)으로 올리지 않고 준 크기를 그대로 적는다. 한글 2024는 선을 그어 나눈
+    /// 조각을 65까지 그대로 적는다.
+    exact: bool,
 }
 
 impl CellResizeUpdate {
     fn changes_height(&self) -> bool {
         self.height.is_some() || self.height_delta != 0
+    }
+
+    /// 줄일 수 있는 가장 작은 크기. 너비나 높이가 0인 셀은 만들지 않는다.
+    fn floor(&self) -> u32 {
+        if self.exact {
+            1
+        } else {
+            MIN_RESIZED_CELL_SIZE
+        }
     }
 }
 
@@ -96,35 +108,15 @@ pub(super) fn equalize_answer(
     ))
 }
 
-/// 한컴은 합치기로 셀이 시작하지 않게 된 행을 바로 지운다(한글 2024). 셀이 없는 열은 한컴이 저장한
-/// 문서에도 흔하므로 두고, 모든 행이 표 너비의 셀 하나가 된 표만 열도 하나로 줄인다(#9803, 한글 2024에서 3×3 표의
-/// 행을 하나씩 합치고, 한 줄뿐인 1×3 표를 합쳐 확인).
+/// 한컴은 합치기로 셀이 시작하지 않게 된 행과 열을 바로 지운다(한글 2024: 네 칸 표의 가운데 두 칸을 모든 줄에서 합치면
+/// 세 칸이 되고, 한 줄이라도 남으면 네 칸이다. #9803의 3×3 표와 1×3 표는 한 칸이 된다).
 /// 공개 Table::merge_cells/split_cell 모델 API의 기존 격자 계약은 유지한다.
 pub(super) fn collapse_merged_grid(
     table: &mut crate::model::table::Table,
     (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
 ) {
-    let columns = table.col_count;
-    let one_column = columns > 1
-        && (start_col, end_col + 1) == (0, columns)
-        && (table.cells.iter()).all(|cell| (cell.col, cell.col_span) == (0, columns));
     table.remove_rows_without_cells(start_row..end_row + 1);
-    if one_column {
-        let zones = table.zone_areas();
-        table.col_count = 1;
-        for cell in &mut table.cells {
-            cell.col_span = 1;
-        }
-        table.rebuild_grid();
-        // 셀의 일부만 덮던 이전 판의 영역은 적을 자리가 없다.
-        table.place_zones(zones.into_iter().map(|[top, left, bottom, right]| {
-            if (left, right) == (0, columns) {
-                [top, 0, bottom, 1]
-            } else {
-                [0; 4]
-            }
-        }));
-    }
+    table.remove_columns_without_cells(start_col..end_col + 1);
 }
 
 /// (시작 행, 시작 열, 끝 행, 끝 열) 범위가 덮는 자리. 끝 자리를 덮는 셀은 그 셀 끝까지 넣는다.
@@ -1284,14 +1276,13 @@ impl DocumentCore {
     pub(super) fn transposed_cells_to_paste(
         &mut self,
     ) -> Result<crate::model::table::TableTransposeData, HwpError> {
-        let mut data = self
-            .table_transpose_clipboard
-            .as_ref()
-            .ok_or_else(|| HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string()))?
-            .data
-            .clone();
+        let clipboard = self.table_transpose_clipboard.as_ref().ok_or_else(|| {
+            HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string())
+        })?;
+        let mut data = clipboard.data.clone();
+        let resources = clipboard.resources.clone();
         // 셀마다 번호가 겹쳐 있어도 가리도록 셀 붙이기처럼 표의 칸에 담아 매긴다.
-        let mut carrier = [crate::model::paragraph::Paragraph::default()];
+        let mut carrier = vec![crate::model::paragraph::Paragraph::default()];
         carrier[0].controls = vec![Control::Table(Box::new(crate::model::table::Table {
             cells: (data.cells.iter_mut().flatten())
                 .map(|paragraphs| crate::model::table::Cell {
@@ -1302,6 +1293,7 @@ impl DocumentCore {
             ..Default::default()
         }))];
         super::tracked_review::drop_copied_history(&mut self.document, &mut carrier, false);
+        carrier = self.bring_back_resources(resources.as_deref(), carrier)?;
         super::clone_identity::reidentify_clipboard(&self.document, &mut carrier)?;
         if let Some(Control::Table(table)) = carrier[0].controls.first_mut() {
             for (cell, copied) in (data.cells.iter_mut().flatten()).zip(&mut table.cells) {
@@ -1486,7 +1478,7 @@ impl DocumentCore {
                 Control::Table(table) => Some(table.common.instance_id),
                 _ => None,
             });
-        let mut copied = self.clipboard_copy().unwrap_or_default();
+        let mut copied = self.clipboard_copy()?.unwrap_or_default();
         super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
         let mut block: Table = match copied.as_mut_slice() {
             [para] => match para.controls.as_mut_slice() {
@@ -1717,8 +1709,8 @@ impl DocumentCore {
                 if !nested {
                     self.release_table_border_paint(section_idx, parent_para_idx, path[0].0)?;
                 }
-                // 합치면 셀이 없어진 행이 바로 지워진다. 아래에서 시작하는 것부터 합치면 남은 자리의 번호가 그대로다.
-                merges.sort_by_key(|&(row, ..)| std::cmp::Reverse(row));
+                // 합치면 셀이 없어진 행과 열이 바로 지워진다. 아래 오른쪽에서 시작하는 것부터 합치면 남은 자리의 번호가 그대로다.
+                merges.sort_by_key(|&(row, col, ..)| std::cmp::Reverse((row, col)));
                 for (r0, c0, r1, c1) in merges {
                     self.merge_table_cells_by_path(
                         section_idx,
@@ -1730,14 +1722,15 @@ impl DocumentCore {
                         c1,
                     )?;
                 }
-                let removed = row_count + if horizontal { 0 } else { count }
-                    - self
-                        .resolve_table_by_path(section_idx, parent_para_idx, path)?
-                        .row_count;
+                let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
                 if horizontal {
-                    (0, at, br.min(row_count).saturating_sub(removed), bc)
+                    let rows = row_count - table.row_count;
+                    let cols = col_count + count - table.col_count;
+                    (0, at, br.min(row_count).saturating_sub(rows), bc - cols)
                 } else {
-                    (at, 0, br - removed, bc.min(col_count))
+                    let rows = row_count + count - table.row_count;
+                    let cols = col_count - table.col_count;
+                    (at, 0, br - rows, bc.min(col_count).saturating_sub(cols))
                 }
             }
             _ => return Err(err("셀 붙이기 방식을 확인해 주세요")),
@@ -3834,8 +3827,8 @@ impl DocumentCore {
             };
             if update.width_delta != 0 {
                 let old_width = cell.width;
-                cell.width = (cell.width as i32 + update.width_delta)
-                    .max(MIN_RESIZED_CELL_SIZE as i32) as u32;
+                cell.width =
+                    (cell.width as i32 + update.width_delta).max(update.floor() as i32) as u32;
                 let delta = i64::from(cell.width) - i64::from(old_width);
                 cell.shift_text_area_width(delta);
                 applied_width_delta += delta;
@@ -3847,7 +3840,7 @@ impl DocumentCore {
                     cell.height = update
                         .height
                         .unwrap_or_else(|| (old_height as i32 + update.height_delta).max(0) as u32)
-                        .max(MIN_RESIZED_CELL_SIZE);
+                        .max(update.floor());
                 }
                 height_cells.push(update.cell_idx);
                 height_changed |= cell.height != old_height;
@@ -3906,7 +3899,7 @@ impl DocumentCore {
     }
 
     /// 셀 크기 조절 갱신 목록을 파싱한다 — `[{"cellIdx":N,"widthDelta":D,"heightDelta":D}, ...]`.
-    /// `heightDelta` 대신 `height`를 주면 셀 높이를 그 값으로 정한다.
+    /// `heightDelta` 대신 `height`를 주면 셀 높이를 그 값으로 정한다. `"exact":true`면 200HU보다 작은 크기도 그대로 적는다.
     fn parse_cell_resize_updates(json: &str) -> Result<(Vec<CellResizeUpdate>, bool), HwpError> {
         let trimmed = json.trim();
         if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
@@ -3944,6 +3937,7 @@ impl DocumentCore {
                             height_delta,
                             height: Self::parse_json_i32(obj, "height")
                                 .and_then(|height| u32::try_from(height).ok()),
+                            exact: json_bool(obj, "exact") == Some(true),
                         });
                     }
                 }
@@ -4738,6 +4732,7 @@ impl DocumentCore {
                             width_delta,
                             height_delta: 0,
                             height: None,
+                            exact: false,
                         })
                         .collect();
                     reflow = Self::apply_cell_resize_updates(table, &updates, &[], &[], None).0;
@@ -5281,6 +5276,17 @@ impl DocumentCore {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         };
 
+        let width = match serde_json::from_str::<serde_json::Value>(json)
+            .ok()
+            .and_then(|patch| patch.get("tableWidth").cloned())
+        {
+            None => None,
+            Some(value) => Some(
+                (value.as_u64().and_then(|width| u32::try_from(width).ok()))
+                    .filter(|width| (MIN_RESIZED_CELL_SIZE..=i32::MAX as u32).contains(width))
+                    .ok_or_else(|| HwpError::RenderError("표 크기를 확인해 주세요".into()))?,
+            ),
+        };
         let numbering = match json_str(json, "numberingType").as_deref() {
             None => None,
             Some("None") => Some(ObjectNumberingType::None),
@@ -5312,6 +5318,9 @@ impl DocumentCore {
             Vec::new()
         };
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        if let Some(width) = width {
+            super::table_path_ops::set_declared_width(table, width);
+        }
 
         let prior_height = table.common.height;
         if let Some(v) = spacing {

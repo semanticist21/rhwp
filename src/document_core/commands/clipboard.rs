@@ -1180,19 +1180,26 @@ impl DocumentCore {
     /// 붙일 조각. 복사한 글의 변경 기록이 문서에 아직 있으면 지운 글과 기록을 빼고 보이는 글만 붙인다. 함께 붙이면
     /// 기록 하나가 두 곳을 덮어, 거절할 때 지운 글이 붙인 자리에도 살아난다. 원본을 잘라 내 기록이 이 조각에만
     /// 남았으면 그대로 옮긴다.
-    pub(super) fn clipboard_fragment(&mut self) -> Option<Vec<Paragraph>> {
+    pub(super) fn clipboard_fragment(&mut self) -> Result<Option<Vec<Paragraph>>, HwpError> {
         let mut paragraphs = self.clipboard_copy()?;
-        crate::model::table_row_grid::drop_rows_in(&mut paragraphs);
-        Some(paragraphs)
+        if let Some(paragraphs) = &mut paragraphs {
+            crate::model::table_row_grid::drop_rows_in(paragraphs);
+        }
+        Ok(paragraphs)
     }
 
     /// `clipboard_fragment`에서 복사한 셀 블록의 행을 그대로 둔 것. 블록의 행마다 셀을 덮어 쓰는 셀 붙이기가 쓴다.
-    pub(super) fn clipboard_copy(&mut self) -> Option<Vec<Paragraph>> {
-        let clip = (self.clipboard.as_ref()).filter(|clip| !clip.paragraphs.is_empty())?;
+    pub(super) fn clipboard_copy(&mut self) -> Result<Option<Vec<Paragraph>>, HwpError> {
+        let clip = (self.clipboard.as_ref()).filter(|clip| !clip.paragraphs.is_empty());
+        let Some(clip) = clip else {
+            return Ok(None);
+        };
         let mut paragraphs = clip.paragraphs.clone();
         let moves = clip.moves_history;
+        let resources = clip.resources.clone();
         super::tracked_review::drop_copied_history(&mut self.document, &mut paragraphs, moves);
-        Some(paragraphs)
+        self.bring_back_resources(resources.as_deref(), paragraphs)
+            .map(Some)
     }
 
     pub(super) fn store_clipboard(
@@ -1225,6 +1232,7 @@ impl DocumentCore {
             copied_table_text_reflowed: false,
             from_other_document: false,
             moves_history,
+            resources: None,
         });
 
         super::super::helpers::json_ok_with(&format!("\"text\":\"{}\"", escaped))
@@ -1316,6 +1324,7 @@ impl DocumentCore {
             copied_table_text_reflowed: false,
             from_other_document: false,
             moves_history: false,
+            resources: None,
         });
 
         Ok(super::super::helpers::json_ok_with(&format!(
@@ -1378,6 +1387,7 @@ impl DocumentCore {
             copied_table_text_reflowed: false,
             from_other_document: false,
             moves_history: false,
+            resources: None,
         });
 
         Ok(super::super::helpers::json_ok_with(&format!(
@@ -1510,6 +1520,7 @@ impl DocumentCore {
             copied_table_text_reflowed: false,
             from_other_document: false,
             moves_history: false,
+            resources: None,
         });
         self.paste_cascade_count = 0;
         Ok(serde_json::json!({"ok":true,"text":text}).to_string())
@@ -1675,6 +1686,7 @@ impl DocumentCore {
             copied_table_text_reflowed,
             from_other_document: false,
             moves_history: false,
+            resources: None,
         });
         // [Task #1161] 새 컨트롤 복사 → cascade 리셋(다음 첫 붙여넣기부터 누적 시작).
         self.paste_cascade_count = 0;
@@ -1777,7 +1789,7 @@ impl DocumentCore {
         char_offset: usize,
         logical: Option<usize>,
     ) -> Result<String, HwpError> {
-        let Some(mut clip_paras) = self.clipboard_fragment() else {
+        let Some(mut clip_paras) = self.clipboard_fragment()? else {
             return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string());
         };
         // 인덱스 검증
@@ -2130,7 +2142,7 @@ impl DocumentCore {
         cell_para_idx: usize,
         char_offset: usize,
     ) -> Result<String, HwpError> {
-        let Some(mut clip_paras) = self.clipboard_fragment() else {
+        let Some(mut clip_paras) = self.clipboard_fragment()? else {
             return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string());
         };
         let path = [(control_idx, cell_idx, cell_para_idx)];
@@ -2279,7 +2291,7 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         caret: CellCaret,
     ) -> Result<String, HwpError> {
-        let Some(mut clip_paras) = self.clipboard_fragment() else {
+        let Some(mut clip_paras) = self.clipboard_fragment()? else {
             return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string());
         };
         if path.is_empty() {
@@ -2288,7 +2300,7 @@ impl DocumentCore {
         self.prepare_nested_paste(section_idx, parent_para_idx, path, &mut clip_paras)?;
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
         if self.path_terminates_at_note(section_idx, parent_para_idx, path) {
-            place_floats_for_note(&mut clip_paras);
+            place_floats_in_area(&mut clip_paras, true);
         }
 
         let cell_para_idx = path[path.len() - 1].2;
@@ -2443,7 +2455,7 @@ impl DocumentCore {
             .as_ref()
             .is_some_and(|clipboard| clipboard.copied_table_text_reflowed);
         // 클립보드에서 컨트롤 문단 확인
-        let mut clip_para = match self.clipboard_fragment() {
+        let mut clip_para = match self.clipboard_fragment()? {
             Some(paragraphs) => match paragraphs.into_iter().next() {
                 Some(p) if !p.controls.is_empty() => p,
                 _ => return Ok("{\"ok\":false,\"error\":\"no control in clipboard\"}".to_string()),
@@ -2661,7 +2673,7 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         use crate::document_core::inline_control::{caret_slot, insert_slot, remove_slot};
         let mut clips = self
-            .clipboard_fragment()
+            .clipboard_fragment()?
             .filter(|clips| clips.len() >= 2 && clips.iter().all(Self::is_floating_fragment))
             .ok_or_else(|| HwpError::RenderError("함께 복사한 개체가 없습니다".into()))?;
         let mut dest = self
@@ -2710,7 +2722,7 @@ impl DocumentCore {
         logical: usize,
     ) -> Result<String, HwpError> {
         let mut clip_para = match self
-            .clipboard_fragment()
+            .clipboard_fragment()?
             .and_then(|clips| clips.into_iter().next())
         {
             Some(p)
@@ -3883,9 +3895,11 @@ impl DocumentCore {
     // === 클립보드 HTML 붙여넣기 ===
 }
 
-/// 한컴 12.30은 각주·미주에 붙인 떠 있는 그림·도형을 떠 있는 채로, 문단 세로·단 가로 기준 자리 0에
-/// 둔다(본문과 함께 움직임). 글자처럼 취급한 개체와 배치(글 앞·뒤·어울림 등)는 그대로 둔다.
-pub(super) fn place_floats_for_note(paragraphs: &mut [Paragraph]) {
+/// 한컴 12.30은 각주·미주에 붙인 떠 있는 그림·도형을 떠 있는 채로 문단 세로·단 가로 기준에 둔다(본문과 함께
+/// 움직임). 문단·단 기준으로 놓았던 자리는 지키고, 종이·쪽 기준이었으면 자리 0에 둔다. 글자처럼 취급한 개체와
+/// 배치(글 앞·뒤·어울림 등)는 그대로 둔다. `keep_place`가 거짓이면 늘 자리 0에 둔다. 표 칸은 좁아서 지킨 자리가
+/// 칸 밖일 수 있다.
+pub(super) fn place_floats_in_area(paragraphs: &mut [Paragraph], keep_place: bool) {
     use crate::model::shape::{HorzAlign, HorzRelTo, VertAlign, VertRelTo};
     for paragraph in paragraphs {
         for control in &mut paragraph.controls {
@@ -3897,12 +3911,17 @@ pub(super) fn place_floats_for_note(paragraphs: &mut [Paragraph]) {
             if common.treat_as_char {
                 continue;
             }
-            common.vert_rel_to = VertRelTo::Para;
-            common.horz_rel_to = HorzRelTo::Column;
-            common.vert_align = VertAlign::Top;
-            common.horz_align = HorzAlign::Left;
-            common.vertical_offset = 0;
-            common.horizontal_offset = 0;
+            // 본문 영역으로 제한하지 않던 개체의 세로 자리도 주석에서는 쓸 수 없다.
+            if !(keep_place && common.vert_rel_to == VertRelTo::Para && common.flow_with_text) {
+                common.vert_rel_to = VertRelTo::Para;
+                common.vert_align = VertAlign::Top;
+                common.vertical_offset = 0;
+            }
+            if !(keep_place && matches!(common.horz_rel_to, HorzRelTo::Column | HorzRelTo::Para)) {
+                common.horz_rel_to = HorzRelTo::Column;
+                common.horz_align = HorzAlign::Left;
+                common.horizontal_offset = 0;
+            }
             common.flow_with_text = true;
             common.attr |= 1 << 13;
         }
@@ -4114,6 +4133,7 @@ mod nested_cell_paste_reflow_tests {
             copied_table_text_reflowed: false,
             from_other_document: false,
             moves_history: false,
+            resources: None,
         });
 
         core.paste_internal_in_cell_by_path_native(0, 0, &path, 0)

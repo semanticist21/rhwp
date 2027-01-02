@@ -116,8 +116,8 @@ fn lines_and_cells(core: DocumentCore, para: usize, path: Path) {
     assert_eq!(shape(&core, para, &path), (2, 3, 6), "줄 지우기");
     core.merge_table_cells_by_path(0, para, &path, 0, 0, 1, 1)
         .unwrap();
-    assert_eq!(shape(&core, para, &path), (2, 3, 3), "칸 합치기");
-    core.split_table_cells_by_path(0, para, &path, (0, 2, 1, 2), 1, 2, false, false)
+    assert_eq!(shape(&core, para, &path), (2, 2, 3), "칸 합치기");
+    core.split_table_cells_by_path(0, para, &path, (0, 1, 1, 1), 1, 2, false, false)
         .unwrap();
     assert_eq!(shape(&core, para, &path).2, 5, "칸 범위 나누기");
     if let Some(before) = outer_shape {

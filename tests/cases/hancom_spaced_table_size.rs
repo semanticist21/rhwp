@@ -575,3 +575,114 @@ fn type_in_split_tables(reopen: bool) -> Vec<String> {
     assert!(split >= 40, "나뉜 표 {split}");
     wrong
 }
+
+/// 본문이나 표 안에 놓인, 셀 간격이 있는 3×3 표.
+fn spaced_grid(
+    nested: bool,
+    spacing: i64,
+    widths: [i64; 3],
+) -> (DocumentCore, usize, Vec<(usize, usize, usize)>) {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let size = if nested { 1 } else { 3 };
+    core.create_table_native(0, 0, 0, size, size).unwrap();
+    let (para, control, _) = table(&core);
+    let mut path = vec![(control, 0, 0)];
+    if nested {
+        core.create_table_in_cell_by_path_native(0, para, &path, 0, 3, 3, None, None, false)
+            .unwrap();
+        path.push((0, 0, 0));
+    }
+    let updates: Vec<_> = edited(&core)
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| {
+            let delta = widths[usize::from(cell.col)] - i64::from(cell.width);
+            serde_json::json!({"cellIdx": index, "widthDelta": delta})
+        })
+        .collect();
+    let updates = serde_json::Value::from(updates).to_string();
+    core.resize_table_cells_by_cell_path_native(0, para, &path, &updates)
+        .unwrap();
+    let props = format!(r#"{{"cellSpacing":{spacing}}}"#);
+    core.set_table_properties_by_path_native(0, para, &path, &props)
+        .unwrap();
+    (core, para, path)
+}
+
+/// `spaced_grid`가 만든 표.
+fn edited(core: &DocumentCore) -> &Table {
+    let outer = table(core).2;
+    let mut controls = outer.cells[0].paragraphs[0].controls.iter();
+    controls
+        .find_map(|control| match control {
+            Control::Table(table) => Some(&**table),
+            _ => None,
+        })
+        .unwrap_or(outer)
+}
+
+#[test]
+fn split_cells_share_the_width_left_by_the_spacing() {
+    // 한글 2024 실측: 3000·6000·3000 표(간격 283, 표 너비 13132)의 첫 줄 가운데 셀을 나눈 너비.
+    for nested in [false, true] {
+        for pieces in [&[2858, 2859][..], &[1811, 1811, 1812]] {
+            let (mut core, para, path) = spaced_grid(nested, 283, [3000, 6000, 3000]);
+            let count = pieces.len() as u16;
+            core.split_table_cells_by_path(0, para, &path, (0, 1, 0, 1), 1, count, false, false)
+                .unwrap();
+            let [hwp, hwpx] = saved(&core);
+            for core in [core, hwp, hwpx] {
+                let table = edited(&core);
+                let row = |row| table.cells.iter().filter(move |cell| cell.row == row);
+                let first: Vec<_> = row(0).map(|cell| cell.width).collect();
+                let below: Vec<_> = row(1).map(|cell| (cell.width, cell.col_span)).collect();
+                assert_eq!(first, [&[3000], pieces, &[3000]].concat());
+                assert_eq!(below, [(3000, 1), (6000, count), (3000, 1)]);
+                assert_eq!(table.common.width, 13132);
+            }
+        }
+    }
+}
+
+#[test]
+fn splitting_rows_differently_keeps_the_column_lines_together() {
+    let check = |core: &DocumentCore, spacing: i64, label: &str| {
+        let table = edited(core);
+        let width = 24000 + 4 * spacing;
+        assert_eq!(i64::from(table.common.width), width, "{label}");
+        let mut lines = std::collections::BTreeMap::new();
+        for row in 0..table.row_count {
+            let mut x = spacing;
+            for cell in table.cells.iter().filter(|cell| cell.row == row) {
+                assert_eq!(*lines.entry(cell.col).or_insert(x), x, "{label}: {row}줄");
+                x += i64::from(cell.width) + spacing;
+            }
+            assert_eq!(x, width, "{label}: {row}줄");
+        }
+    };
+    for nested in [false, true] {
+        for spacing in [283, 850] {
+            let (mut core, para, path) = spaced_grid(nested, spacing, [8000; 3]);
+            for (row, col, pieces) in [(1, 0, 3), (1, 3, 3), (0, 3, 2), (2, 7, 2)] {
+                core.split_table_cells_by_path(
+                    0,
+                    para,
+                    &path,
+                    (row, col, row, col),
+                    1,
+                    pieces,
+                    false,
+                    false,
+                )
+                .unwrap();
+                let label = format!("표 안 {nested}, 간격 {spacing}, {row}줄 {col}칸");
+                check(&core, spacing, &label);
+                for reopened in saved(&core) {
+                    check(&reopened, spacing, &label);
+                }
+            }
+        }
+    }
+}
