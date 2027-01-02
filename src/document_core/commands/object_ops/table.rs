@@ -2319,6 +2319,7 @@ impl DocumentCore {
         let took_place;
         let beside_text;
         let took_line;
+        let resplit;
         {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -2344,7 +2345,7 @@ impl DocumentCore {
                 && table.common.text_wrap == crate::model::shape::TextWrap::TopAndBottom);
             beside_text = super::super::footnote_ops::wraps_text(&removed);
             took_line = beside_text || removed.is_treat_as_char_object();
-            Self::reflow_paragraph_line_segs_after_control_delete(
+            resplit = Self::reflow_paragraph_line_segs_after_control_delete(
                 para,
                 &removed,
                 0,
@@ -2357,10 +2358,9 @@ impl DocumentCore {
         // 줄을 다시 나눴고, 글 앞·뒤 개체와 표는 줄을 차지하지 않아 한컴이 저장한 줄을 그대로 둔다.
         // 세로쓰기 칸·글상자도 위 삭제가 가로 폭으로 나눴으므로 세로 전진으로 다시 나눈다.
         let cell_para_idx = path.last().map_or(0, |entry| entry.2);
-        let vertical = self
-            .resolve_innermost_cell_metrics(section_idx, parent_para_idx, &path)
-            .is_some_and(|metrics| metrics.text_direction != 0);
-        if beside_text || (took_line && vertical) {
+        if beside_text
+            || (resplit && self.path_writes_vertically(section_idx, parent_para_idx, &path))
+        {
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para_idx);
         }
         self.release_cell_float_bands(section_idx, parent_para_idx, &path, &bands);

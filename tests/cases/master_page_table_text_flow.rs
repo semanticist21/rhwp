@@ -812,6 +812,18 @@ fn an_empty_paragraph_with_only_shapes_takes_one_line_like_hancom() {
     }
 }
 
+/// 문단 기준 자리차지 도형과 글이 한 문단에 들면 글은 앞 문단 아래, 도형 아래에 앉는다. 기대값은 한컴
+/// 12.30(Mac) PDF에서 읽은 자리다(2026-12-24, 글 6804·8400과 뒤 문단 9996·11604).
+#[test]
+fn a_master_paragraph_with_a_block_shape_and_text_sits_below_both_like_hancom() {
+    let host = format!("{}{}", rect("TOP_AND_BOTTOM", 0), text(60));
+    each_form(&master_doc(&[text(120), host, text(60)]), |format, core| {
+        let lines: [&[i32]; 3] = [&[0, 1600, 3200], &[6804, 8400], &[9996, 11604]];
+        assert_lines(format, core, &lines);
+        assert_objects(format, core, &[4804]);
+    });
+}
+
 /// 자리차지가 아닌 띄운 표만 든 빈 문단도 제 줄 하나를 차지한다(한컴 PDF의 뒤 문단 첫 줄 6400).
 #[test]
 fn an_empty_paragraph_with_only_an_overlay_or_square_table_takes_one_line_like_hancom() {

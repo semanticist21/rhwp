@@ -4043,8 +4043,20 @@ impl DocumentCore {
             self.recompose_and_paginate();
             self.reflow_column_zone_ladders(section_idx);
         }
-        let page_count = self.recompose_and_paginate();
+        self.recompose_and_paginate();
+        self.refit_notes(section_idx, direction_before);
+        let page_count = self.page_count();
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))
+    }
+
+    /// 글자 방향이 바뀐 구역의 각주·미주 줄을 새 쪽의 영역 길이로 다시 나눈다.
+    fn refit_notes(&mut self, section_idx: usize, direction_before: (u8, bool)) {
+        let sd = &self.document.sections[section_idx].section_def;
+        if Self::text_direction_key(sd).0 != direction_before.0 {
+            self.reflow_body_endnotes(section_idx);
+            self.reflow_body_footnotes(section_idx);
+            self.recompose_and_paginate();
+        }
     }
 
     /// 구역의 그림·표·수식 시작 번호가 바뀌면 캡션 번호를 문서 순서로 다시 매긴다.
@@ -4124,6 +4136,7 @@ impl DocumentCore {
         }
         Self::renumber_objects_for_section_def(&mut self.document, json);
         let mut spacing_changed = Vec::new();
+        let directions: Vec<_> = before.iter().map(|(_, _, direction)| *direction).collect();
         for (idx, (grid_before, spacing_before, direction_before)) in before.into_iter().enumerate()
         {
             self.refit_cell_grid(idx, grid_before, direction_before);
@@ -4138,7 +4151,11 @@ impl DocumentCore {
         for idx in spacing_changed {
             self.reflow_column_zone_ladders(idx);
         }
-        let page_count = self.recompose_and_paginate();
+        self.recompose_and_paginate();
+        for (idx, direction_before) in directions.into_iter().enumerate() {
+            self.refit_notes(idx, direction_before);
+        }
+        let page_count = self.page_count();
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))
     }
 

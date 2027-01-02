@@ -429,13 +429,14 @@ impl DocumentCore {
     /// `removed`는 방금 `remove_control`로 뺀 컨트롤이다. 줄을 차지하던 개체(글자처럼 취급,
     /// 어울림·자리 차지)를 지웠으면 남은 글과 개체로 줄을 다시 나누고, 줄을 차지하지 않던 개체는
     /// 저장 줄을 그대로 둔다. `body_direction`은 본문 문단이면 그 구역의 글자 방향이고, 칸·글상자 안이면 0이다.
+    /// 글줄을 다시 나눴으면 참이다. 세로쓰기 칸·글상자는 그때 세로 전진으로 한 번 더 나눠야 한다.
     pub(crate) fn reflow_paragraph_line_segs_after_control_delete(
         para: &mut Paragraph,
         removed: &Control,
         body_direction: u8,
         styles: &crate::renderer::style_resolver::ResolvedStyleSet,
         dpi: f64,
-    ) {
+    ) -> bool {
         fn common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
             match ctrl {
                 Control::Picture(pic) => Some(&pic.common),
@@ -451,7 +452,7 @@ impl DocumentCore {
             !c.treat_as_char
                 && matches!(c.text_wrap, TextWrap::InFrontOfText | TextWrap::BehindText)
         }) {
-            return;
+            return false;
         }
         // [#4149] 컨트롤 삭제는 char_offsets −8 시프트로 compose 입력을 바꾼다 —
         // 빈 문단 분기도 포함해 단일줄 과밀 memo 를 무효화한다. 삽입 쌍둥이
@@ -478,6 +479,7 @@ impl DocumentCore {
                 ls.line_spacing = 600;
                 para.replace_line_segs(vec![ls]);
             }
+            false
         } else {
             // 텍스트가 있으면 reflow_line_segs로 재계산.
             //
@@ -497,6 +499,7 @@ impl DocumentCore {
                 styles,
                 dpi,
             );
+            true
         }
     }
     /// CommonObjAttr → JSON 문자열 (Shape/Picture 공용 속성)

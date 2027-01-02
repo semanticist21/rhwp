@@ -10,7 +10,7 @@ use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::{ParaMeta, Paragraph};
-use crate::renderer::composer::{reflow_line_segs, restamp_indentation, ParagraphBox};
+use crate::renderer::composer::{reflow_body_line_segs, restamp_indentation, ParagraphBox};
 
 /// 글을 밀어내는 문단 기준 어울림·자리차지 그림·도형. 글 앞·뒤 개체와 쪽·종이 기준 개체는 밀지 않는다.
 pub(super) fn wraps_text(control: &Control) -> bool {
@@ -391,6 +391,28 @@ impl DocumentCore {
         self.invalidate_page_tree_cache();
     }
 
+    /// 구역의 본문 미주 줄을 지금 영역 폭과 글자 방향으로 다시 나눈다.
+    pub(crate) fn reflow_body_endnotes(&mut self, section_idx: usize) {
+        let notes: Vec<(usize, usize, usize)> = self.document.sections[section_idx]
+            .paragraphs
+            .iter()
+            .enumerate()
+            .flat_map(|(para, paragraph)| {
+                paragraph.controls.iter().enumerate().filter_map(
+                    move |(control, ctrl)| match ctrl {
+                        Control::Endnote(note) => Some((para, control, note.paragraphs.len())),
+                        _ => None,
+                    },
+                )
+            })
+            .collect();
+        for (para, control, count) in notes {
+            for note_para in 0..count {
+                self.reflow_footnote_paragraph(section_idx, para, control, note_para);
+            }
+        }
+    }
+
     /// 각주 문단 리플로우
     pub(crate) fn reflow_footnote_paragraph(
         &mut self,
@@ -437,14 +459,17 @@ impl DocumentCore {
 
         // 가변 참조로 리플로우 실행
         let section = &mut self.document.sections[section_idx];
+        // 한컴 12.30은 세로쓰기 구역의 각주 줄을 본문 열 길이로 나눈다(vertical_section/objects.hwpx).
+        let text_direction = section.section_def.text_direction;
         let ctrl = &mut section.paragraphs[para_idx].controls[control_idx];
         match ctrl {
             Control::Footnote(f) => {
                 if let Some(para) = f.paragraphs.get_mut(fn_para_idx) {
                     // 각주 본문 상자 — 각주 영역은 자기 열이 아니므로 미스냅.
-                    reflow_line_segs(
+                    reflow_body_line_segs(
                         para,
                         ParagraphBox::content_width_px(final_width, self.dpi),
+                        text_direction,
                         &styles,
                         self.dpi,
                     );
@@ -454,9 +479,10 @@ impl DocumentCore {
             Control::Endnote(e) => {
                 if let Some(para) = e.paragraphs.get_mut(fn_para_idx) {
                     // 미주 본문 상자 — 각주와 같은 이유로 미스냅.
-                    reflow_line_segs(
+                    reflow_body_line_segs(
                         para,
                         ParagraphBox::content_width_px(final_width, self.dpi),
+                        text_direction,
                         &styles,
                         self.dpi,
                     );

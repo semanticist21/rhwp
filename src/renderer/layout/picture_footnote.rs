@@ -166,9 +166,10 @@ fn project_numbered_note(
     });
     shadow.char_offsets.splice(..1, offsets);
     shadow.controls.clear();
-    crate::renderer::composer::reflow_line_segs(
+    crate::renderer::composer::reflow_body_line_segs(
         &mut shadow,
         crate::renderer::composer::ParagraphBox::content_width_px(width, dpi),
+        styles.text_direction(),
         styles,
         dpi,
     );

@@ -1754,7 +1754,7 @@ impl DocumentCore {
                 dst_para,
                 dst_cell_path,
             )?;
-        let picture = {
+        let (picture, resplit) = {
             let section = self.document.sections.get_mut(src_section).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", src_section))
             })?;
@@ -1779,7 +1779,7 @@ impl DocumentCore {
                 }
             }
             let removed = para.remove_control(src_control);
-            Self::reflow_paragraph_line_segs_after_control_delete(
+            let resplit = Self::reflow_paragraph_line_segs_after_control_delete(
                 para,
                 &removed,
                 body_direction,
@@ -1787,8 +1787,15 @@ impl DocumentCore {
                 self.dpi,
             );
             section.raw_stream = None;
-            removed
+            (removed, resplit)
         };
+        // 세로쓰기 칸·글상자는 위 제거가 가로 폭으로 나눈 줄을 세로 전진으로 다시 나눈다
+        // (`delete_cell_picture_control_by_path_native`와 같다).
+        if let Some(&(_, _, cell_para)) = src_cell_path.last() {
+            if resplit && self.path_writes_vertically(src_section, src_para, src_cell_path) {
+                self.reflow_cell_paragraph_by_path(src_section, src_para, src_cell_path, cell_para);
+            }
+        }
         if src_cell_path.is_empty() {
             if let Some(active) = self.active_field.as_mut() {
                 if active.section_idx == src_section

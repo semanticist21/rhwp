@@ -1040,25 +1040,7 @@ impl DocumentCore {
             }
             self.reflow_body_footnotes(sec);
             // 미주 글은 각주와 같은 문단 재조판을 쓴다.
-            let endnotes: Vec<(usize, usize, usize)> = self.document.sections[sec]
-                .paragraphs
-                .iter()
-                .enumerate()
-                .flat_map(|(pi, para)| {
-                    para.controls
-                        .iter()
-                        .enumerate()
-                        .filter_map(move |(ci, ctrl)| match ctrl {
-                            Control::Endnote(note) => Some((pi, ci, note.paragraphs.len())),
-                            _ => None,
-                        })
-                })
-                .collect();
-            for (pi, ci, count) in endnotes {
-                for note_para in 0..count {
-                    self.reflow_footnote_paragraph(sec, pi, ci, note_para);
-                }
-            }
+            self.reflow_body_endnotes(sec);
         }
         self.recompose_all_with_horizontal_shaping();
         self.mark_all_sections_dirty();

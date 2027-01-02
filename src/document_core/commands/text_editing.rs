@@ -5776,6 +5776,8 @@ impl DocumentCore {
                     .and_then(|para| para.controls.get(path[0].0))
                     .is_some_and(|control| control.header_footer_paragraphs().is_some()));
         let note = self.path_terminates_at_note(section_idx, parent_para_idx, path);
+        let area_direction = self.area_text_direction(section_idx, parent_para_idx, path);
+        let _direction = styles.text_direction_scope(area_direction);
         // 쪽 경계에서 나뉘는 중첩 표의 칸이면 그 선언 높이(아래에서 낡은 쪽 원점을 푼다).
         let nested_row_break_height = (path.len() > 1)
             .then(|| {
@@ -5801,6 +5803,11 @@ impl DocumentCore {
             ParagraphBox::content_width_px((available_width - margins).max(0.0), dpi)
         } else {
             metrics.paragraph_box(para_style, dpi)
+        };
+        let paragraph_box = if area_direction != 0 {
+            paragraph_box.with_text_direction(area_direction)
+        } else {
+            paragraph_box
         };
         // 셀 내용 상자 — 열이 없으므로 미스냅.
         let frame_before = cell_line_frame(cell_para);
@@ -5838,6 +5845,40 @@ impl DocumentCore {
         if note {
             super::footnote_ops::project_note_float_bands(paras, available_width, &styles, dpi);
         }
+    }
+
+    /// 경로가 주석이나 머리말·꼬리말에서 끝나면 그 글자 방향. 이 글은 칸이 아니라 구역의 방향을 따르고,
+    /// 머리말·꼬리말은 구역이 그것도 세로로 쓸 때만 세로다.
+    fn area_text_direction(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> u8 {
+        let Some(section) = self.document.sections.get(section_idx) else {
+            return 0;
+        };
+        let def = &section.section_def;
+        match self.innermost_path_control(section_idx, parent_para_idx, path) {
+            Some((Control::Footnote(_) | Control::Endnote(_), _)) => def.text_direction,
+            Some((Control::Header(_) | Control::Footer(_), _)) if def.vertical_header => {
+                def.text_direction
+            }
+            _ => 0,
+        }
+    }
+
+    /// 경로의 글이 세로쓰기인가(칸·글상자·주석·머리말·꼬리말).
+    pub(super) fn path_writes_vertically(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> bool {
+        self.area_text_direction(section_idx, parent_para_idx, path) != 0
+            || self
+                .resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)
+                .is_some_and(|metrics| metrics.text_direction != 0)
     }
 
     /// 경로가 끝나는 개체와 그 안의 칸 번호.

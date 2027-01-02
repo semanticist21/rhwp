@@ -2617,6 +2617,37 @@ impl DocumentCore {
             let page_def = section.section_def.page_def.clone();
             let initial_columns = Self::find_initial_column_def(&section.paragraphs);
             let container_layout = PageLayoutInfo::from_page_def(&page_def, &initial_columns, dpi);
+            // 저장 줄이 없는 주석은 그릴 때 가로 글자 폭으로 접힌다. 세로쓰기 구역의 주석은 편집할 때와
+            // 같은 세로 전진으로 미리 나눈다.
+            let text_direction = section.section_def.text_direction;
+            if text_direction != 0 {
+                let notes = section
+                    .paragraphs
+                    .iter_mut()
+                    .flat_map(|para| &mut para.controls)
+                    .filter_map(|control| match control {
+                        Control::Footnote(note) => Some(&mut note.paragraphs),
+                        Control::Endnote(note) => Some(&mut note.paragraphs),
+                        _ => None,
+                    })
+                    .flatten();
+                for para in notes.filter(|para| {
+                    !para.text.is_empty() && crate::renderer::para_has_no_stored_line_segs(para)
+                }) {
+                    let margins = styles
+                        .para_styles
+                        .get(para.para_shape_id as usize)
+                        .map_or(0.0, |style| style.margin_left + style.margin_right);
+                    let width = (container_layout.body_area.width - margins).max(0.0);
+                    reflow_body_line_segs(
+                        para,
+                        ParagraphBox::content_width_px(width, dpi),
+                        text_direction,
+                        styles,
+                        dpi,
+                    );
+                }
+            }
             Self::project_container_float_bands(
                 &mut section.paragraphs,
                 container_layout.body_area.width,

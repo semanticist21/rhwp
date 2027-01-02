@@ -7968,6 +7968,27 @@ impl LayoutEngine {
                             _ => top,
                         };
                         let inline_data = mixed.then_some(bin_data_content);
+                        // 줄 조판은 자리차지 도형이 든 문단의 줄을 `단 위끝 + 줄 vpos`에 놓는다. 줄 정보 없이 저장된
+                        // 문단의 vpos는 제 문단에서 재므로, 흐름이 그보다 아래면 줄이 앉을 `top`으로 옮긴다.
+                        let seated = |para: &crate::model::paragraph::Paragraph,
+                                      start: usize,
+                                      top: f64,
+                                      area: &LayoutRect| {
+                            let shift = para
+                                .line_segs
+                                .get(start)
+                                .filter(|_| reserved_hu > 0)
+                                .map_or(0, |line| {
+                                    px_to_hwpunit(top - area.y, self.dpi) - line.vertical_pos
+                                });
+                            (shift > 1).then(|| {
+                                let mut copy = para.clone();
+                                for line in &mut copy.line_segs[start..] {
+                                    line.vertical_pos += shift;
+                                }
+                                copy
+                            })
+                        };
                         let compose = |para: &crate::model::paragraph::Paragraph| {
                             let mut comp = crate::renderer::composer::compose_paragraph_in_context(
                                 para, styles,
@@ -8080,10 +8101,11 @@ impl LayoutEngine {
                                 }
                                 if end > start {
                                     let comp = compose(current);
+                                    let moved = seated(current, start, mp_y_offset, &area);
                                     mp_y_offset = self.layout_partial_paragraph(
                                         tree.frame_mut(),
                                         &mut mp_node,
-                                        current,
+                                        moved.as_ref().unwrap_or(current),
                                         Some(&comp),
                                         styles,
                                         false,
@@ -8146,10 +8168,11 @@ impl LayoutEngine {
                                 } else {
                                     paragraph_layout::ParagraphLineRange::Partial { start, end }
                                 };
+                                let moved = seated(para, start, top, &text_area);
                                 mp_y_offset = self.layout_partial_paragraph_with_spacing_before(
                                     tree.frame_mut(),
                                     &mut mp_node,
-                                    para,
+                                    moved.as_ref().unwrap_or(para),
                                     Some(&comp),
                                     styles,
                                     styles.hwp3_variant,

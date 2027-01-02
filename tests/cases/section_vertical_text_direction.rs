@@ -600,3 +600,93 @@ fn clicking_a_cell_of_an_upright_table_enters_that_cell() {
         "칸 캐럿 ({x}, {y}) 표 {table:?}"
     );
 }
+
+/// 영문 세움 구역의 주석과 세로 머리말은 본문처럼 글자마다 한 칸씩 내려가며 열을 나눈다. 한컴 12.30은 세로
+/// 구역의 각주 줄 길이를 본문 열 길이(58672)로 저장한다(`objects.hwpx`). 10pt 글자는 한 열에 58자다.
+/// 가로 글자 폭으로 나누면 영문이 좁아서 한 열에 칠십 자 가까이 들어가 쪽 아래로 넘친다.
+#[test]
+fn vertical_notes_and_headers_break_by_vertical_advance() {
+    use rhwp::model::control::Control;
+    use rhwp::model::paragraph::Paragraph;
+    let text = "가A".repeat(90);
+    fn starts(paragraphs: &[Paragraph]) -> Vec<u32> {
+        paragraphs[0]
+            .line_segs
+            .iter()
+            .map(|line| line.text_start)
+            .collect()
+    }
+    let notes = |core: &DocumentCore| -> Vec<Vec<u32>> {
+        core.document().sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|para| &para.controls)
+            .filter_map(|control| match control {
+                Control::Footnote(note) => Some(starts(&note.paragraphs)),
+                Control::Endnote(note) => Some(starts(&note.paragraphs)),
+                _ => None,
+            })
+            .collect()
+    };
+    let breaks_at_cells = |lines: &[u32], cells: u32, name: &str| {
+        // 첫 열에는 번호가 들고 끝 열은 남은 글이다.
+        let middle: Vec<u32> = lines.windows(2).map(|w| w[1] - w[0]).skip(1).collect();
+        assert!(
+            !middle.is_empty() && middle.iter().all(|count| *count == cells),
+            "{name}: {lines:?}"
+        );
+    };
+    let mut core = open("lie.hwpx");
+    core.set_section_def_native(0, r#"{"textDirection":2,"verticalHeader":false}"#)
+        .unwrap();
+    for endnote in [false, true] {
+        let made = value(
+            if endnote {
+                core.insert_endnote_native(0, 1, 0)
+            } else {
+                core.insert_footnote_native(0, 0, 4)
+            }
+            .unwrap(),
+        );
+        let control = made["controlIdx"].as_u64().unwrap() as usize;
+        core.insert_text_in_footnote_native(0, usize::from(endnote), control, 0, 0, &text)
+            .unwrap();
+    }
+    let typed = notes(&core);
+    assert_eq!(typed.len(), 2);
+    for lines in &typed {
+        breaks_at_cells(lines, 58, "친 주석");
+    }
+    // 우리가 쓴 HWPX에는 우리가 나눈 줄이 없다. 다시 열 때도 같은 열로 나눈다.
+    for bytes in [
+        core.export_hwpx_native().unwrap(),
+        core.export_hwp_native().unwrap(),
+    ] {
+        assert_eq!(notes(&DocumentCore::from_bytes(&bytes).unwrap()), typed);
+    }
+    // 가로로 바꿨다가 되돌리면 이미 있는 주석도 그때마다 다시 나눈다.
+    core.set_section_def_native(0, r#"{"textDirection":0}"#)
+        .unwrap();
+    assert_ne!(notes(&core), typed);
+    core.set_section_def_all_native(r#"{"textDirection":2}"#)
+        .unwrap();
+    assert_eq!(notes(&core), typed);
+
+    // 머리말·꼬리말도 세로로 쓰면 열이 그만큼 길다(67176).
+    let mut core = open("lie.hwpx");
+    core.set_section_def_native(0, r#"{"textDirection":2,"verticalHeader":true}"#)
+        .unwrap();
+    core.create_header_footer_native(0, true, 0).unwrap();
+    core.insert_text_in_header_footer_native(0, true, 0, 0, 0, &text)
+        .unwrap();
+    let header = core.document().sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|para| &para.controls)
+        .find_map(|control| match control {
+            Control::Header(header) => Some(starts(&header.paragraphs)),
+            _ => None,
+        })
+        .unwrap();
+    breaks_at_cells(&header, 67, "머리말");
+}

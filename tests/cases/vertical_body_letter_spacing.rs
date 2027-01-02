@@ -249,3 +249,52 @@ fn deleting_an_inline_object_keeps_vertical_cell_columns() {
         .unwrap();
     assert_eq!(starts(&doc), typed);
 }
+
+/// 세로쓰기 칸에서 글을 밀던 개체를 지우거나 다른 문단으로 옮기면 남은 글을 타자처럼 세로 전진으로 나눈다.
+#[test]
+fn moving_a_wrapped_picture_out_of_a_vertical_cell_keeps_its_columns() {
+    use rhwp::model::control::Control;
+    for (vertical, delete) in [("Para", false), ("Paper", false), ("Paper", true)] {
+        let mut doc = rhwp::wasm_api::HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        let made = doc.create_table_native(0, 0, 0, 1, 2).unwrap();
+        let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+        let para = made["paraIdx"].as_u64().unwrap() as usize;
+        let control = made["controlIdx"].as_u64().unwrap() as usize;
+        let cell = r#"{"textDirection":2,"height":8220,"width":9000}"#;
+        doc.set_cell_properties_native(0, para, control, 0, cell)
+            .unwrap();
+        let text = "가나 ABCDEFGHIJKLMNOPQRSTUVWXYZ 다라마바사";
+        doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, text)
+            .unwrap();
+        let starts = |doc: &rhwp::wasm_api::HwpDocument| -> Vec<u32> {
+            let host = &doc.document().sections[0].paragraphs[para];
+            let Control::Table(table) = &host.controls[control] else {
+                panic!("표가 아니다");
+            };
+            let lines = &table.cells[0].paragraphs[0].line_segs;
+            lines.iter().map(|line| line.text_start).collect()
+        };
+        let typed = starts(&doc);
+        let png = include_bytes!("../../assets/logo/logo-16.png");
+        let path = [(control, 0, 0)];
+        doc.insert_picture_in_cell_native(
+            0, para, 1, &path, png, 1000, 1000, 1, 1, "png", "그림", None, None,
+        )
+        .unwrap();
+        let steps = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+        let square =
+            format!(r#"{{"treatAsChar":false,"textWrap":"Square","vertRelTo":"{vertical}"}}"#);
+        doc.set_cell_picture_properties_by_path_native(0, para, &steps, 0, &square)
+            .unwrap();
+        if delete {
+            doc.delete_cell_picture_control_by_path_native(0, para, &steps, 0)
+                .unwrap();
+        } else {
+            let last = doc.document().sections[0].paragraphs.len() - 1;
+            doc.relocate_floating_picture_native(0, para, &path, 0, 0, last, 0, &[], 0, 0)
+                .unwrap();
+        }
+        assert_eq!(starts(&doc), typed, "{vertical} {delete}");
+    }
+}
