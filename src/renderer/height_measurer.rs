@@ -2493,6 +2493,8 @@ pub(crate) fn find_measured_table(
 pub struct HeightMeasurer {
     dpi: f64,
     section_column_spacing_hu: std::cell::Cell<Option<i32>>,
+    /// 재는 구역 본문의 글자 방향.
+    body_text_direction: std::cell::Cell<u8>,
     is_hwp3_variant: bool,
     stored_geometry_policy: crate::model::provenance::StoredGeometryPolicy,
     is_native_hwp5: bool,
@@ -2600,6 +2602,7 @@ impl HeightMeasurer {
         Self {
             dpi,
             section_column_spacing_hu: std::cell::Cell::new(None),
+            body_text_direction: std::cell::Cell::new(0),
             is_hwp3_variant: false,
             stored_geometry_policy: Default::default(),
             is_native_hwp5: false,
@@ -2690,6 +2693,10 @@ impl HeightMeasurer {
 
     pub(crate) fn set_section_column_spacing_hu(&self, spacing: i32) {
         self.section_column_spacing_hu.set(Some(spacing));
+    }
+
+    pub(crate) fn set_body_text_direction(&self, direction: u8) {
+        self.body_text_direction.set(direction);
     }
 
     pub(crate) fn with_section_column_spacing_hu(self, spacing: i32) -> Self {
@@ -3211,6 +3218,8 @@ impl HeightMeasurer {
         column_width_px: Option<f64>,
         storage: &S,
     ) -> Result<MeasuredParagraph, S::Error> {
+        // 그리기·쪽 나눔과 같은 전진으로 나눈다.
+        let _direction = styles.text_direction_scope(self.body_text_direction.get());
         // 문단 스타일에서 spacing 조회
         let para_style_id = composed.map(|c| c.para_style_id as usize).unwrap_or(0);
         let para_style = styles.para_styles.get(para_style_id);

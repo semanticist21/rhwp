@@ -428,6 +428,7 @@ impl TypesetEngine {
                 stored_column_top_spacings: st.stored_column_top_spacings.clone(),
                 float_pushed_line_spacings: st.float_pushed_line_spacings.clone(),
                 page_band_flow_starts: st.page_band_flow_starts.clone(),
+                free_cell_table_tops: st.free_cell_table_tops.clone(),
                 paragraph_float_placements: st.paragraph_float_placements.clone(),
                 paragraph_origins: st.paragraph_origins.clone(),
                 computed_paragraphs: st.computed_paragraphs.clone(),

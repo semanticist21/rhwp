@@ -47,6 +47,18 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "고친 사본을 넣는 공통 경로가 글이 바뀐 구역의 원본을 비운다. 문서 스크립트는 구역 원본 밖에 산다.",
     ),
     (
+        "commands/private_objects.rs",
+        "hyperlink_fields_native",
+        Exempt::SessionState,
+        "하이퍼링크 필드를 읽어 목록만 만든다. 걷기와 같은 함수로 훑으려고 가변으로 빌릴 뿐 문서는 바꾸지 않는다.",
+    ),
+    (
+        "commands/private_objects.rs",
+        "remove_hyperlink_fields_native",
+        Exempt::DelegatesTo("install_object_edit"),
+        "고친 사본을 넣는 공통 경로가 표지를 걷은 구역의 원본을 비운다.",
+    ),
+    (
         "queries/form_query.rs",
         "set_combo_box_items_native",
         Exempt::SurgicalRawEdit,

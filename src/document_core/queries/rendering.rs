@@ -6821,6 +6821,7 @@ impl DocumentCore {
             };
 
             measurer.set_section_column_spacing_hu(i32::from(section.section_def.column_spacing));
+            measurer.set_body_text_direction(section.section_def.page_def.body_text_direction);
             // 증분 측정: 이전 측정 데이터가 있으면 문단/표 수준 선택적 캐싱
             let issue2424_measure_started = issue2424_profile_enabled.then(std::time::Instant::now);
             let measured = if viewport.is_some() {
@@ -8568,6 +8569,11 @@ impl DocumentCore {
                     .map_or(0, |section| i32::from(section.section_def.column_spacing)),
             )
             .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay));
+        typesetter.set_body_text_direction(
+            (self.document.sections.get(sec_idx)).map_or(0, |section| {
+                section.section_def.page_def.body_text_direction
+            }),
+        );
         typesetter.apply_section_format_context(
             self.section_render_paragraphs(sec_idx),
             &self.styles,
@@ -11821,6 +11827,7 @@ mod tests {
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
             page_band_flow_starts: Default::default(),
+            free_cell_table_tops: Default::default(),
         };
 
         let h = compute_hwp_used_height(&cc, &paragraphs, 96.0).expect("값이 있어야 함");

@@ -20,7 +20,7 @@ use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
 use crate::model::header_footer::{Footer, Header, HeaderFooterApply};
 use crate::model::paragraph::{ParaMeta, Paragraph};
-use crate::renderer::composer::{reflow_line_segs, restamp_indentation, ParagraphBox};
+use crate::renderer::composer::{reflow_body_line_segs, restamp_indentation, ParagraphBox};
 
 /// HeaderFooterApply → 표시 레이블
 fn apply_label(a: HeaderFooterApply) -> &'static str {
@@ -1327,12 +1327,21 @@ impl DocumentCore {
 
         // 가변 참조로 리플로우 실행
         let dpi = self.dpi;
+        // 세로로 쓰는 머리말·꼬리말은 본문처럼 세워 그린다. 바탕쪽은 가로로 그린다.
+        let section_def = &self.document.sections[section_idx].section_def;
+        let text_direction = if section_def.vertical_header && master_page_slot(apply_to).is_none()
+        {
+            section_def.text_direction
+        } else {
+            0
+        };
         if let Ok(paragraphs) = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to) {
             if let Some(para) = paragraphs.get_mut(hf_para_idx) {
                 // 머리말/꼬리말 본문 상자 — 본문 열과 별개 흐름이므로 미스냅.
-                reflow_line_segs(
+                reflow_body_line_segs(
                     para,
                     ParagraphBox::content_width_px(final_width, dpi),
+                    text_direction,
                     &styles,
                     dpi,
                 );

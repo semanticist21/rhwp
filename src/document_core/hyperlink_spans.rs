@@ -140,6 +140,31 @@ pub(super) fn divide_links(
     Ok(())
 }
 
+/// `gone` 문단을 통째로 들어내기 전에, 그 안에서 시작하거나 끝나는 링크를 남는 문단까지로 줄인다.
+pub(crate) fn shorten_links_around(
+    list: &mut [Paragraph],
+    gone: std::ops::Range<usize>,
+) -> Result<(), HwpError> {
+    let cut = |span: &LinkSpan| gone.contains(&span.first) != gone.contains(&span.last);
+    while let Some(span) = link_spans(list).into_iter().find(cut) {
+        let (start, end) = if gone.contains(&span.last) {
+            let before = gone.start - 1;
+            let end = (before, list[before].text.chars().count());
+            ((span.first, span.start), end)
+        } else {
+            ((gone.end, 0), (span.last, span.end))
+        };
+        let Some(field) = span.field(list).cloned() else {
+            break;
+        };
+        span.remove_marks(list);
+        if start < end {
+            wrap_field_slots(list, start, end, false, field)?;
+        }
+    }
+    Ok(())
+}
+
 /// 끝 표지까지 있는 여러 문단 링크를 끝 문단 차례로 준다.
 pub(crate) fn link_spans(list: &[Paragraph]) -> Vec<LinkSpan> {
     field_spans(list, is_hyperlink)

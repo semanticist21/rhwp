@@ -399,6 +399,8 @@ pub struct TypesetEngine {
     table_call: std::cell::RefCell<Option<section::table_slice::TableCall>>,
     dpi: f64,
     section_column_spacing_hu: std::cell::Cell<Option<i32>>,
+    /// 구역 본문의 글자 방향. 문단 줄을 그리기와 같은 전진으로 나누는 데 쓴다.
+    body_text_direction: std::cell::Cell<u8>,
     /// HWP 저장 때 분리된 HWPX 구역 끝의 별지 양식은 원본 본문 아래끝을 기준으로 한다.
     split_overlay_body_bottom: Option<f64>,
     /// [#2403] 현재 조판 입력의 레이아웃 호환 프로파일 — typeset 진입 시 set.
@@ -3929,6 +3931,7 @@ impl TypesetEngine {
             dpi,
             profile: std::cell::Cell::new(Default::default()),
             section_column_spacing_hu: std::cell::Cell::new(None),
+            body_text_direction: std::cell::Cell::new(0),
             split_overlay_body_bottom: None,
             uniform_filler_ladder: std::cell::Cell::new(false),
             float_carve_evidence: std::cell::RefCell::new(Vec::new()),
@@ -3951,6 +3954,10 @@ impl TypesetEngine {
     pub(crate) fn with_section_column_spacing_hu(self, spacing: i32) -> Self {
         self.section_column_spacing_hu.set(Some(spacing));
         self
+    }
+
+    pub(crate) fn set_body_text_direction(&self, direction: u8) {
+        self.body_text_direction.set(direction);
     }
 
     /// 단 정의가 바뀌는 자리의 간격으로 쓸 구역 단 사이 간격(HWPUNIT). HWP5·HWPX 밖은 모른다.
@@ -4452,6 +4459,9 @@ impl TypesetEngine {
         known_square_band: bool,
         storage: &S,
     ) -> Result<FormattedParagraph, S::Error> {
+        // 그리기(`LayoutEngine::build_columns`)와 같은 전진으로 나눠야 줄 수가 같다. 다르면 쪽 나눔이 세지 않은
+        // 줄이 어느 쪽에도 그려지지 않는다.
+        let _direction = styles.text_direction_scope(self.body_text_direction.get());
         let context = paragraph::context::ParagraphFormatContext::new(
             self.dpi,
             &self.profile,
@@ -9404,6 +9414,7 @@ mod tests {
                 paragraph_float_placements: Default::default(),
                 float_pushed_line_spacings: Default::default(),
                 page_band_flow_starts: Default::default(),
+                free_cell_table_tops: Default::default(),
             }],
             active_header: None,
             active_footer: None,

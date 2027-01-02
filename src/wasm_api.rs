@@ -12147,6 +12147,24 @@ impl HwpDocument {
             .map_err(Into::into)
     }
 
+    /// 문서의 모든 하이퍼링크 필드 `[{command,area?,section,master?,para,path,control,shown,locked}]`. 끝 표지를 잃거나 글이 없는 링크와 묶음 안
+    /// 글상자의 링크도 든다. 배열 차례가 `removeHyperlinkFields`가 받는 번호다.
+    #[wasm_bindgen(js_name = getHyperlinkFields)]
+    pub fn get_hyperlink_fields(&mut self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.core.hyperlink_fields_native())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// `[번호, …]`의 하이퍼링크 필드를 끝 표지와 함께 걷는다. 글은 남긴다.
+    #[wasm_bindgen(js_name = removeHyperlinkFields)]
+    pub fn remove_hyperlink_fields(&mut self, indices: &str) -> Result<(), JsValue> {
+        let indices: Vec<usize> =
+            serde_json::from_str(indices).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.core
+            .remove_hyperlink_fields_native(&indices)
+            .map_err(Into::into)
+    }
+
     /// 문서의 개인 정보 보호 필드 수.
     #[wasm_bindgen(js_name = privateInfoCount)]
     pub fn private_info_count(&self) -> usize {

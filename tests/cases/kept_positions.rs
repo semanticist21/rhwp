@@ -685,6 +685,30 @@ fn a_position_in_a_blank_paragraph_stays_before_a_paragraph_added_after_it() {
     }
 }
 
+/// 합치기를 되돌리면 뒤 문단이 제 끝을 되찾는다. 앞 문단이 비었거나 표만 들었어도 같다.
+#[test]
+fn undoing_a_merge_of_blank_paragraphs_gives_each_its_own_end() {
+    for table in [false, true] {
+        let mut core = body_with(&["앞", "", "", "뒤"]);
+        if table {
+            core.create_table_native(0, 1, 0, 1, 1).unwrap();
+        }
+        let first = (core.document().sections[0].paragraphs.iter())
+            .position(|para| para.text.is_empty())
+            .unwrap();
+        let next = first + 1;
+        assert!(core.document().sections[0].paragraphs[next].text.is_empty());
+        let id = capture(&mut core, &body(), &[(next, 0)]);
+        let merged = ok(&core.merge_paragraph_native(0, next).unwrap());
+        let meta = serde_json::from_value(merged["removedParaMeta"].clone()).unwrap();
+        let at = number(&merged, "charOffset");
+        core.split_paragraph_native(0, first, at, Some(meta))
+            .unwrap();
+        let back = resolve(&mut core, &body(), id);
+        assert_eq!(back, [((next, 0), "kept".to_owned())], "표 {table}");
+    }
+}
+
 #[test]
 fn positions_inside_every_area_follow_their_host_through_body_edits() {
     for (mut core, area) in areas().into_iter().skip(1) {

@@ -1391,6 +1391,8 @@ pub struct ColumnContent {
     /// [#8753] 어울림 표 옆 차선에서 흡수 문단 뒤를 잇는 문단의 시작도 같은 계약이다.
     /// 측정(typeset)이 확정하고 배치(layout)가 그 문단의 시작으로 소비한다.
     pub page_band_flow_starts: std::collections::HashMap<usize, f64>,
+    /// 칸을 떠난 자리차지 표가 줄을 민 문단의 밀기 전 위끝(단 상대 px). 떠난 표는 여기에 그린다.
+    pub free_cell_table_tops: std::collections::HashMap<usize, f64>,
     /// #6812: 텍스트와 TAC 표가 공유하는 확정 줄 결과(단 상대 좌표).
     pub inline_flow_plans: std::collections::HashMap<usize, super::inline_flow::InlineFlowPlan>,
     /// #6812: 분할기에서 확정한 단 기준 TAC 배치. 그림 paint 순서와 무관하다.
@@ -1439,7 +1441,7 @@ pub struct ColumnContent {
     /// render tree 에 쪽 밖 줄이 남아 `overflow_cell_baseline` 래칫에 계상된다.
     pub overlay_cuts: Vec<(usize, usize, OverlayCut)>,
 }
-crate::storage::clone_fields!(ColumnContent, {paragraph_origins, computed_paragraphs, host_compositions, stored_paragraph_flow_ends, stored_column_top_spacings, paragraph_float_placements, float_pushed_line_spacings, page_band_flow_starts, inline_flow_plans, inline_placements, column_index, start_height, endnote_flow, items, zone_layout, zone_y_offset, wrap_around_paras, used_height, wrap_anchors, overlay_continuations, overlay_cuts});
+crate::storage::clone_fields!(ColumnContent, {paragraph_origins, computed_paragraphs, host_compositions, stored_paragraph_flow_ends, stored_column_top_spacings, paragraph_float_placements, float_pushed_line_spacings, page_band_flow_starts, free_cell_table_tops, inline_flow_plans, inline_placements, column_index, start_height, endnote_flow, items, zone_layout, zone_y_offset, wrap_around_paras, used_height, wrap_anchors, overlay_continuations, overlay_cuts});
 
 /// 장식 표의 앵커 쪽 내용 소유와 마지막 행의 물리 높이.
 #[derive(Debug, Clone)]
@@ -2314,6 +2316,11 @@ impl PaginationResult {
                             .map(|(&pi, &start)| {
                                 ((pi as i64 + offset as i64).max(0) as usize, start)
                             })
+                            .collect(),
+                        free_cell_table_tops: cc
+                            .free_cell_table_tops
+                            .iter()
+                            .map(|(&pi, &top)| ((pi as i64 + offset as i64).max(0) as usize, top))
                             .collect(),
                         zone_layout: cc.zone_layout.clone(),
                         zone_y_offset: cc.zone_y_offset,

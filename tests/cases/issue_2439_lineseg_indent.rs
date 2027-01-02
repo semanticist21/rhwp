@@ -159,6 +159,7 @@ fn lineseg_indent_tree(
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
             page_band_flow_starts: Default::default(),
+            free_cell_table_tops: Default::default(),
         }],
         active_header: None,
         active_footer: None,

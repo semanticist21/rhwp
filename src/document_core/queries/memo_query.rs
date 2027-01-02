@@ -784,9 +784,9 @@ pub(crate) fn prune_incomplete_memos(paragraphs: &mut [Paragraph]) -> Result<(),
     Ok(())
 }
 
-/// 여러 문단을 지울 때 함께 사라질 기준 글의 양쪽 표지를 걷는다. 일부만 지우면 통째로
+/// 여러 문단을 지울 때 글이 모두 사라질 메모와 하이퍼링크의 양쪽 표지를 걷는다. 일부만 지우면 통째로
 /// 사라질 중간 문단의 표지를 합칠 두 문단의 경계로 옮긴다. 개체 번호를 수집하기 전에 부른다.
-pub(crate) fn prepare_memo_merge(
+pub(crate) fn prepare_mark_merge(
     paragraphs: &mut [Paragraph],
     first: usize,
     last: usize,
@@ -802,7 +802,7 @@ pub(crate) fn prepare_memo_merge(
     let mut ends = Vec::new();
     let offset = |point: FieldPoint| if logical { point.logical } else { point.text };
     for index in 0..last {
-        for (ci, field, anchor) in memo_anchors(paragraphs, index) {
+        for (ci, field, anchor) in field_anchors(paragraphs, index, moves_with_text) {
             let Some(end) = anchor.end else {
                 continue;
             };
@@ -812,13 +812,10 @@ pub(crate) fn prepare_memo_merge(
             let from = (index, offset(anchor.start));
             let to = (end.paragraph, offset(end));
             if (first, offsets.0) <= from && to <= (last, offsets.1) {
-                if index == first {
-                    remove_begins.push(ci);
-                }
-                if end.paragraph == last {
-                    remove_ends.insert(field.field_id);
-                }
+                remove_begins.push((index, ci));
+                remove_ends.insert((end.paragraph, field.field_id));
             } else if index > first {
+                remove_begins.push((index, ci));
                 begins.push((
                     field.clone(),
                     paragraphs[index]
@@ -828,6 +825,7 @@ pub(crate) fn prepare_memo_merge(
                         .flatten(),
                 ));
             } else if end.paragraph < last {
+                remove_ends.insert((end.paragraph, field.field_id));
                 if let Some(marker) = paragraphs[end.paragraph]
                     .orphan_field_ends
                     .iter()
@@ -841,10 +839,16 @@ pub(crate) fn prepare_memo_merge(
             }
         }
     }
-    let para = &mut paragraphs[first];
-    for ci in remove_begins.into_iter().rev() {
-        para.remove_unclosed_field_begin(ci);
+    for (index, ci) in remove_begins.into_iter().rev() {
+        paragraphs[index].remove_unclosed_field_begin(ci);
     }
+    for (index, id) in remove_ends {
+        let ends = &paragraphs[index].orphan_field_ends;
+        if let Some(end) = ends.iter().position(|end| end.begin_id_ref == id) {
+            paragraphs[index].remove_orphan_field_end(end);
+        }
+    }
+    let para = &mut paragraphs[first];
     for (field, data) in begins {
         para.align_ctrl_data_records();
         para.controls.push(Control::Field(field));
@@ -854,11 +858,6 @@ pub(crate) fn prepare_memo_merge(
         para.invalidate_layout_inputs();
     }
     let para = &mut paragraphs[last];
-    for i in (0..para.orphan_field_ends.len()).rev() {
-        if remove_ends.contains(&para.orphan_field_ends[i].begin_id_ref) {
-            para.remove_orphan_field_end(i);
-        }
-    }
     if !ends.is_empty() {
         let units = 8 * ends.len() as u32;
         para.open_stream(0, units);
@@ -1058,9 +1057,10 @@ fn unsupported_id(field: &Field, section_index: usize, control_idx: usize, ordin
 }
 
 /// 시작과 끝 모두 같은 문단 목록에서 찾는다. 표 칸이면 안쪽 문단 번호를 쓴다.
-fn memo_anchors(
+fn field_anchors(
     paragraphs: &[Paragraph],
     index: usize,
+    wanted: fn(&Field) -> bool,
 ) -> impl Iterator<Item = (usize, &Field, FieldAnchor)> {
     let para = &paragraphs[index];
     let mut positions = None;
@@ -1071,7 +1071,7 @@ fn memo_anchors(
             let Control::Field(field) = control else {
                 return None;
             };
-            if !field.is_memo() {
+            if !wanted(field) {
                 return None;
             }
             let anchor = field_anchor(paragraphs, index, ci, field, || {
@@ -1083,6 +1083,18 @@ fn memo_anchors(
             });
             Some((ci, field, anchor))
         })
+}
+
+fn memo_anchors(
+    paragraphs: &[Paragraph],
+    index: usize,
+) -> impl Iterator<Item = (usize, &Field, FieldAnchor)> {
+    field_anchors(paragraphs, index, Field::is_memo)
+}
+
+/// 여러 문단을 한 번에 지울 때 일부만 지우면 남은 글에 이어지고 모두 지우면 함께 사라지는 필드.
+fn moves_with_text(field: &Field) -> bool {
+    field.is_memo() || field.field_type == FieldType::Hyperlink
 }
 
 fn hits_in_paragraph(

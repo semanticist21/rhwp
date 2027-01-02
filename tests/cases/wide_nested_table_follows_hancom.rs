@@ -5,10 +5,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
+use rhwp::model::control::Control;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
 /// 안쪽 표의 세로줄 자리, 가로줄이 보이는 오른쪽 끝, 바깥 표와 안쪽 표의 윗줄 자리(HWPUNIT).
-fn inner_table(core: &DocumentCore) -> (Vec<f64>, f64, [f64; 2]) {
+fn inner_table(core: &DocumentCore, page: u32) -> (Vec<f64>, f64, [f64; 2]) {
     fn walk(node: &RenderNode, tables: usize, clip: f64, out: &mut (Vec<f64>, f64, [f64; 2])) {
         let (mut tables, mut clip) = (tables, clip);
         match &node.node_type {
@@ -34,7 +35,7 @@ fn inner_table(core: &DocumentCore) -> (Vec<f64>, f64, [f64; 2]) {
     }
     let mut out = (Vec::new(), 0.0, [0.0; 2]);
     walk(
-        &core.build_page_render_tree(0).unwrap().root,
+        &core.build_page_render_tree(page).unwrap().root,
         0,
         f64::MAX,
         &mut out,
@@ -93,7 +94,7 @@ fn a_nested_table_wider_than_its_cell_keeps_its_width_and_is_cut_at_the_cell() {
         );
         let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
         let mut check = |when: &str, core: &DocumentCore| {
-            let (found, visible, top) = inner_table(core);
+            let (found, visible, top) = inner_table(core, 0);
             if found.len() != lines.len()
                 || found.iter().zip(lines).any(|(a, b)| (a - b).abs() > 40.0)
                 || (visible - end).abs() > 40.0
@@ -192,12 +193,168 @@ fn a_free_nested_table_keeps_pushing_the_outer_table_after_an_edit() {
             &DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap(),
         ),
     ] {
-        let (.., tops) = inner_table(core);
+        let (.., tops) = inner_table(core, 0);
         assert!(
             (tops[0] - 16416.0).abs() < 40.0 && (tops[1] - 13251.0).abs() < 40.0,
             "{when}: {tops:?}"
         );
     }
+}
+
+/// 그린 차례대로 표의 (왼쪽, 위, 아래), 글의 (내용, 위, 아래)(HWPUNIT). `only_header`는 머리말만 본다.
+type Drawn = (Vec<[f64; 3]>, Vec<(String, f64, f64)>);
+fn drawn(core: &DocumentCore, page: u32, only_header: bool) -> Drawn {
+    fn walk(node: &RenderNode, inside: bool, out: &mut Drawn) {
+        let inside = inside || matches!(node.node_type, RenderNodeType::Header);
+        let (top, bottom) = (node.bbox.y * 75.0, (node.bbox.y + node.bbox.height) * 75.0);
+        match &node.node_type {
+            RenderNodeType::Table(_) if inside => out.0.push([node.bbox.x * 75.0, top, bottom]),
+            RenderNodeType::TextRun(run) if inside => out.1.push((run.text.clone(), top, bottom)),
+            _ => {}
+        }
+        for child in &node.children {
+            walk(child, inside, out);
+        }
+    }
+    let mut out = (Vec::new(), Vec::new());
+    let tree = core.build_page_render_tree(page).unwrap();
+    walk(&tree.root, !only_header, &mut out);
+    out
+}
+
+fn free_table_document() -> (DocumentCore, usize) {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/wide_nested_table/free-150-0-0.hwpx"
+    ))
+    .unwrap();
+    let core = DocumentCore::from_bytes(&bytes).unwrap();
+    let para = (core.document().sections[0].paragraphs.iter())
+        .position(|para| !para.controls.is_empty() && para.text != "TOP")
+        .unwrap();
+    (core, para)
+}
+
+fn with_reopened(core: &DocumentCore, mut check: impl FnMut(&str, &DocumentCore)) {
+    check("고친 뒤", core);
+    for (format, bytes) in [
+        ("HWP", core.export_hwp_native().unwrap()),
+        ("HWPX", core.export_hwpx_native().unwrap()),
+    ] {
+        check(format, &DocumentCore::from_bytes(&bytes).unwrap());
+    }
+}
+
+/// 바깥 표 앞에 글이 있어도 칸을 떠난 표는 문단 위끝에 남고, 글과 바깥 표가 함께 그 아래로 내려간다.
+#[test]
+fn a_free_nested_table_does_not_cover_text_typed_before_the_outer_table() {
+    for text in ["가", "바깥 표 앞에 친 글"] {
+        let (mut core, para) = free_table_document();
+        core.insert_text_native(0, para, 0, text).unwrap();
+        with_reopened(&core, |when, core| {
+            let (tables, texts) = drawn(core, 0, false);
+            let (outer, inner) = (tables[0], tables[1]);
+            let typed = texts.iter().find(|run| run.0.contains(text)).unwrap();
+            assert!(
+                (inner[1] - 11651.0).abs() < 40.0
+                    && typed.1 > inner[2] - 40.0
+                    && outer[1] > inner[2] - 40.0,
+                "{text} {when}: 안쪽 {inner:?}, 바깥 {outer:?}, 글 {typed:?}"
+            );
+        });
+    }
+}
+
+/// 바깥 표가 다음 쪽으로 넘어가면 떠난 표도 그 쪽 위끝으로 가고 바깥 표를 다시 민다.
+#[test]
+fn a_free_nested_table_pushes_the_outer_table_on_the_next_page() {
+    let (mut core, para) = free_table_document();
+    let next_page = (0..60).find(|_| {
+        core.split_paragraph_native(0, 0, 0, None).unwrap();
+        drawn(&core, 0, false).0.is_empty()
+    });
+    assert!(next_page.is_some() && para > 0);
+    with_reopened(&core, |when, core| {
+        let (.., tops) = inner_table(core, 1);
+        assert!(
+            (tops[0] - 13216.0).abs() < 40.0 && (tops[1] - 10051.0).abs() < 40.0,
+            "{when}: {tops:?}"
+        );
+    });
+}
+
+/// 머리말은 떠난 표로 줄을 밀지 않는다. 떠난 표를 위로 올려 앞의 글을 덮지 않는다.
+#[test]
+fn a_free_nested_table_in_a_header_does_not_cover_the_header_text() {
+    let (mut core, para) = free_table_document();
+    core.create_header_footer_native(0, true, 0).unwrap();
+    core.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리말 글")
+        .unwrap();
+    let host = core.document().sections[0].paragraphs[para].clone();
+    (core.document_mut().sections[0].paragraphs.iter_mut())
+        .flat_map(|para| &mut para.controls)
+        .find_map(|control| match control {
+            Control::Header(header) => Some(header),
+            _ => None,
+        })
+        .unwrap()
+        .paragraphs
+        .push(host);
+    let core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    let (tables, texts) = drawn(&core, 0, true);
+    let text = texts.iter().find(|run| run.0.contains("머리말")).unwrap();
+    assert_eq!(tables.len(), 2);
+    assert!(
+        tables.iter().all(|table| table[1] > text.2 - 40.0),
+        "{tables:?} {text:?}"
+    );
+}
+
+/// 한컴이 바꿔 저장한 HWP3 표와 붙인 표는 모두 `flowWithText=1`이다. 떠 있게 바꿔도 칸 안에 남는다.
+#[test]
+fn hwp3_and_pasted_tables_stay_in_their_cell_when_they_start_floating() {
+    let first_table = |core: &DocumentCore, para: usize, path: &[(usize, usize, usize)]| {
+        let mut cell = &core.document().sections[0].paragraphs[para];
+        for &(control, index, inner) in path {
+            let Control::Table(table) = &cell.controls[control] else {
+                panic!("{path:?}에 표가 없다");
+            };
+            cell = &table.cells[index].paragraphs[inner];
+        }
+        (cell.controls.iter().enumerate()).find_map(|(index, control)| match control {
+            Control::Table(table) => Some((index, table.common.flow_with_text)),
+            _ => None,
+        })
+    };
+
+    let bytes = std::fs::read("samples/issue1892_hwp3_drawing_group_roundtrip.hwp").unwrap();
+    let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+    let (index, flow) = first_table(&core, 2, &[(3, 55, 3)]).unwrap();
+    assert!(flow);
+    assert_eq!(core.page_count(), 2);
+    let path = [(3, 55, 3), (index, 0, 0)];
+    core.set_table_properties_by_path_native(0, 2, &path, r#"{"treatAsChar":false}"#)
+        .unwrap();
+    assert_eq!(core.page_count(), 2);
+
+    let (mut core, para) = free_table_document();
+    let html = "<table><tr><td>붙인 표</td></tr></table>";
+    core.paste_html_in_cell_by_path_native(0, para, &[(0, 1, 0)], 0, html)
+        .unwrap();
+    let (at, index, flow) = (0..)
+        .find_map(|at| first_table(&core, para, &[(0, 1, at)]).map(|(i, flow)| (at, i, flow)))
+        .unwrap();
+    assert!(flow);
+    let path = [(0, 1, at), (index, 0, 0)];
+    let floating = r#"{"treatAsChar":false,"vertRelTo":"Para"}"#;
+    core.set_table_properties_by_path_native(0, para, &path, floating)
+        .unwrap();
+    let (tables, texts) = drawn(&core, 0, false);
+    let pasted = texts.iter().find(|run| run.0.contains("붙인")).unwrap();
+    assert!(
+        pasted.1 > tables[0][1] && pasted.2 < tables[0][2],
+        "{tables:?} {pasted:?}"
+    );
 }
 
 /// 견본 3·4쪽의 너비 48308인 안쪽 표를 너비 47487인 칸에서 줄이지 않고 칸의 테두리에서 자른다.

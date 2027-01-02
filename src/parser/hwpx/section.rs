@@ -191,15 +191,7 @@ fn link_orphan_field_ends_in_control(control: &mut Control) {
                 link_orphan_field_ends_recursive(&mut caption.paragraphs);
             }
         }
-        Control::Shape(shape) => {
-            if let Some(tb) = crate::document_core::helpers::get_textbox_from_shape_mut(shape) {
-                link_orphan_field_ends_recursive(&mut tb.paragraphs);
-            }
-            if let Some(caption) = crate::document_core::helpers::get_caption_from_shape_mut(shape)
-            {
-                link_orphan_field_ends_recursive(&mut caption.paragraphs);
-            }
-        }
+        Control::Shape(shape) => link_orphan_field_ends_in_shape(shape),
         Control::Picture(pic) => {
             if let Some(caption) = pic.caption.as_mut() {
                 link_orphan_field_ends_recursive(&mut caption.paragraphs);
@@ -216,6 +208,22 @@ fn link_orphan_field_ends_in_control(control: &mut Control) {
         Control::Footer(f) => link_orphan_field_ends_recursive(&mut f.paragraphs),
         Control::HiddenComment(hc) => link_orphan_field_ends_recursive(&mut hc.paragraphs),
         _ => {}
+    }
+}
+
+/// 도형의 글상자와 캡션. 묶음은 안쪽 개체까지 본다.
+fn link_orphan_field_ends_in_shape(shape: &mut ShapeObject) {
+    if let Some(tb) = crate::document_core::helpers::get_textbox_from_shape_mut(shape) {
+        link_orphan_field_ends_recursive(&mut tb.paragraphs);
+    }
+    if let Some(caption) = crate::document_core::helpers::get_caption_from_shape_mut(shape) {
+        link_orphan_field_ends_recursive(&mut caption.paragraphs);
+    }
+    if let ShapeObject::Group(group) = shape {
+        group
+            .children
+            .iter_mut()
+            .for_each(link_orphan_field_ends_in_shape);
     }
 }
 
@@ -350,6 +358,8 @@ pub fn parse_hwpx_master_page(xml: &str) -> Result<MasterPage, HwpxError> {
         }
         buf.clear();
     }
+
+    link_orphan_field_ends_recursive(&mut master_page.paragraphs);
 
     if master_page.text_width > 0 || master_page.text_height > 0 {
         master_page.raw_list_header = build_hwpx_master_page_list_header(&master_page);

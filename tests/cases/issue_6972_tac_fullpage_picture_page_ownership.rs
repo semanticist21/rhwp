@@ -118,6 +118,7 @@ fn page_with_paragraph_fragment(start_line: usize, end_line: usize) -> PageConte
             paragraph_float_placements: Default::default(),
             float_pushed_line_spacings: Default::default(),
             page_band_flow_starts: Default::default(),
+            free_cell_table_tops: Default::default(),
         }],
         active_header: None,
         active_footer: None,

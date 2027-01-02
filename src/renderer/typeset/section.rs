@@ -344,6 +344,7 @@ impl TypesetEngine {
 
         let layout =
             PageLayoutInfo::from_page_def_with_storage(page_def, column_def, self.dpi, storage)?;
+        self.set_body_text_direction(layout.body_text_direction);
         // [#2403] 소스분기 프로파일 — 엔진(Cell)과 state 에 한 번에 배선.
         // 저장 구역과 맞는 HWP3 자연 쪽 경계를 되살렸다면 그 줄 위치도 파서가
         // 누적한 값이다. 한컴이 다시 저장한 HWP5의 원본 좌표와 구별한다.
@@ -987,9 +988,7 @@ impl TypesetEngine {
                 *self.table_call.borrow_mut() =
                     Some(table_slice::TableCall::Capture(para_idx, *control));
             }
-            if has_table {
-                st.register_free_cell_table_band(para_idx, para, flow_start);
-            }
+            st.register_free_cell_table_band(para_idx, para, flow_start);
             let native_hwp5_footnote_break = self.place_paragraph_flow_with_storage(
                 st,
                 para_idx,
@@ -1004,6 +1003,7 @@ impl TypesetEngine {
                 issue2424_prof,
                 storage,
             )?;
+            st.finish_free_cell_table_band();
 
             // [#2243] 표를 품은 문단도 줄이 모두 rhwp가 계산한 줄이면 저장 사다리를 끊는다
             // (편집으로 넣은 표 문단). 글 문단은 기준을 세울 때 같은 판정을 기록한다.

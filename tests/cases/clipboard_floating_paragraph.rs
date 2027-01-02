@@ -1001,7 +1001,8 @@ fn inline_companion_default_placement_stays_the_same_in_both_saved_formats() {
             common(&result.document().sections[0].paragraphs[para].controls[index]).unwrap();
         assert!(value.treat_as_char);
         assert_eq!(value.vert_rel_to, VertRelTo::Page);
-        assert!(!value.flow_with_text);
+        // 한컴이 붙여 저장한 표는 모두 flowWithText=1이다.
+        assert!(value.flow_with_text);
         assert_eq!(value.horz_rel_to, HorzRelTo::Para);
         assert_eq!(value.text_wrap, TextWrap::TopAndBottom);
         assert_eq!((value.width, value.height), (3001, 2503));
