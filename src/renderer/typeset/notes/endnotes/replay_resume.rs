@@ -299,6 +299,7 @@ impl ReplayInputs {
             paragraph_float_placements,
             float_pushed_line_spacings,
             page_band_flow_starts,
+            free_cell_table_tops,
             inline_flow_plans,
             inline_placements,
             column_index,
@@ -321,7 +322,7 @@ impl ReplayInputs {
              {paragraph_origins:?}|{computed_paragraphs:?}|{host_compositions:?}|\
              {stored_paragraph_flow_ends:?}|{stored_column_top_spacings:?}|\
              {paragraph_float_placements:?}|{float_pushed_line_spacings:?}|\
-             {page_band_flow_starts:?}|{inline_flow_plans:?}|\
+             {page_band_flow_starts:?}|{free_cell_table_tops:?}|{inline_flow_plans:?}|\
              {page:?}|{col_area:?}|{settings:?}"
         );
         ReplayInputs {

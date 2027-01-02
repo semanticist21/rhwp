@@ -4433,13 +4433,9 @@ impl LayoutEngine {
                 column: (col_area.x, col_area.width),
                 margins: (host_margin_left, host_margin_right),
                 table_y: y_start,
-                para_y: Some(self.free_cell_table_host_top(
-                    table,
-                    col_area,
-                    para_y.unwrap_or_else(|| {
-                        y_start - hwpunit_to_px(i32::from(table.outer_margin_top), self.dpi)
-                    }),
-                )),
+                para_y: self.free_cell_table_top.get().or(para_y).or_else(|| {
+                    Some(y_start - hwpunit_to_px(i32::from(table.outer_margin_top), self.dpi))
+                }),
             },
         );
         self.layout_table_with_wrapper_margin(

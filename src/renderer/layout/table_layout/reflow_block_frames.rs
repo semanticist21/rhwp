@@ -302,21 +302,6 @@ impl LayoutEngine {
         })
     }
 
-    /// 칸을 떠난 표가 바깥 표의 줄을 밀기 전의 문단 위끝. 떠난 표는 여기에 놓인다.
-    pub(in crate::renderer::layout) fn free_cell_table_host_top(
-        &self,
-        outer: &Table,
-        column: &LayoutRect,
-        line_top: f64,
-    ) -> f64 {
-        let push = crate::renderer::float_placement::free_cell_table_push(outer, self.dpi);
-        if push > 0.0 {
-            (line_top - push).max(column.y)
-        } else {
-            line_top
-        }
-    }
-
     /// 칸 틀을 벗어난 개체의 왼쪽 위. 표를 둔 바깥 문단과 단을 기준으로 한다.
     pub(in crate::renderer::layout) fn cell_object_host_origin(
         &self,

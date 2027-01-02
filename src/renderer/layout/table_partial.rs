@@ -7673,7 +7673,8 @@ cell_y + pad_top + match cell.vertical_align {
                 column: (col_area.x, col_area.width),
                 margins: (host_margin_left, host_margin_right),
                 table_y: y_start,
-                para_y: (!is_continuation).then_some(y_start),
+                para_y: (!is_continuation)
+                    .then(|| self.free_cell_table_top.get().unwrap_or(y_start)),
             },
         );
 

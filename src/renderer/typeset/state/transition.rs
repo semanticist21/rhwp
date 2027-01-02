@@ -71,6 +71,8 @@ impl TypesetState {
                 routed_band_ladder: None,
                 page_anchored_bands: Vec::new(),
                 page_band_flow_starts: std::collections::HashMap::new(),
+                free_cell_table_band: None,
+                free_cell_table_tops: std::collections::HashMap::new(),
                 unstored_square_boxes: Vec::new(),
                 no_overlap_boxes: Vec::new(),
                 next_page_no_overlap_boxes: Vec::new(),
@@ -910,14 +912,31 @@ impl TypesetState {
                 _ => None,
             })
             .fold(0.0, f64::max);
+        self.data.free_cell_table_band = None;
         if height > 0.0 {
             let top = if (self.data.pages.len(), self.data.current_column) == (start.0, start.1) {
                 start.2
             } else {
                 self.data.current_height
             };
-            self.push_page_anchored_band(para_index, top, top + height);
+            self.push_free_cell_table_band(para_index, top, height);
+            // 민 줄이 빈 단에도 들어가지 않으면 새 단에서 밀지 않는다.
+            let line = (para.line_segs.first()).map_or(0, |line| line.line_height);
+            let fits = height + crate::renderer::hwpunit_to_px(line, self.data.layout.dpi)
+                <= self.base_available_height();
+            self.data.free_cell_table_band = fits.then_some((para_index, height));
         }
+    }
+
+    /// 떠난 표는 `top`에 그리고 문단의 줄은 그 아래에서 시작한다.
+    fn push_free_cell_table_band(&mut self, para_index: usize, top: f64, height: f64) {
+        self.push_page_anchored_band(para_index, top, top + height);
+        self.data.free_cell_table_tops.insert(para_index, top);
+    }
+
+    /// 문단을 다 놓았다. 뒤 문단이 단을 넘어도 이 문단의 떠난 표는 다시 밀지 않는다.
+    pub(in crate::renderer::typeset) fn finish_free_cell_table_band(&mut self) {
+        self.data.free_cell_table_band = None;
     }
 
     /// 한컴처럼 표를 놓은 문단에 속하는 칸 개체의 자리차지 구간은 표 뒤의 본문에도 적용한다.
@@ -1296,6 +1315,7 @@ impl TypesetState {
             paragraph_float_placements: std::mem::take(&mut self.data.paragraph_float_placements),
             float_pushed_line_spacings: std::mem::take(&mut self.data.float_pushed_line_spacings),
             page_band_flow_starts: std::mem::take(&mut self.data.page_band_flow_starts),
+            free_cell_table_tops: std::mem::take(&mut self.data.free_cell_table_tops),
         };
         if let Some(page) = self.data.pages.last_mut() {
             storage.push(&mut page.column_contents, col_content)?;
@@ -1424,6 +1444,7 @@ impl TypesetState {
             paragraph_float_placements: std::mem::take(&mut self.data.paragraph_float_placements),
             float_pushed_line_spacings: std::mem::take(&mut self.data.float_pushed_line_spacings),
             page_band_flow_starts: std::mem::take(&mut self.data.page_band_flow_starts),
+            free_cell_table_tops: std::mem::take(&mut self.data.free_cell_table_tops),
         };
         if let Some(page) = self.data.pages.last_mut() {
             storage.push(&mut page.column_contents, col_content)?;
@@ -1665,11 +1686,16 @@ impl TypesetState {
                 self.data.endnote_para_sources.last()
             );
         }
+        // 줄을 하나도 놓지 못하고 단을 넘는 문단은 칸을 떠난 표와 함께 넘어간다.
+        let free_cell_table_band = self.data.free_cell_table_band.filter(|(para_index, _)| {
+            !(self.data.current_items.iter()).any(|item| item.para_index() == *para_index)
+        });
         self.flush_column_with_storage(storage)?;
         self.data.visible_float_exclusions.clear();
         self.data.routed_block_band = None;
         self.data.routed_band_ladder = None;
         self.data.page_anchored_bands.clear();
+        self.data.free_cell_table_tops.clear();
         if self.data.current_column + 1 < self.data.col_count {
             self.data.current_column += 1;
             self.select_footnote_frame();
@@ -1707,6 +1733,10 @@ impl TypesetState {
             }
         } else {
             self.push_new_page_with_storage(storage)?;
+        }
+        if let Some((para_index, height)) = free_cell_table_band {
+            self.push_free_cell_table_band(para_index, self.data.current_height, height);
+            self.apply_visible_float_exclusions(0.0, Some(para_index));
         }
         Ok(())
     }
@@ -1898,6 +1928,7 @@ impl TypesetState {
         self.data.routed_block_band = None;
         self.data.routed_band_ladder = None;
         self.data.page_anchored_bands.clear();
+        self.data.free_cell_table_tops.clear();
         self.reset_vpos_cursor();
     }
 

@@ -1013,6 +1013,8 @@ impl DocumentCore {
             // 아래에서 이 값으로 HWP 헤더 비트를 만들어 두 형식이 같은 배치를 읽는다.
             common: crate::model::shape::CommonObjAttr {
                 treat_as_char: true,
+                // 한컴에 붙여 저장한 표는 모두 flowWithText=1이다. 끄면 떠 있게 바꾼 안쪽 표가 칸을 떠난다.
+                flow_with_text: true,
                 text_wrap: crate::model::shape::TextWrap::TopAndBottom,
                 vert_rel_to: crate::model::shape::VertRelTo::Page,
                 horz_rel_to: crate::model::shape::HorzRelTo::Para,
