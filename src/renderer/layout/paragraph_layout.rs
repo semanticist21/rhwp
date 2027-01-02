@@ -7423,7 +7423,7 @@ impl LayoutEngine {
                     // 편집에 밀려 다음 쪽으로 넘어온 문단의 vpos는 앞 쪽 좌표라 이 단의
                     // 위끝에서 재면 안 된다. 흐름 y에 둔다.
                     if p.stored_text_partition_dirty
-                        || (p.stored_flow_shifted && self.column_keeps_previous_vpos_axis.get())
+                        || (p.flow_moved() && self.column_keeps_previous_vpos_axis.get())
                     {
                         return None;
                     }

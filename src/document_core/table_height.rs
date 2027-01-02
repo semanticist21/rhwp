@@ -18,11 +18,12 @@ use super::tac_host_rows::{
 use super::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::{LineSeg, Paragraph};
-use crate::model::shape::{Caption, CaptionDirection, ShapeObject};
+use crate::model::shape::{Caption, CaptionDirection, ShapeObject, TextWrap, VertRelTo};
 use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::cell_object_box::ObjectBox;
 use crate::renderer::composer::{
-    caption_height_px_in_context, inline_control_occupied_size_hwp, reflow_line_segs,
+    caption_height_px_in_context, inline_control_occupied_size_hwp, paragraph_flow_end,
+    reflow_line_segs,
 };
 use crate::renderer::layout::control_line_seg_index;
 use crate::renderer::layout::table_layout::COMPLETE_ROW_BLANK_TAIL_ABSORB_HU;
@@ -323,37 +324,67 @@ impl DocumentCore {
         let (inline, square) = (table.common.treat_as_char, is_page_square(&table.common));
         // 저장 줄이 없는 문단은 조판이 표 높이로 줄을 다시 짠다. 아래 저장 줄만 옮긴다.
         let unlined = inline && para_has_no_stored_line_segs(&paragraphs[para_idx]);
-        let moved = if square {
-            self.shift_below_page_square(section_idx, para_idx, control_idx, old, new)
-        } else if unlined {
-            Vec::new()
-        } else if inline {
-            set_height(&mut paragraphs[para_idx], control_idx, new);
+        let next = (para_idx + 1..paragraphs.len())
+            .find_map(|at| Some((at, paragraphs[at].line_segs.first()?.vertical_pos)));
+        // 아래로 내려 둔 표 위의 빈자리에 다음 문단이 있으면 그 문단은 표를 따라가지 않는다.
+        let host = &paragraphs[para_idx];
+        let page_start =
+            |first: i32| (host.line_segs.first()).is_some_and(|line| first < line.vertical_pos);
+        let pushed = next.is_some_and(|(_, first)| {
+            page_start(first)
+                || pushing_bottom(host, control_idx).is_some_and(|bottom| first >= bottom)
+        });
+        let bottom = |para: &Paragraph| {
+            let table = pushing_bottom(para, control_idx).filter(|_| pushed);
+            Some(paragraph_flow_end(para)?.max(table.unwrap_or(i32::MIN)))
+        };
+        let before = bottom(host);
+        if square {
+            self.shift_below_page_square(section_idx, para_idx, control_idx, old, new);
+        }
+        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+        let own = &mut paragraphs[para_idx..=para_idx];
+        let moved = if inline && !unlined {
+            set_height(&mut own[0], control_idx, new);
             let settle = Settle {
                 styles: &self.styles,
                 dpi: self.dpi,
                 hwp3,
             };
-            settle.host_line(paragraphs, para_idx, control_idx, Flow::Body)
+            !settle.host_line(own, 0, control_idx).is_empty()
         } else {
-            move_block_below(paragraphs, para_idx, control_idx, old.into(), new.into())
+            let moved = !inline
+                && !square
+                && !move_block_below(own, 0, control_idx, old.into(), new.into()).is_empty();
+            set_height(&mut own[0], control_idx, new);
+            moved
         };
-        set_height(
-            &mut self.document.sections[section_idx].paragraphs[para_idx],
-            control_idx,
-            new,
-        );
-        if unlined && old != new {
+        let after = bottom(&own[0]);
+        if unlined {
             self.shift_below_unlined_host(section_idx, (para_idx, control_idx), (old, new));
+        } else if let Some(((next, _), (above, below))) = next.zip(before.zip(after)) {
+            self.flow_below(section_idx, next, above, below - above);
         }
-        if old == new && moved.is_empty() {
-            return;
-        }
-        self.recompose_paragraph(section_idx, para_idx);
-        for index in moved {
-            self.mark_paragraph_dirty(section_idx, index);
+        if old != new || moved {
+            self.recompose_paragraph(section_idx, para_idx);
         }
     }
+}
+
+/// 문단 기준으로 놓여 글을 아래로 미는 그 표의 아래 끝.
+fn pushing_bottom(para: &Paragraph, control: usize) -> Option<i32> {
+    let Control::Table(table) = para.controls.get(control)? else {
+        return None;
+    };
+    let common = &table.common;
+    if common.treat_as_char
+        || common.text_wrap != TextWrap::TopAndBottom
+        || common.vert_rel_to != VertRelTo::Para
+    {
+        return None;
+    }
+    let top = (para.line_segs.first()?.vertical_pos).saturating_add(common.vertical_offset as i32);
+    Some(top.saturating_add(common.height as i32))
 }
 
 impl Settle<'_> {
@@ -505,7 +536,7 @@ impl Settle<'_> {
         }
         set_height(&mut paragraphs[para], control, new);
         let mut moved = if inline {
-            self.host_line(paragraphs, para, control, Flow::Nested)
+            self.host_line(paragraphs, para, control)
         } else {
             let host = &mut paragraphs[..=para];
             move_block_below(host, para, control, old.into(), new.into())
@@ -526,18 +557,12 @@ impl Settle<'_> {
     }
 
     /// 표가 놓인 줄을 그 줄의 가장 큰 개체에 맞추고 아래 줄을 옮긴다. 줄이 바뀐 문단들을 돌려준다.
-    fn host_line(
-        &self,
-        paragraphs: &mut [Paragraph],
-        para: usize,
-        control: usize,
-        flow: Flow,
-    ) -> Vec<usize> {
+    fn host_line(&self, paragraphs: &mut [Paragraph], para: usize, control: usize) -> Vec<usize> {
         let host = &paragraphs[para];
         let resized = control_line_seg_index(host, control)
             .and_then(|row| Some((row, self.line_height(host, row)?)));
         resized.map_or_else(Vec::new, |(row, height)| {
-            resize_host_line(paragraphs, para, row, height, flow)
+            resize_host_line(paragraphs, para, row, height)
         })
     }
 

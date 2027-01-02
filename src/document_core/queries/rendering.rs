@@ -6277,8 +6277,7 @@ impl DocumentCore {
         let field_breaks =
             vec![std::collections::HashSet::new(); self.document.sections.len().max(1)];
         self.settle_body_page_fields(&field_breaks);
-        // 옛 쪽 첫 문단을 앞 문단에 이었으면 그 줄로 다시 나눈다.
-        if self.join_moved_page_starts().is_some() || self.defer_split_cell_bands() {
+        if self.defer_split_cell_bands() {
             self.paginate();
         }
         let completed_page_count = self.pagination[section_index].pages.len() as u32;
@@ -7273,23 +7272,6 @@ impl DocumentCore {
             );
         }
 
-        // 옛 쪽 첫 문단을 앞 문단에 이었으면 그 줄로 다시 나눈다.
-        if let Some(first) = self.join_moved_page_starts() {
-            if let Some((state, _)) = viewport.as_mut() {
-                state.section = state.section.min(first);
-                state.active = None;
-                state.pending_restart = None;
-                state.checkpoints.truncate(state.section);
-                state.started = false;
-                for result in self.pagination.iter_mut().skip(state.section) {
-                    result.pages.clear();
-                }
-                self.dirty_sections[state.section..].fill(true);
-                self.measured_sections.truncate(state.section);
-            } else {
-                return self.paginate_pass_with_storage(force_breaks, storage);
-            }
-        }
         // 그림 띠와 함께 다음 쪽으로 넘어간 칸 앵커를 한컴 저장 꼴로 바꿨으면 그 줄로 다시 나눈다.
         if self.defer_split_cell_bands() {
             return self.paginate_pass_with_storage(force_breaks, storage);

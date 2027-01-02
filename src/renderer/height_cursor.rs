@@ -1607,7 +1607,7 @@ impl HeightCursor {
                 && crate::renderer::composer::stored_first_tac_line(prev_para).is_some();
             // 표 여럿을 나란히 놓은 문단은 마지막 줄의 줄간격까지 쓰고 끝난다(`SharedRows::placement`). 저장 위치가
             // 쪽 맨 앞에서 되감기지 않은 쪽에서는 역산이 이 간격을 한 번 더 더한다. 편집이 옮긴 글 문단 뒤도 같다.
-            let moved = (paragraphs.get(item_para)).is_some_and(|para| para.stored_flow_shifted);
+            let moved = (paragraphs.get(item_para)).is_some_and(|para| para.flow_moved());
             let prev_shares_tables = prev_para.text.is_empty()
                 && prev_para.controls.len() > 1
                 && (prev_para.controls.iter())

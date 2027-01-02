@@ -238,11 +238,7 @@ pub struct Paragraph {
     /// splitting starts a continuation, and width reflow discards the old frames.
     #[serde(skip_serializing)]
     pub cell_vpos_reset: Option<bool>,
-    /// 글자처럼 취급 표의 높이 변화로 편집이 옮긴 저장 줄 흐름. 저장할 때 이 문단이 새 쪽
-    /// 맨 앞이면 저장 사본에만 쪽 원점 vpos를 적는다. 직렬화하지 않는다.
-    #[serde(skip_serializing)]
-    pub stored_flow_shifted: bool,
-    /// 글 편집이 밀기 전의 원본 첫 줄 위치. 제자리로 돌아오면 새 쪽 시작으로 쓰지 않는다.
+    /// 위 편집이 옮기기 전의 원본 첫 줄 위치. 제자리로 돌아오면 옮긴 문단이 아니다(`flow_moved`).
     #[serde(skip)]
     pub before_edit_top: Option<i32>,
     /// 편집이 본문 바닥을 넘겨 흐름에 이은 이 문단의 저장 쪽 좌표. 같은 이동을 되돌리는
@@ -1202,6 +1198,14 @@ impl Paragraph {
     #[inline]
     pub fn stored_text_partition_is_dirty(&self) -> bool {
         self.stored_text_partition_dirty
+    }
+
+    /// 위 편집이 이 문단의 저장 줄을 옮겼는가. 옮긴 줄은 저장 당시의 쪽 경계를 말해 주지 않는다. 저장할 때 이 문단이
+    /// 새 쪽 맨 앞이면 저장 사본에만 쪽 원점 vpos를 적는다.
+    pub(crate) fn flow_moved(&self) -> bool {
+        self.before_edit_top
+            .zip(self.line_segs.first())
+            .is_some_and(|(top, line)| top != line.vertical_pos)
     }
 
     /// Replace stored rows and their validity state at one owner boundary.
@@ -3344,7 +3348,6 @@ impl Paragraph {
             // 새 줄은 본문 축을 이어 붙인 저장 줄이 아니다.
             layout_rebased_body_axis: false,
             // 갈라진 문단은 앞 문단의 새 저장 줄에 이어 계산된다.
-            stored_flow_shifted: false,
             before_edit_top: None,
             flowed_stored_origin: None,
             cell_lines_edited: false,

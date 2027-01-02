@@ -96,7 +96,7 @@ pub(super) fn inspect(
         && !strict_after_empty_host_float
         && forced_page_break_line.is_none()
         && para.controls.is_empty()
-        && !para.stored_flow_shifted
+        && !para.flow_moved()
         && para_has_visible_text(para)
         && !para.stored_text_partition_is_dirty()
         && para.line_segs.len() == 1

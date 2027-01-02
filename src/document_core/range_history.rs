@@ -263,7 +263,7 @@ struct InlineFrame {
 struct StoredRow {
     lines: Vec<LineSeg>,
     source: Option<Vec<i32>>,
-    shifted: bool,
+    top: Option<i32>,
 }
 
 impl InlineFrame {
@@ -290,7 +290,7 @@ impl InlineFrame {
             .map(|p| StoredRow {
                 lines: p.line_segs.clone(),
                 source: p.source_line_seg_vertical_pos.clone(),
-                shifted: p.stored_flow_shifted,
+                top: p.before_edit_top,
             })
             .collect();
         Some(Self { heights, rows })
@@ -316,7 +316,7 @@ impl InlineFrame {
         for (p, row) in body.iter_mut().zip(&self.rows) {
             p.line_segs.clone_from(&row.lines);
             p.source_line_seg_vertical_pos.clone_from(&row.source);
-            p.stored_flow_shifted = row.shifted;
+            p.before_edit_top = row.top;
         }
     }
 

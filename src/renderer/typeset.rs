@@ -2892,7 +2892,7 @@ fn paragraph_saved_vpos_reset_starts_new_page_after(
     is_hwp3_variant: bool,
 ) -> bool {
     // 편집으로 옮긴 문단의 끝은 저장 당시 쪽의 끝이 아니다.
-    if current_para.stored_flow_shifted || para_is_page_bottom_fixed_table_anchor(next_para) {
+    if current_para.flow_moved() || para_is_page_bottom_fixed_table_anchor(next_para) {
         return false;
     }
 
@@ -2954,7 +2954,7 @@ pub(in crate::renderer::typeset) fn stored_vpos_overflow_defers_paragraph(
     dpi: f64,
 ) -> bool {
     // 앞 표가 자라 엔진이 옮긴 자리는 한컴이 적은 쪽 경계가 아니다.
-    if para.stored_flow_shifted {
+    if para.flow_moved() {
         return false;
     }
     let first_stored = |p: &Paragraph| {
