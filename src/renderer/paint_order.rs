@@ -3,8 +3,10 @@
 //! 문서/조판 tree의 자식 순서는 유지한다. paint 소비자만 같은 단에서 흐름을 먼저,
 //! 앵커를 원본 z-order와 문서 주소 순으로 소비하며 소유 clip을 넘어 이동하지 않는다.
 
-use super::render_tree::{doc_path_for_node, DocPath, RenderNode, RenderNodeType};
+use super::render_tree::{doc_path_for_node, DocPath, NodeId, RenderNode, RenderNodeType};
 use crate::model::shape::TextWrap;
+use crate::paint::replay_order::render_layer_replay_plane;
+use std::collections::HashMap;
 
 pub(crate) enum Children<'a> {
     Document(std::slice::Iter<'a, RenderNode>),
@@ -73,6 +75,49 @@ fn key(node: &RenderNode) -> (u8, i32, DocPath) {
             Vec::new()
         },
     )
+}
+
+/// 그리는 차례. 큰 쪽이 위에 보인다: 가장 바깥 개체의 차례, 재생 평면, 쪽 안 순번.
+pub(crate) type PaintRank = ((u8, i32, DocPath), u8, usize);
+
+/// 쪽에 그린 표마다 그리는 차례. 겹친 표 가운데 위에 보이는 표를 고를 때 쓴다.
+pub(crate) fn table_ranks(root: &RenderNode) -> HashMap<NodeId, PaintRank> {
+    fn walk(
+        node: &RenderNode,
+        outer: Option<&(u8, i32, DocPath)>,
+        plane: u8,
+        ranks: &mut HashMap<NodeId, PaintRank>,
+    ) {
+        let is_table = matches!(node.node_type, RenderNodeType::Table(_));
+        let plane = match node.layer {
+            Some(layer) => render_layer_replay_plane(Some(layer)) as u8,
+            None => plane,
+        };
+        let own = (outer.is_none() && (is_table || node.layer.is_some())).then(|| key(node));
+        let outer = outer.or(own.as_ref());
+        if let Some(outer) = outer.filter(|_| is_table) {
+            ranks.insert(node.id, (outer.clone(), plane, ranks.len()));
+        }
+        for child in children(node) {
+            walk(child, outer, plane, ranks);
+        }
+    }
+    let mut ranks = HashMap::new();
+    walk(
+        root,
+        None,
+        render_layer_replay_plane(None) as u8,
+        &mut ranks,
+    );
+    ranks
+}
+
+/// 위에 그린 자식부터.
+pub(crate) fn topmost_first(node: &RenderNode) -> Vec<&RenderNode> {
+    let mut ordered: Vec<_> = children(node).collect();
+    ordered.sort_by_key(|child| render_layer_replay_plane(child.layer) as u8);
+    ordered.reverse();
+    ordered
 }
 
 pub(crate) fn children(node: &RenderNode) -> Children<'_> {

@@ -2965,6 +2965,53 @@ impl DocumentCore {
             };
             (section, (!path.is_empty()).then_some(ctx))
         });
+        // 겹친 표는 위에 그린 표가 받는다. 누른 칸 가운데 맨 위 칸을 품지도, 그 안에 들지도 않은 칸은 가려졌으므로
+        // 그 칸의 글과 개체를 빼고 고른다. 경로를 받았으면 그 경로가 든 칸이 맨 위다. 이어진 칸의 공통 괘선은 같은 표라 가르지 않는다.
+        let pressed: Vec<&CellBboxInfo> = cell_bboxes
+            .iter()
+            .filter(|cb| x >= cb.x && x <= cb.x + cb.w && y >= cb.y && y <= cb.y + cb.h)
+            .filter(|cb| cb.cell_context.is_some())
+            .collect();
+        let mut covered_cells: Vec<(usize, CellContext)> = Vec::new();
+        if pressed.iter().any(|cb| cb.table_id != pressed[0].table_id) {
+            let ranks = crate::renderer::paint_order::table_ranks(&tree.root);
+            if let Some(top) = pressed.iter().max_by_key(|cb| {
+                let asked = within.as_ref().is_some_and(|(section, within)| {
+                    *section == cb.section_index
+                        && within
+                            .as_ref()
+                            .zip(cb.cell_context.as_ref())
+                            .is_some_and(|(within, cell)| holds(cell, within))
+                });
+                (asked, cb.table_id.and_then(|id| ranks.get(&id)))
+            }) {
+                covered_cells = pressed
+                    .iter()
+                    .filter(|cb| cb.table_id != top.table_id)
+                    .filter_map(|cb| {
+                        Some((cb, cb.cell_context.as_ref()?, top.cell_context.as_ref()?))
+                    })
+                    .filter(|(cb, ctx, top_ctx)| {
+                        cb.section_index != top.section_index
+                            || !(holds(ctx, top_ctx) || holds(top_ctx, ctx))
+                    })
+                    .map(|(cb, ctx, _)| (cb.section_index, ctx.clone()))
+                    .collect();
+            }
+        }
+        let covered = |section: usize, ctx: Option<&CellContext>| {
+            ctx.is_some_and(|ctx| {
+                covered_cells
+                    .iter()
+                    .any(|(at, cell)| *at == section && holds(cell, ctx))
+            })
+        };
+        if !covered_cells.is_empty() {
+            runs.retain(|run| !covered(run.section_index, run.cell_context.as_ref()));
+            guide_runs.retain(|run| !covered(run.section_index, run.cell_context.as_ref()));
+            cell_bboxes.retain(|cb| !covered(cb.section_index, cb.cell_context.as_ref()));
+            textbox_bboxes.retain(|tb| !covered(tb.section_index, Some(&tb.context)));
+        }
         let pressed_cells: Vec<(usize, CellContext)> = cell_bboxes
             .iter()
             .filter(|cb| x >= cb.x && x <= cb.x + cb.w && y >= cb.y && y <= cb.y + cb.h)
@@ -3204,6 +3251,26 @@ impl DocumentCore {
         // 클릭 시 해당 Shape의 텍스트 위치(char_offset)를 반환
         for (key, &(sx, sy)) in tree.inline_shape_positions() {
             let (si, pi, ci, ref cell_path) = *key;
+            if !covered_cells.is_empty() {
+                let ctx = CellContext {
+                    in_textbox: false,
+                    parent_para_index: pi,
+                    path: cell_path
+                        .iter()
+                        .map(
+                            |&(control_index, cell_index, cell_para_index)| CellPathEntry {
+                                control_index,
+                                cell_index,
+                                cell_para_index,
+                                text_direction: 0,
+                            },
+                        )
+                        .collect(),
+                };
+                if covered(si, Some(&ctx)) {
+                    continue;
+                }
+            }
             // [Task #1151 v4] 셀 안 inline picture/shape 도 hit-test 진입.
             // cell_path 가 있으면 셀 안 paragraph 에서 control 을 조회, 없으면 outer
             // paragraph 에서 조회 (기존 본문 path).
@@ -6538,7 +6605,8 @@ impl DocumentCore {
         fn find_cell(node: &RenderNode, x: f64, y: f64, nested: bool) -> Option<Hit<'_>> {
             // 표를 담은 캡션의 빈 줄과 실제 칸이 겹친다. 칸을 누르지 않았을 때만 캡션 줄을 쓴다.
             let mut caption_hit = None;
-            for child in &node.children {
+            // 겹친 표는 위에 그린 표가 받는다.
+            for child in crate::renderer::paint_order::topmost_first(node) {
                 // 캡션 줄의 글자 런은 셀 문맥 [(표 컨트롤, 65534, 캡션 문단)]을 갖는다.
                 if !nested
                     && caption_hit.is_none()
