@@ -7856,10 +7856,12 @@ impl DocumentCore {
 
     /// 글 없이 글자처럼 둔 개체만 있는 주석 문단에서 캐럿이 닿은 개체 가장자리. 그런 문단은 글줄을 그리지
     /// 않거나(표) 개체 앞에만 그려, 글 런으로는 캐럿 자리를 알 수 없다. `path`는 주석 번호가 든 문단까지의 셀 경로다.
+    /// 미주의 수식은 호스트 문단 대신 미주를 그린 가상 문단 `render_para`의 주소로 그린다.
     fn note_object_caret(
         &self,
         root: &crate::renderer::render_tree::RenderNode,
         (section_idx, host): (usize, usize),
+        render_para: usize,
         path: &[(usize, usize, usize)],
         note_control: usize,
         note_para_idx: usize,
@@ -7906,6 +7908,10 @@ impl DocumentCore {
             Control::Table(table) => {
                 address.extend([index as u32, 0, 0]);
                 (table.outer_margin_top, table.outer_margin_bottom)
+            }
+            Control::Equation(_) => {
+                address[1] = render_para as u32;
+                (0, 0)
             }
             _ => (0, 0),
         };
@@ -8305,6 +8311,7 @@ impl DocumentCore {
                         self.note_object_caret(
                             root,
                             (section_idx, para_idx),
+                            virtual_para_idx,
                             &[],
                             control_idx,
                             note_para_idx,
@@ -8377,6 +8384,7 @@ impl DocumentCore {
                 self.note_object_caret(
                     root,
                     (section_idx, parent_para_idx),
+                    virtual_para_idx,
                     path,
                     control_idx,
                     note_para_idx,
@@ -8528,6 +8536,7 @@ impl DocumentCore {
             self.note_object_caret(
                 &tree.root,
                 (page.section_index, host),
+                host,
                 &path,
                 control,
                 fn_para_idx,

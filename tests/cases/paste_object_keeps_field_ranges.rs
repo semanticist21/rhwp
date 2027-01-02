@@ -371,4 +371,48 @@ fn enter_inside_an_empty_field_stays_inside_it_in_every_area() {
         panic!("표")
     };
     halves(&table.cells[0].paragraphs, "표 칸");
+
+    let mut core = blank();
+    core.insert_footnote_native(0, 0, 0).unwrap();
+    let note = core.document().sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .position(|c| matches!(c, Control::Footnote(_)))
+        .unwrap();
+    let path = [(note, 0, 0)];
+    core.insert_click_here_field_at_by_path(0, 0, &path, 0, "안내", "", "주석", true)
+        .unwrap();
+    assert!(core.set_active_field_by_path(0, 0, &path, 0));
+    core.split_paragraph_in_footnote_native(0, 0, note, 0, 0, None)
+        .unwrap();
+    let Control::Footnote(note) = &core.document().sections[0].paragraphs[0].controls[note] else {
+        unreachable!()
+    };
+    let paras = &note.paragraphs;
+    assert_eq!(
+        (
+            paras[0].orphan_field_ends.len(),
+            paras[1].orphan_field_ends.len()
+        ),
+        (0, 1),
+        "각주"
+    );
+
+    let mut core = blank();
+    core.create_header_footer_native(0, true, 0).unwrap();
+    let info: serde_json::Value =
+        serde_json::from_str(&core.get_header_footer_native(0, true, 0).unwrap()).unwrap();
+    let host = info["paraIndex"].as_u64().unwrap() as usize;
+    let header = info["controlIndex"].as_u64().unwrap() as usize;
+    let path = [(header, 0, 0)];
+    core.insert_click_here_field_at_by_path(0, host, &path, 0, "안내", "", "머리말", true)
+        .unwrap();
+    assert!(core.set_active_field_by_path(0, host, &path, 0));
+    core.split_paragraph_in_header_footer_native(0, true, 0, 0, 0, None)
+        .unwrap();
+    let Control::Header(header) = &core.document().sections[0].paragraphs[host].controls[header]
+    else {
+        unreachable!()
+    };
+    halves(&header.paragraphs, "머리말");
 }

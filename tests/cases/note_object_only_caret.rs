@@ -140,8 +140,13 @@ fn a_note_paragraph_with_only_an_equation_has_a_caret_behind_it() {
         let equation = object(&doc, true);
         let before = caret(&doc, endnote, &path, control, 0);
         let after = caret(&doc, endnote, &path, control, 1);
-        near(before.0, equation.x, &what);
-        near(after.0, equation.x + equation.width, &what);
+        // 수식은 바깥 여백(0.75px)만큼 글줄 자리에서 떨어져 그린다.
+        for (caret, edge) in [
+            (before.0, equation.x),
+            (after.0, equation.x + equation.width),
+        ] {
+            assert!((caret - edge).abs() < 1.0, "{what}: {caret} / {edge}");
+        }
         near(before.1, after.1, &what);
         near(before.2, after.2, &what);
     }
