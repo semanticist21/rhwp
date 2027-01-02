@@ -1165,15 +1165,14 @@ fn spacing_before_the_text_below_a_pasted_table_is_not_added_to_the_table() {
 fn a_split_table_pushed_by_a_pasted_table_reopens_where_it_was() {
     let lines: Vec<String> = (0..30).map(|line| format!("k{line}.")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    for inline in [false, true] {
+    for (rows, at) in [(40, 20), (60, 10), (40, 0)] {
         let mut core = with_lines(&lines);
-        core.paste_html_native(0, 20, 0, &long(40)).expect("first");
-        if inline {
-            let (host, control) = table_control(&core);
-            core.set_table_properties_native(0, host, control, r#"{"treatAsChar":true}"#)
-                .expect("inline");
+        core.paste_html_native(0, at, 0, &long(rows))
+            .expect("first");
+        // 저장한 문서의 표는 붙인 표로 보지 않는다.
+        for (format, mut core) in reopened(&core) {
+            core.paste_html_native(0, 0, 1, &long(4)).expect("second");
+            assert_reopens_the_same(&core, &format!("{rows}행 {at}번째 줄 {format}"));
         }
-        core.paste_html_native(0, 3, 0, &long(4)).expect("second");
-        assert_reopens_the_same(&core, &format!("글자처럼 {inline}"));
     }
 }
