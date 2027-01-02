@@ -544,7 +544,7 @@ fn split_formula_edit_and_unwrap_preserve_surrounding_text() {
             assert!(paras.iter().all(|p| p.orphan_field_ends.is_empty()));
         } else {
             assert!(doc
-                .set_table_cell_formula(0, pi, ci, 2, "=C1", "%g")
+                .set_table_cell_formula(0, pi, ci, 2, "=A1+", "%g")
                 .is_err());
             assert_eq!(cell(&doc, "C1").1, "앞1");
             doc.set_table_cell_formula(0, pi, ci, 2, "=A1-B1", "%g")

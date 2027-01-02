@@ -161,12 +161,13 @@ fn tokenize_with_spans(input: &str) -> Vec<(Token, Range<usize>)> {
                     let valid_col = col == "?" || col.chars().all(|c| c.is_ascii_alphabetic());
                     if valid_col && (rest.chars().all(|c| c.is_ascii_digit()) || rest == "?") {
                         // 행은 1부터 시작한다 (mydocs/plans/archives/task_370.md).
-                        // 명시적 0행은 와일드카드와 혼동하지 않고 함수 이름 경로로 넘긴다.
+                        // 명시적 0행은 와일드카드와 구분해 0으로 둔다. 셀이 없는 주소라 넣을 때는 거절하고,
+                        // 저장된 식을 다시 계산할 때는 없는 셀로 센다.
                         let row = if rest == "?" {
                             Some(WILDCARD_ROW)
                         } else {
                             match rest.parse::<u32>() {
-                                Ok(0 | WILDCARD_ROW) => None,
+                                Ok(WILDCARD_ROW) => None,
                                 Ok(n) => Some(n),
                                 Err(_) => None,
                             }
