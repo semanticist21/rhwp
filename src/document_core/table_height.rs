@@ -128,13 +128,20 @@ pub(crate) fn states_first_piece(table: &Table) -> bool {
             > i64::from(table.common.height) + i64::from(COMPLETE_ROW_BLANK_TAIL_ABSORB_HU)
 }
 
-/// 적힌 높이가 쪽 끝을 넘는 행을 자르는 표인가. 첫 쪽 조각의 높이를 적어 둔 표와, 저장하면 그렇게 적힐 편집한 표다.
-pub(crate) fn cuts_rows_at_page_end(table: &Table) -> bool {
+/// 글 아래 빈 자리가 쪽 끝을 넘는 행을 거기서 자르는가. 첫 쪽 조각의 높이를 적어 둔 표와, 저장하면 그렇게 적힐 편집한
+/// 표가 그렇다. 글로 꽉 찬 행은 줄에서 나뉘고 다음 쪽에는 남은 글의 높이만 놓인다(한컴 2024: 50줄 82682짜리 행은 남은
+/// 18903을, 79682짜리 행은 남은 열 줄 15682를 놓는다).
+pub(crate) fn cuts_blank_rest_at_page_end(table: &Table, row: usize) -> bool {
     let edited = table.loaded_frame.is_none()
         && states_heights(table)
         && !table.common.treat_as_char
         && table.layout_page_break() == TablePageBreak::RowBreak;
-    edited || states_first_piece(table)
+    if !edited && !states_first_piece(table) {
+        return false;
+    }
+    let cells = || (table.cells.iter()).filter(|cell| usize::from(cell.row) == row);
+    let declared = cells().map(|cell| i64::from(cell.height)).max();
+    declared > cells().map(|cell| content_height(table, cell)).max()
 }
 
 fn px(height: i64, dpi: f64) -> f64 {
@@ -186,21 +193,24 @@ fn sum(table: &Table, rows: &[i64]) -> i64 {
     rows.iter().sum::<i64>() + i64::from(table.cell_spacing) * (i64::from(table.row_count) + 1)
 }
 
-/// 칸 높이(cellSz)와 내용에 필요한 높이 가운데 큰 값. 세로쓰기 칸의 글줄은 옆으로 늘어서므로 칸 높이만 센다.
+/// 칸 높이(cellSz)와 내용에 필요한 높이 가운데 큰 값.
 pub(crate) fn cell_height(table: &Table, cell: &Cell) -> i64 {
-    let declared = i64::from(cell.height);
+    content_height(table, cell).max(cell.height.into())
+}
+
+/// 안 여백까지 내용에 필요한 높이. 세로쓰기 칸의 글줄은 옆으로 늘어서므로 세지 않는다.
+fn content_height(table: &Table, cell: &Cell) -> i64 {
     if cell.text_direction != 0 {
-        return declared;
+        return 0;
     }
     let padding = padding(table, cell);
-    let need = content_bottom(
+    content_bottom(
         &cell.paragraphs,
         inner_width(table, cell),
         cuts_cells(table),
         |_, _, _, _| {},
     ) + i64::from(padding.top)
-        + i64::from(padding.bottom);
-    declared.max(need)
+        + i64::from(padding.bottom)
 }
 
 /// 칸의 안 여백. 음수 여백도 적힌 대로 센다.

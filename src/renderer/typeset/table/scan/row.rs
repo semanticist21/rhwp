@@ -320,7 +320,7 @@ pub(in crate::renderer::typeset) fn declared_row_exceeds_page(
             let declared = declared_row_height_px(table, row, dpi);
             declared > fresh_budget + 0.5
                 || (declared > rest || rest == f64::MAX)
-                    && crate::document_core::table_height::cuts_rows_at_page_end(table)
+                    && crate::document_core::table_height::cuts_blank_rest_at_page_end(table, row)
         }
 }
 
