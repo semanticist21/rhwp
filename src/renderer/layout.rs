@@ -12765,12 +12765,17 @@ impl LayoutEngine {
                 item,
                 PageItem::FullParagraph { .. } | PageItem::PartialParagraph { start_line: 0, .. }
             ) {
-                let previous_is_partial_table = item_ordinal
-                    .checked_sub(1)
-                    .and_then(|index| col_content.items.get(index))
-                    .is_some_and(|previous| {
-                        matches!(previous, PageItem::PartialTable { para_index, .. } if *para_index < item_para)
-                    });
+                let previous_item =
+                    (item_ordinal.checked_sub(1)).and_then(|index| col_content.items.get(index));
+                let previous_is_partial_table = previous_item.is_some_and(|previous| {
+                    matches!(previous, PageItem::PartialTable { para_index, .. } if *para_index < item_para)
+                })
+                    // 저장 줄 없는 문단의 표 조각 뒤 앞 간격은 조판이 확정해 두었다.
+                    && crate::renderer::float_placement::computed_fragment_host(
+                        previous_item,
+                        paragraphs,
+                    )
+                    .is_none();
                 let spacing_before = styles
                     .para_styles
                     .get(paragraphs[item_para].para_shape_id as usize)

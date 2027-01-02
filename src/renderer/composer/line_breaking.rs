@@ -10317,6 +10317,21 @@ fn pasted_table_box(para: &Paragraph) -> i32 {
     tables.fold(0, i32::saturating_add)
 }
 
+/// 앞 문단의 끝과 다음 글 사이에 둘 간격. 글 없이 붙여 띄운 표만 든 문단에서 한컴은 간격을 줄 아래에서 재고, 표가 그보다
+/// 낮게 끝나면 간격 없이 표 바로 아래에 잇는다(`pr-1674` 223째 문단: 표 상자 22927, 앞 간격 1000 → 22927,
+/// `labor-townhall-table-opened-page`: 표 상자 3296, 줄 2400, 앞 간격 1500 → 3900).
+fn gap_below(above: &Paragraph, gap: i32) -> i32 {
+    let Some(line) = above.line_segs.last() else {
+        return gap;
+    };
+    if !above.text.is_empty() || pasted_table_box(above) == 0 {
+        return gap;
+    }
+    let line_end = line_flow_end(line, above.controls.is_empty());
+    let end = paragraph_flow_end(above).unwrap_or(line_end);
+    line_end.saturating_add(gap).saturating_sub(end).max(0)
+}
+
 /// 글줄 없이 붙여 띄운 표만 든 문단에 잇는 동안만 둘 빈 줄. 한컴은 표가 이 줄보다 낮으면 줄 아래에서 다음 글을 잇는다.
 fn unlined_host_line(para: &Paragraph, styles: &ResolvedStyleSet, dpi: f64) -> LineSeg {
     let mut empty = Paragraph {
@@ -10356,7 +10371,9 @@ pub(crate) fn recalculate_section_vpos_with_start(
         style.map_or(0, |style| px_to_hwpunit(side(style), dpi))
     };
     let gap = |above: &Paragraph, below: &Paragraph| {
-        spacing(above, |style| style.spacing_after) + spacing(below, |style| style.spacing_before)
+        let gap = spacing(above, |style| style.spacing_after)
+            + spacing(below, |style| style.spacing_before);
+        gap_below(above, gap)
     };
     let fresh =
         |index: usize| (ignore_reset_range.as_ref()).is_some_and(|range| range.contains(&index));
@@ -10459,7 +10476,10 @@ fn recalculate_lined_section_vpos(
         px_to_hwpunit(spacing_after + spacing_before, dpi)
     };
     let boundary_gap = |prev: &Paragraph, curr: &Paragraph| {
-        boundary_gap_for_shapes(prev.para_shape_id, curr.para_shape_id)
+        gap_below(
+            prev,
+            boundary_gap_for_shapes(prev.para_shape_id, curr.para_shape_id),
+        )
     };
 
     let seg_end = paragraph_flow_end;

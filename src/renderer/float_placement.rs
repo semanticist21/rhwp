@@ -12310,6 +12310,27 @@ pub(crate) fn stored_float_box_end(host: &Paragraph, table: &Table) -> Option<i3
     i32::try_from(box_end).ok()
 }
 
+/// 바로 앞 항목이 이어받기 표의 끝 조각이고 그 문단에 저장 줄이 없으면 그 문단. 뒤 문단의 앞 간격은 조판이 이 조각에서 확정한다.
+pub(crate) fn computed_fragment_host<'a>(
+    previous: Option<&crate::renderer::pagination::PageItem>,
+    paragraphs: &'a [Paragraph],
+) -> Option<&'a Paragraph> {
+    let crate::renderer::pagination::PageItem::PartialTable {
+        para_index,
+        control_index,
+        is_continuation: true,
+        ..
+    } = previous?
+    else {
+        return None;
+    };
+    let host = paragraphs.get(*para_index)?;
+    let Control::Table(table) = host.controls.get(*control_index)? else {
+        return None;
+    };
+    computed_fragment_host_uses_column_origin(host, table).then_some(host)
+}
+
 /// 저장 줄 없이 재조판한 host의 이어받기 표는 현재 단 위끝을 앞 간격의 원점으로 쓴다.
 /// 공백 글줄과 TAC 형제는 첫 조각에서 이미 소비됐으므로 끝 조각 뒤에서 원점을 다시 열지 않는다.
 /// 가시 본문·실제 저장 줄·둘 이상의 흐름 개체·음수 오프셋은 기존 원점 계약을 유지한다.

@@ -1,28 +1,14 @@
 //! 계산 표의 이어받기 뒤 앞 간격을 현재 단의 한 결과로 확정한다.
 
 use super::metrics::FormattedParagraph;
-use crate::model::{control::Control, paragraph::Paragraph};
-use crate::renderer::{pagination::PageItem, typeset::TypesetState};
+use crate::model::paragraph::Paragraph;
+use crate::renderer::typeset::TypesetState;
 
 fn computed_fragment_host<'a>(
     st: &TypesetState,
     paragraphs: &'a [Paragraph],
 ) -> Option<&'a Paragraph> {
-    let PageItem::PartialTable {
-        para_index,
-        control_index,
-        is_continuation: true,
-        ..
-    } = st.current_items.last()?
-    else {
-        return None;
-    };
-    let host = paragraphs.get(*para_index)?;
-    let Control::Table(table) = host.controls.get(*control_index)? else {
-        return None;
-    };
-    crate::renderer::float_placement::computed_fragment_host_uses_column_origin(host, table)
-        .then_some(host)
+    crate::renderer::float_placement::computed_fragment_host(st.current_items.last(), paragraphs)
 }
 
 pub(super) fn confirm_split_successor(

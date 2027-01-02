@@ -87,7 +87,10 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     st.reclaim_flow_by(stored_frame_shared_spacing.min(st.current_height));
     let previous_is_partial_table = st.current_items.last().is_some_and(
         |item| matches!(item, PageItem::PartialTable { para_index, .. } if *para_index < para_idx),
-    );
+    )
+        // 저장 줄 없는 문단의 표 조각 뒤 앞 간격은 아래 `confirm_split_successor`가 정한다.
+        && crate::renderer::float_placement::computed_fragment_host(st.current_items.last(), paragraphs)
+            .is_none();
     let shared_spacing =
         crate::renderer::float_placement::stored_after_partial_table_shared_spacing_px(
             (st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())

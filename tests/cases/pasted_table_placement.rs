@@ -1139,3 +1139,41 @@ fn text_below_a_pasted_table_follows_its_height() {
         }
     }
 }
+
+/// 앞 간격이 있는 글도 표 바로 아래에서 이어진다. 한컴은 앞 간격을 표가 든 문단의 줄 아래에서 재고 표 높이에 더하지 않는다
+/// (`pr-1674` 223째 문단, `labor-townhall-table-opened-page`).
+#[test]
+fn spacing_before_the_text_below_a_pasted_table_is_not_added_to_the_table() {
+    for rows in [1, 2, 5, 60] {
+        for at in [0, 1] {
+            let case = format!("{rows}행 {at}번째 자리");
+            let mut core = with_lines(&["앞뒤", "중간", "끝"]);
+            for para in 0..3 {
+                core.apply_para_format_native(0, para, r#"{"spacingBefore":1000}"#)
+                    .expect("spacing");
+            }
+            core.paste_html_native(0, 0, at, &long(rows))
+                .expect("paste");
+            let text = if at == 0 { "앞뒤" } else { "뒤" };
+            assert_saved_where_drawn(&core, &[text, "중간", "끝"], &case);
+        }
+    }
+}
+
+/// 표가 쪽을 넘으며 밀어낸 표는 처음 그린 쪽의 자리로 저장한다. 이어진 쪽의 자리를 적으면 다시 열 때 앞 쪽의 표가 움직인다.
+#[test]
+fn a_split_table_pushed_by_a_pasted_table_reopens_where_it_was() {
+    let lines: Vec<String> = (0..30).map(|line| format!("k{line}.")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    for inline in [false, true] {
+        let mut core = with_lines(&lines);
+        core.paste_html_native(0, 20, 0, &long(40)).expect("first");
+        if inline {
+            let (host, control) = table_control(&core);
+            core.set_table_properties_native(0, host, control, r#"{"treatAsChar":true}"#)
+                .expect("inline");
+        }
+        core.paste_html_native(0, 3, 0, &long(4)).expect("second");
+        assert_reopens_the_same(&core, &format!("글자처럼 {inline}"));
+    }
+}

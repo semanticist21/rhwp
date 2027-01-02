@@ -761,6 +761,16 @@ impl DocumentCore {
                 let mut places: Vec<((usize, usize), i32, Option<i32>)> = Vec::new();
                 let mut moved: Option<i32> = None;
                 for item in &column.items[table.unwrap_or(0)..] {
+                    // 앞 쪽에서 이어진 표의 줄은 앞 쪽에서 적었다.
+                    if matches!(
+                        item,
+                        PageItem::PartialTable {
+                            is_continuation: true,
+                            ..
+                        }
+                    ) {
+                        continue;
+                    }
                     let at = (
                         item.para_index(),
                         item_start(item).map_or(0, |start| start.1),
@@ -805,7 +815,7 @@ impl DocumentCore {
                     places.push((at, line.vertical_pos, place));
                 }
                 pushed = table.is_some()
-                    || places.first().is_some_and(|(_, stored, place)| {
+                    || places.first().map_or(pushed, |(_, stored, place)| {
                         place.is_some_and(|place| i64::from(stored.abs_diff(place)) > ROUNDING_HU)
                     });
                 if pushed {
