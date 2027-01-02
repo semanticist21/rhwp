@@ -1627,10 +1627,7 @@ impl TypesetEngine {
                         )
                         .is_some_and(|height| {
                             // 선언 높이 초과 경로와 같은 HWPUNIT 경계로 판정한다.
-                            layout_engine.row_content_fits_page_rest(
-                                height,
-                                avail_for_rows - consumed - cs_before,
-                            )
+                            layout_engine.row_content_fits_page_rest(height, content_rest)
                         })
                 {
                     // 한 줄은 온전히 소유하고, 선언 높이의 빈 꼬리만 다음 쪽으로 넘긴다.
