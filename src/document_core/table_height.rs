@@ -225,16 +225,19 @@ fn inner_width(table: &Table, cell: &Cell) -> i64 {
     i64::from(cell.width) - i64::from(padding.left) - i64::from(padding.right)
 }
 
-/// 칸 높이를 정한 규칙이 개체를 쌓은 자리. 서로 겹쳐 아래로 내려간 개체가 있는 칸만 낸다. 행 높이를 규칙으로 정한
-/// 표([`rule_rows_px`])는 그 개체를 이 자리에 그려야 행 안에 들고 서로 가리지 않는다.
+/// 칸 높이를 정한 규칙이 개체를 쌓은 자리. 서로 겹쳐 아래로 내려간 개체가 있거나 한 문단에 자리 차지 개체가 여럿인 칸만
+/// 낸다. 행 높이를 규칙으로 정한 표([`rule_rows_px`])는 그 개체와 글을 이 자리에 그려야 행 안에 들고 서로 가리지 않는다.
 pub(crate) fn stacked_cell(table: &Table, cell: &Cell) -> Option<StackedCell> {
-    let stacking = (cell.paragraphs.iter().flat_map(|para| &para.controls))
-        .filter(|control| ObjectBox::new(control, 0).is_some_and(|object| object.stacks))
-        .count();
-    if stacking < 2 || cell.text_direction != 0 {
+    let (mut stacking, mut moved) = (0, false);
+    for para in &cell.paragraphs {
+        let objects = || (para.controls.iter()).filter_map(|control| ObjectBox::new(control, 0));
+        stacking += objects().filter(|object| object.stacks).count();
+        moved |= objects().filter(|object| object.takes_place).count() > 1;
+    }
+    if stacking < 2 && !moved || cell.text_direction != 0 {
         return None;
     }
-    let (mut moved, mut tops) = (false, Vec::new());
+    let mut tops = Vec::new();
     let width = inner_width(table, cell);
     let bottom = content_bottom(
         &cell.paragraphs,
