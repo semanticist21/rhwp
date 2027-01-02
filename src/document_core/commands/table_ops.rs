@@ -4482,6 +4482,34 @@ impl DocumentCore {
     ) -> Result<(), HwpError> {
         // 화면 상자는 0.1px로 반올림한다.
         const ROUNDING_HU: i64 = 8;
+        // 머리말·꼬리말·바탕쪽과 되풀이되는 제목 줄은 쪽마다 통째로 다시 그린 것이지 나뉜 조각이 아니다.
+        if parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA
+            || (path.first()).is_some_and(|&(control, ..)| {
+                self.is_header_footer_control(section_idx, parent_para_idx, control)
+            })
+        {
+            return Ok(());
+        }
+        let repeated_rows = |table: &crate::model::table::Table| {
+            if table.repeat_header {
+                table.leading_header_rows().len()
+            } else {
+                0
+            }
+        };
+        for depth in 1..path.len() {
+            // 글상자를 지나는 단계는 표가 아니다.
+            let Ok(outer) =
+                self.resolve_table_by_path(section_idx, parent_para_idx, &path[..depth])
+            else {
+                continue;
+            };
+            let holder = outer.cells.get(path[depth - 1].1);
+            if holder.is_some_and(|cell| usize::from(cell.row) < repeated_rows(outer)) {
+                return Ok(());
+            }
+        }
+        let repeated_rows = repeated_rows(table);
         let steps: Vec<_> = path
             .iter()
             .map(|&(control, cell, para)| {
@@ -4512,7 +4540,8 @@ impl DocumentCore {
             let fills_row = top
                 .zip(bottom)
                 .is_some_and(|(top, bottom)| *need + ROUNDING_HU >= bottom - top);
-            if count > 1 && *need > 0 && fills_row {
+            let repeated = usize::from(cell.row) < repeated_rows;
+            if count > 1 && !repeated && *need > 0 && fills_row {
                 *need = (sum * 7200.0 / self.dpi).floor() as i64;
             }
         }
@@ -4529,9 +4558,16 @@ impl DocumentCore {
         probe.zones.clear();
         (probe.row_count, probe.col_count) = (1, 1);
         probe.common.height = 0;
-        let mut floor = |cell: &crate::model::table::Cell| {
+        // 표 너비를 그대로 두면 한 칸짜리 사본의 셀이 그 너비까지 넓어져, 줄을 다시 나눠야 하는 글이 더 적은
+        // 줄로 잰다. 셀은 원래 표에서 글을 나누는 너비로 둔다.
+        probe.common.width = 0;
+        let widths = table.paragraph_frame_owner_widths();
+        let mut floor = |index: usize, cell: &crate::model::table::Cell| {
             let mut one = cell.clone();
             (one.row, one.col, one.row_span, one.col_span, one.height) = (0, 0, 1, 1, 0);
+            if let Some(&width) = widths.get(index).filter(|&&width| width > 0) {
+                one.width = width as u32;
+            }
             probe.cells = vec![one];
             probe.rebuild_row_sizes();
             probe.rebuild_grid();
@@ -4544,7 +4580,7 @@ impl DocumentCore {
         (table.cells.iter().enumerate())
             .map(|(index, cell)| {
                 if measured(index, cell) {
-                    floor(cell)
+                    floor(index, cell)
                 } else {
                     0
                 }
