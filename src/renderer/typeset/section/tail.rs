@@ -1,4 +1,5 @@
 //! 구역 문단 처리의 absorb_section_tail 단계. 조건·예약·발행 순서를 유지한다.
+use super::percent_of_hu;
 use crate::renderer::typeset::paragraph::stored_lines::stored_tail_boundary_invalidated_at_current_flow;
 use crate::renderer::typeset::{
     hwpunit_to_px, is_para_topbottom_float, is_synthetic_line_seg, para_has_visible_text,
@@ -160,7 +161,7 @@ impl TypesetEngine {
             && para.line_segs.first().is_some_and(|seg| {
                 let body_h_hu =
                     crate::renderer::px_to_hwpunit(st.layout.body_area.height, self.dpi);
-                seg.vertical_pos > body_h_hu * 70 / 100
+                seg.vertical_pos > percent_of_hu(body_h_hu, 70)
             })
             && {
                 let mut idx = para_idx + 1;
@@ -328,7 +329,7 @@ impl TypesetEngine {
                 let page_bottom_empty_reset_bridge = para.line_segs.first().is_some_and(|seg| {
                     let body_h_hu =
                         crate::renderer::px_to_hwpunit(st.layout.body_area.height, self.dpi);
-                    !is_synthetic_line_seg(seg) && seg.vertical_pos > body_h_hu * 70 / 100
+                    !is_synthetic_line_seg(seg) && seg.vertical_pos > percent_of_hu(body_h_hu, 70)
                 });
                 if page_bottom_empty_reset_bridge {
                     st.hide_empty_paragraph_with_storage(para_idx, storage)?;

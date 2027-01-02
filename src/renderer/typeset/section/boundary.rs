@@ -1,4 +1,5 @@
 //! 구역 boundary 책임. 기존 조건과 호출 순서를 보존한다.
+use super::percent_of_hu;
 use crate::renderer::typeset::{
     is_synthetic_line_seg, para_has_visible_text, positive_vpos_end_before_negative_wrap, Control,
     Paragraph, ResolvedStyleSet, TypesetEngine,
@@ -77,13 +78,13 @@ impl TypesetEngine {
                         })
                     })
                     .count();
-                let high_threshold = body_height_hu_for_variant * 95 / 100;
+                let high_threshold = percent_of_hu(body_height_hu_for_variant, 95);
                 let table_heading_reset = prev_real_idx + 1 == para_idx
                     && para.line_segs.is_empty()
                     && para.controls.is_empty()
                     && para_has_visible_text(para)
                     && para_sb_hu >= 500
-                    && prev_end_vpos > body_height_hu_for_variant * 85 / 100
+                    && prev_end_vpos > percent_of_hu(body_height_hu_for_variant, 85)
                     && paragraphs.get(prev_real_idx).is_some_and(|prev_para| {
                         prev_para
                             .controls
@@ -100,8 +101,8 @@ impl TypesetEngine {
                     && para_has_visible_text(para)
                     && para_sb_hu >= 500
                     && bridge_missing_count == 1
-                    && prev_end_vpos > body_height_hu_for_variant * 80 / 100
-                    && prev_end_vpos <= body_height_hu_for_variant * 85 / 100;
+                    && prev_end_vpos > percent_of_hu(body_height_hu_for_variant, 80)
+                    && prev_end_vpos <= percent_of_hu(body_height_hu_for_variant, 85);
 
                 let real_heading_or_bridge_reset = curr_real.is_some_and(|curr_first| {
                     let curr_first_vpos = curr_first.vertical_pos;
@@ -117,12 +118,12 @@ impl TypesetEngine {
                         && curr_first_vpos <= 2500
                         && prev_top_content_reset
                         && prev_prev_end_vpos
-                            .is_some_and(|end| end > body_height_hu_for_variant * 70 / 100);
+                            .is_some_and(|end| end > percent_of_hu(body_height_hu_for_variant, 70));
                     let bridged_reset = bridge_missing_count >= 2
                         && para.controls.is_empty()
                         && para_has_visible_text(para)
                         && curr_first_vpos <= 1500
-                        && prev_end_vpos > body_height_hu_for_variant * 75 / 100;
+                        && prev_end_vpos > percent_of_hu(body_height_hu_for_variant, 75);
                     let negative_wrap_heading_reset = prev_real_idx + 1 == para_idx
                         && para.line_segs.len() == 1
                         && para_sb_hu >= 250
@@ -130,7 +131,7 @@ impl TypesetEngine {
                         && para_has_visible_text(para)
                         && curr_first_vpos < 0
                         && prev_positive_wrap_end
-                            .is_some_and(|end| end > body_height_hu_for_variant * 75 / 100);
+                            .is_some_and(|end| end > percent_of_hu(body_height_hu_for_variant, 75));
                     // 다음 문단의 리셋은 다음 문단이 소유한다. 앞 간격의 크기만으로
                     // 현재 본문을 제목이라 추정해 fit 전에 같은 새 쪽으로 옮기지 않는다.
                     strict_heading_reset

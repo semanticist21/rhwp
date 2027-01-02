@@ -24,6 +24,11 @@ mod tail;
 mod trailing_float_prefix;
 mod vpos;
 
+/// 본문 높이의 백분율. 2^31-1 까지 그대로 쓰는 용지 높이(#10093)에 곱하면 i32 를 넘으므로 i64 로 곱한다.
+fn percent_of_hu(height: i32, percent: i32) -> i32 {
+    (i64::from(height) * i64::from(percent) / 100) as i32
+}
+
 /// Borrow the original, untruncated section again on each step. The document
 /// owner cancels the cursor when the source or font generation changes.
 #[derive(Clone, Copy)]

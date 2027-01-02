@@ -1,4 +1,5 @@
 //! 구역 문단 처리의 apply_stored_paragraph_boundary 단계. 조건·예약·발행 순서를 유지한다.
+use super::percent_of_hu;
 use crate::renderer::typeset::{
     hwpunit_to_px, is_synthetic_line_seg, native_near_top_reset_exceeds_remaining,
     near_top_reset_page_is_barely_started, page_holds_only_fresh_table_continuation,
@@ -294,7 +295,7 @@ impl TypesetEngine {
                 let hwp3_content_vpos_zero_reset = profile.hwp3_layout()
                     && st.col_count == 1
                     && cv == 0
-                    && prev_vpos_end > body_height_hu_for_variant * 70 / 100
+                    && prev_vpos_end > percent_of_hu(body_height_hu_for_variant, 70)
                     && para_sb_hu_for_reset < 250
                     && para.controls.is_empty()
                     && para_has_visible_text(para)
@@ -455,7 +456,7 @@ impl TypesetEngine {
                     && cv > 0
                     && cv == para_sb_hu_for_reset
                     && prev_vpos_end > 60_000
-                    && prev_vpos_end >= body_height_hu_for_variant * 95 / 100
+                    && prev_vpos_end >= percent_of_hu(body_height_hu_for_variant, 95)
                     && para.controls.len() > 1
                     && para.controls.iter().any(|control| matches!(control, Control::Table(table)
                         if matches!(table.common.vert_rel_to, crate::model::shape::VertRelTo::Page | crate::model::shape::VertRelTo::Paper)))
