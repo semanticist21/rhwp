@@ -1,7 +1,7 @@
 //! 원본 일반 행의 저장 내용 컷과 실제 물리 조각 상자를 함께 조회한다.
 
 use super::{LayoutEngine, ResolvedStyleSet};
-use crate::model::table::{Cell, Table};
+use crate::model::table::{Cell, Table, TablePageBreak};
 use crate::renderer::hwpunit_to_px;
 
 impl LayoutEngine {
@@ -186,12 +186,21 @@ impl LayoutEngine {
             })
     }
 
+    /// 행을 쪽에서 자르는 표인가. 편집한 표에는 전체 높이가 적혀 있어 첫 조각과 견줄 수 없지만, 저장하면 같은 행이
+    /// 첫 조각보다 커진다. 이 물음은 행을 자를 때에만 오므로 편집한 표는 나눌 수 있으면 자르는 표다.
+    fn ordinary_rows_are_cut(&self, table: &Table) -> bool {
+        self.stored_row_boxes_exceed_first_frame(table)
+            || table.loaded_frame.is_none()
+                && !table.common.treat_as_char
+                && table.layout_page_break() == TablePageBreak::RowBreak
+    }
+
     fn original_ordinary_row_cells<'a>(
         &self,
         table: &'a Table,
         row: usize,
     ) -> Option<Vec<&'a Cell>> {
-        if !self.stored_row_boxes_exceed_first_frame(table)
+        if !self.ordinary_rows_are_cut(table)
             || table.cells.iter().any(|cell| {
                 cell.row_span > 1
                     && usize::from(cell.row) <= row
@@ -225,7 +234,7 @@ impl LayoutEngine {
         cut: &[usize],
         styles: &ResolvedStyleSet,
     ) -> Option<Vec<&'a Cell>> {
-        if !self.stored_row_boxes_exceed_first_frame(table) {
+        if !self.ordinary_rows_are_cut(table) {
             return None;
         }
         let cells: Vec<_> = self

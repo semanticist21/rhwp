@@ -1081,12 +1081,16 @@ impl Table {
     /// 표 높이를 견줄 때 쓴다. 쪽에서 잘린 표를 편집하면 표 높이는 전체 행의 높이가 되지만, 저장된 줄의 쪽 경계는 파일에
     /// 적힌 첫 조각의 높이가 안다. 저장하면 다시 조각 높이를 적으므로 다시 연 문서와도 같은 값이다.
     pub(crate) fn rows_frame_height_hu(&self) -> i64 {
-        let height = if self.loaded_split && self.loaded_frame.is_none() {
+        i64::from(self.stated_height()) - i64::from(self.outer_cell_spacing_hu())
+    }
+
+    /// 저장된 줄의 쪽 경계를 아는 표 높이.
+    pub(crate) fn stated_height(&self) -> HwpUnit {
+        if self.loaded_split && self.loaded_frame.is_none() {
             self.loaded_height
         } else {
             self.common.height
-        };
-        i64::from(height) - i64::from(self.outer_cell_spacing_hu())
+        }
     }
 
     /// The physical space between the row or column cores owned by a span.

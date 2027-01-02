@@ -272,7 +272,8 @@ impl LayoutEngine {
     }
 
     pub(crate) fn stored_row_boxes_exceed_first_frame(&self, table: &Table) -> bool {
-        if table.common.height == 0 || table.common.height > i32::MAX as u32 {
+        let stated = table.stated_height();
+        if stated == 0 || stated > i32::MAX as u32 {
             return false;
         }
         // Rows without a single-row declaration contribute a zero lower bound.
@@ -284,7 +285,7 @@ impl LayoutEngine {
             .map(|&height| i64::from(height))
             .sum();
         lower_bound + i64::from(table.cell_spacing) * i64::from(table.row_count.saturating_sub(1))
-            > i64::from(table.common.height)
+            > i64::from(stated)
     }
 
     pub(crate) fn stored_two_line_row_cut_frame(
