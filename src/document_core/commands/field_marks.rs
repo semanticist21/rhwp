@@ -150,7 +150,7 @@ fn lift_crossed_fields(
 pub struct FieldEdge {
     pub control_index: usize,
     pub field_id: u32,
-    /// `hyperlink`·`clickHere`·`bookmark`·`memo`
+    /// `hyperlink`·`clickHere`·`bookmark`
     pub kind: &'static str,
     /// 캐럿 옆에 있는 것이 시작 표지인가.
     pub begin: bool,
@@ -227,7 +227,7 @@ impl DocumentCore {
             FieldType::Hyperlink => "hyperlink",
             FieldType::ClickHere => "clickHere",
             FieldType::Bookmark => "bookmark",
-            _ if field.is_memo() => "memo",
+            // 메모 끝에 친 글은 메모에 들어 캐럿이 표지 안팎 어디인지 알 수 없다. 방금 친 글자를 지울 수 있게 묻지 않는다.
             _ => return Ok(None),
         };
         Ok(Some(FieldEdge {

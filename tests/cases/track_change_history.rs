@@ -786,7 +786,8 @@ fn a_link_around_recorded_text_follows_that_text() {
     }
 }
 
-/// 고른 글 끝의 각주는 메모가 거기서 시작하거나 끝나도 함께 지워진다. 거절하면 메모와 각주가 모두 돌아온다.
+/// 고른 글 끝의 각주는 메모가 거기서 시작하거나 끝나도 함께 지워진다. 글과 각주 사이에 메모의 표지가 있으면 한글처럼
+/// 메모도 사라진다(한컴 2024 m-del-L·m-del-R). 거절하면 메모와 각주가 모두 돌아온다.
 #[test]
 fn deleting_text_up_to_a_memo_takes_the_note_at_its_edge() {
     for (memo, at, from, to, sides, left) in [
@@ -801,6 +802,14 @@ fn deleting_text_up_to_a_memo_takes_the_note_at_its_edge() {
         core.insert_memo_at(0, 0, memo.0, memo.1, "저자", "메모")
             .unwrap();
         core.insert_footnote_native(0, 0, at).unwrap();
+        let p = &core.document().sections[0].paragraphs[0];
+        let holds_note = (p.controls_within(0)).any(|index| {
+            matches!(
+                p.controls[index],
+                rhwp::model::control::Control::Footnote(_)
+            )
+        });
+        let memos = usize::from(!holds_note);
         let date = "2026-12-24T06:15:00Z";
         core.record_text_edit_at(0, 0, &[], from, to, "", "박", date, true, sides)
             .unwrap();
@@ -822,7 +831,7 @@ fn deleting_text_up_to_a_memo_takes_the_note_at_its_edge() {
             );
             assert_eq!(
                 (count(&core, "Footnote"), count(&core, "Field")),
-                (0, 1),
+                (0, memos),
                 "{case}"
             );
             while track_change::change_records(&core.document().doc_info).count() > 0 {

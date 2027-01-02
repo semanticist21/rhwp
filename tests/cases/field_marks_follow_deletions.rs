@@ -447,9 +447,9 @@ fn backspace_and_delete_beside_a_mark_remove_only_the_field() {
         Kind::Link => "hyperlink",
         Kind::ClickHere => "clickHere",
         Kind::Bookmark => "bookmark",
-        Kind::Memo => "memo",
+        Kind::Memo => unreachable!(),
     };
-    for kind in KINDS {
+    for kind in KINDS.into_iter().filter(|&kind| kind != Kind::Memo) {
         for cell in [false, true] {
             let (doc, path) = sample_in(kind, cell);
             let path = &path[..];
@@ -492,10 +492,6 @@ fn backspace_and_delete_beside_a_mark_remove_only_the_field() {
                 .unwrap();
             assert_eq!(show(paragraph(&doc, path)), "abCDef");
             assert_eq!(wrong_colors(paragraph(&doc, path)), [], "{kind:?}");
-            if kind == Kind::Memo {
-                // 메모는 글을 모두 지우면 함께 사라진다.
-                continue;
-            }
             // 글을 모두 지운 필드 안에서는 백스페이스와 Delete가 아무것도 하지 않는다.
             let mut doc = sample_in(kind, cell).0;
             if path.is_empty() {
@@ -702,19 +698,45 @@ fn a_format_half_in_a_deletion_waits_for_it() {
     assert_eq!(wrong_colors(paragraph(&doc, &[])), []);
 }
 
-/// 아직 받지 않거나 모양이 남는 일. 한글의 결과는 재지 않았다.
+/// 메모의 두 표지만 걷으면 글이 남는다(한컴 2024 m-bs-end·m-del-start).
+#[test]
+fn removing_the_marks_of_a_memo_keeps_its_text() {
+    let mut failures = Vec::new();
+    let removed = |record| {
+        let mut doc = sample(Kind::Memo);
+        let control = paragraph(&doc, &[]).field_ranges[0].control_idx;
+        doc.remove_field_marks_native(0, 0, &[], control, record)
+            .unwrap();
+        doc
+    };
+    assert_eq!(show(paragraph(&removed(None), &[])), "abCDef");
+    decide_everywhere(
+        "메모",
+        false,
+        &|| removed(Some(("Me", DATE))),
+        ["abCDef", "abCDef", "ab[CD]ef"],
+        &mut failures,
+    );
+    assert_none(failures);
+}
+
+/// 이미 지워 숨은 글을 걸쳐 지우면 남은 글만 새로 지우고, 먼저 지운 글은 제 기록에 남는다.
+#[test]
+fn deleting_around_hidden_text_keeps_its_own_record() {
+    let mut failures = Vec::new();
+    let make = || {
+        let mut doc = sample(Kind::Link);
+        tracked(&mut doc, (1, 3), "");
+        tracked(&mut doc, (0, 2), "");
+        doc
+    };
+    decide_everywhere("aD", false, &make, ["ef", "ef", "ab[CD]ef"], &mut failures);
+    assert_none(without_format_first(failures));
+}
+
+/// 모양이 남는 일. 한글의 결과는 재지 않았다.
 #[test]
 fn what_an_edit_over_hidden_text_still_leaves() {
-    // 이미 지워 숨은 글을 걸쳐 다시 지우는 편집은 거절하고 문서를 그대로 둔다.
-    let mut doc = sample(Kind::Link);
-    tracked(&mut doc, (1, 3), "");
-    let count = records(&doc);
-    let again = doc.record_text_edit_at(0, 0, &[], 0, 2, "", "Me", DATE, true, [None; 2]);
-    assert!(again.is_err());
-    assert_eq!(
-        (show(paragraph(&doc, &[])).as_str(), records(&doc)),
-        ("aDef", count)
-    );
     // 링크의 남는 글 사이에 숨은 글이 있으면 글자 모양 변경을 적지 못해 링크 모양이 남는다. 링크와 글은 바르게 된다.
     let mut doc = plain();
     doc.insert_hyperlink_native(&target(&[]), 1, 5, "https://example.com")

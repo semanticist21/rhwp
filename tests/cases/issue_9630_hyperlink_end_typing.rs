@@ -206,18 +206,18 @@ fn undo_and_redo_of_typing_at_the_link_end_return_to_the_same_document() {
     }
 }
 
-/// `앞 글 링크` 의 `링크`(문단 끝, 4..6)에 링크를 걸고 그 글을 통째로 `새글` 로 덮어 친다. 덮어 친 글은 링크 밖이라 링크는 빈
-/// 범위 [4..4] 로 글 앞에 남는다(경계에 넣은 글은 링크 밖 — 그대로인 규칙).
+/// `앞 글 링크` 의 `링크`(문단 끝, 4..6)에 링크를 걸고 그 글을 지운 뒤 `새글` 을 친다. 경계에 친 글은 링크 밖이라 링크는 빈 범위
+/// [4..4] 로 글 앞에 남는다. 지우지 않고 골라서 덮어 친 글은 링크 안에 든다(한컴 2024 type-all).
 fn overwritten_link() -> DocumentCore {
     let mut core = blank("앞 글 링크");
     link(&mut core, 4, 6);
-    core.replace_body_text_local_native(0, 0, 4, 2, "새글")
-        .unwrap();
+    core.delete_text_native(0, 0, 4, 2).unwrap();
+    core.insert_text_native(0, 0, 4, "새글").unwrap();
     core
 }
 
 #[test]
-fn overwriting_a_paragraph_end_link_keeps_the_empty_link_through_save_and_resave() {
+fn retyping_a_paragraph_end_link_keeps_the_empty_link_through_save_and_resave() {
     // 원시 위치가 문단 끝 빈 링크의 시작·끝 표지 앞에 들어가면 범위와 거꾸로 되어, HWPX 는 저장만으로, HWP 는 같은 문단에
     // 그림을 넣으면 저장본에서 링크가 사라졌다.
     for picture in [false, true] {
@@ -286,7 +286,7 @@ fn deleting_the_first_character_after_typing_behind_an_emptied_link_keeps_the_li
 }
 
 #[test]
-fn overwriting_a_whole_paragraph_link_keeps_the_empty_link_through_save_and_resave() {
+fn retyping_a_whole_paragraph_link_keeps_the_link_through_save_and_resave() {
     // 링크가 문단 글 전부이면 덮어 칠 때 문단 글이 비어 "글이 빈 문단" 갈래로 간다. 그 갈래는 원시 위치를 컨트롤 수 × 8 로 두어
     // 빈 링크의 끝 표지(컨트롤이 아님)를 세지 않았다 — 글이 원시 축에서 링크 안에 들어가, 같은 문단에 그림을 넣으면 저장본에서
     // 링크가 사라졌다.
@@ -301,10 +301,11 @@ fn overwriting_a_whole_paragraph_link_keeps_the_empty_link_through_save_and_resa
                 core.delete_text_native(0, 0, 0, 2).unwrap();
                 core.insert_text_native(0, 0, 0, "새글").unwrap();
             }
+            let end = if replace { 2 } else { 0 };
             assert_eq!(
                 links(&core),
-                vec![(0, (0, 0))],
-                "시험의 전제: 링크는 빈 범위로 글 앞"
+                vec![(0, (0, end))],
+                "시험의 전제: 덮어 친 글은 링크 안, 지우고 친 글은 빈 링크 뒤"
             );
             if picture {
                 core.insert_picture_native(
@@ -327,7 +328,7 @@ fn overwriting_a_whole_paragraph_link_keeps_the_empty_link_through_save_and_resa
             for (format, saved) in reopened(&core) {
                 let tag = format!("{format} 덮어 치기 {replace} 그림 {picture}");
                 assert_eq!(raw(&saved), raw(&core), "{tag}: 메모리 문단 = 저장본");
-                assert_eq!(links(&saved), links(&core), "{tag}: 빈 링크가 남는다");
+                assert_eq!(links(&saved), links(&core), "{tag}: 링크가 남는다");
             }
         }
     }
