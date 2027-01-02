@@ -450,6 +450,42 @@ fn a_bookmark_over_two_paragraphs_goes_with_either_mark() {
     assert_eq!((text(&doc).as_str(), marks(&doc)), ("ab|Def", 2));
 }
 
+/// 추적하며 링크 안에서 Enter를 치면 링크가 두 문단에 걸치고 문단 끝이 삽입으로 남는다(한컴 2024 l-enter-mid-t1:
+/// `ab«C|D»ef`). 수락하면 그대로 두 문단이고, 거절하면 한 문단의 링크로 돌아온다.
+#[test]
+fn a_tracked_enter_in_a_link_splits_it_and_can_be_rejected() {
+    let mut doc = sample(Kind::Link);
+    doc.split_paragraph_native(0, 0, 3, None).unwrap();
+    doc.record_paragraph_boundary(0, 0, &[], 3, None, "Me", DATE)
+        .unwrap();
+    assert_eq!(records(&doc), 1);
+    // 문단마다 글, 여는 표지 수, 닫는 표지 수.
+    let halves = |doc: &HwpDocument| {
+        (doc.document().sections[0].paragraphs.iter())
+            .map(|p| {
+                let open = (p.controls.iter())
+                    .filter(|c| matches!(c, Control::Field(_)))
+                    .count();
+                (p.text.clone(), open, p.orphan_field_ends.len())
+            })
+            .collect::<Vec<_>>()
+    };
+    let split = vec![("abC".to_string(), 1, 0), ("Def".to_string(), 0, 1)];
+    assert_eq!(halves(&doc), split);
+    for (kind, mut saved) in reopened(&doc) {
+        assert_eq!(halves(&saved), split, "{kind}");
+        decide_all(&mut saved, true, false).unwrap();
+        assert_eq!(halves(&saved), split, "{kind} 수락");
+    }
+    for (kind, mut saved) in reopened(&doc) {
+        decide_all(&mut saved, false, false).unwrap();
+        assert_eq!(saved.document().sections[0].paragraphs.len(), 1, "{kind}");
+        assert_eq!(show(paragraph(&saved, &[])), "ab[CD]ef", "{kind} 거절");
+    }
+    decide_all(&mut doc, false, false).unwrap();
+    assert_eq!(show(paragraph(&doc, &[])), "ab[CD]ef");
+}
+
 #[test]
 fn backspace_and_delete_beside_a_mark_remove_only_the_field() {
     let kind_name = |kind| match kind {
