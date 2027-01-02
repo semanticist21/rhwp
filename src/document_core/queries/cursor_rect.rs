@@ -7891,10 +7891,7 @@ impl DocumentCore {
         let objects = || {
             (0..para.controls.len()).filter(|&i| is_treat_as_char_object_control(&para.controls[i]))
         };
-        let (index, after) = match objects()
-            .filter(|&i| positions[i] < char_offset)
-            .next_back()
-        {
+        let (index, after) = match objects().rfind(|&i| positions[i] < char_offset) {
             Some(index) => (index, true),
             None => (objects().next()?, false),
         };
