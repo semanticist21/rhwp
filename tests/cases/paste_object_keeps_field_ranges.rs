@@ -157,3 +157,56 @@ fn pasting_a_two_paragraph_fragment_keeps_the_field_in_a_valid_range() {
         }
     }
 }
+
+/// 다른 앱의 서식 글 두 문단을 누름틀 앞·안·뒤에 붙인 모양은 한컴 2024(13.0.0.4132, 2027-01-02, HWPML
+/// `insertfile`)와 같다. 안에 붙이면 누름틀이 두 문단에 걸치고, 뒤 글의 책갈피는 그 글을 따라간다.
+#[test]
+fn pasting_two_html_paragraphs_around_a_field_matches_hancom() {
+    for (value, at, texts, expected) in [
+        ("xyz", 2usize, ["AB가나", "다라xyzCD"], ("xyz", 1u64, 2u64)),
+        ("xyz", 3, ["ABx가나", "다라yzCD"], ("x가나다라yz", 0, 2)),
+        ("xyz", 5, ["ABxyz가나", "다라CD"], ("xyz", 0, 2)),
+        ("", 2, ["AB가나", "다라CD"], ("", 1, 2)),
+    ] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "ABCD").unwrap();
+        field(&mut core, 0, 2, "대상", value);
+        core.add_bookmark_native(0, 0, 3 + value.chars().count(), "책")
+            .unwrap();
+        core.paste_html_native(0, 0, at, "<p><b>가나</b></p><p>다라</p>")
+            .unwrap();
+        let check = |core: &DocumentCore, name: &str| {
+            let paragraphs = &core.document().sections[0].paragraphs;
+            let got: Vec<&str> = paragraphs.iter().map(|p| p.text.as_str()).collect();
+            assert_eq!(got, texts, "{name} {value:?} {at}");
+            let fields: Vec<serde_json::Value> =
+                serde_json::from_str(&core.get_field_list_json()).unwrap();
+            assert_eq!(fields.len(), 1, "{name} {value:?} {at}");
+            let f = &fields[0];
+            assert_eq!(
+                (
+                    f["value"].as_str().unwrap(),
+                    f["location"]["paraIndex"].as_u64().unwrap(),
+                    f["startCharIdx"].as_u64().unwrap(),
+                ),
+                expected,
+                "{name} {value:?} {at}"
+            );
+            assert!(
+                paragraphs[1]
+                    .controls
+                    .iter()
+                    .any(|c| matches!(c, rhwp::model::control::Control::Bookmark(_))),
+                "{name} {value:?} {at}: 책갈피"
+            );
+        };
+        check(&core, "편집");
+        for (name, bytes) in [
+            ("HWP", core.export_hwp_native().unwrap()),
+            ("HWPX", core.export_hwpx_native().unwrap()),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap(), name);
+        }
+    }
+}
