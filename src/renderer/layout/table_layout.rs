@@ -14106,7 +14106,10 @@ content_cell_y + pad_top + match cell.vertical_align {
         para: &Paragraph,
         height: f64,
     ) -> Option<f64> {
-        if self.nested_table_is_overlay(table) {
+        // 칸 틀을 떠난 표는 행 높이에도 들지 않는다.
+        if self.nested_table_is_overlay(table)
+            || crate::renderer::float_placement::leaves_cell_frame(&table.common)
+        {
             return None;
         }
         // [#5702] 어울림 표는 앵커 줄만 전진한다. 저장 줄이 없으면 표 높이를 쓴다.

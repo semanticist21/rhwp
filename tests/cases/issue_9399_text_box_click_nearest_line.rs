@@ -87,7 +87,7 @@ fn click_after_text_in_grouped_text_box_inside_cell_stays_in_that_text_box() {
     assert_eq!(group["cellPath"], json!([owner[0]]));
     assert_eq!(group["parentParaIdx"], 1);
     assert_eq!(group["controlIdx"], owner[1]["controlIndex"]);
-    // 두 글상자는 묶음의 양끝에 놓여 있다. 가운데 빈 곳은 자식 글상자의 편집 주소가 아니다. 종이에 붙고 `쪽 영역
+    // 두 글상자는 묶음의 양끝에 놓여 있다. 가운데 빈 곳은 자식 글상자의 편집 주소가 아니다. 문단에 붙고 `쪽 영역
     // 안으로 제한`을 끈 묶음은 칸 높이에 들지 않아(hancom_cell_object_heights) 칸 아래로 나가므로, 세로는 표의 가운데를 누른다.
     let table = (layout["controls"].as_array().unwrap().iter())
         .find(|control| control["type"] == "table")

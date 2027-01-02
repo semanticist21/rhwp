@@ -10065,7 +10065,8 @@ impl LayoutEngine {
         (*inner, cell)
     }
 
-    /// 칸 안 글 앞/뒤 표 가운데 쪽·종이 기준으로 놓이는 표의 (칸 밖에 그리는가, 본체 왼끝, 본체 위끝).
+    /// 칸이 아닌 기준에 놓이는 칸 안 표의 (칸 밖에 그리는가, 본체 왼끝, 본체 위끝). `쪽 영역 안으로 제한`을 끈 문단 기준
+    /// 표는 배치와 무관하게 바깥 표를 둔 본문 문단에서 재고(한컴 2024), 글 앞/뒤 표는 쪽·종이에서 잰다.
     /// `overlay_top`은 문단 기준 표의 바깥 상자 위끝이다. 도형·그림과 같은 기준을 쓴다.
     pub(crate) fn nested_page_table_origin(
         &self,
@@ -10078,6 +10079,14 @@ impl LayoutEngine {
         let common = &table.common;
         let paragraph = common.vert_rel_to == VertRelTo::Para;
         let on_page = matches!(common.horz_rel_to, HorzRelTo::Paper | HorzRelTo::Page);
+        let px = |hu: i16| hwpunit_to_px(i32::from(hu), self.dpi);
+        let (left, right) = (px(table.outer_margin_left), px(table.outer_margin_right));
+        let (top, bottom) = (px(table.outer_margin_top), px(table.outer_margin_bottom));
+        let width = hwpunit_to_px(common.width.min(i32::MAX as u32) as i32, self.dpi)
+            * self.render_table_width_scale(table);
+        if let Some((x, y)) = self.cell_object_host_origin(common, width) {
+            return Some((true, x + left, y + top));
+        }
         if common.treat_as_char
             || !matches!(
                 common.text_wrap,
@@ -10086,14 +10095,6 @@ impl LayoutEngine {
             || (paragraph && !on_page)
         {
             return None;
-        }
-        let px = |hu: i16| hwpunit_to_px(i32::from(hu), self.dpi);
-        let (left, right) = (px(table.outer_margin_left), px(table.outer_margin_right));
-        let (top, bottom) = (px(table.outer_margin_top), px(table.outer_margin_bottom));
-        let width = hwpunit_to_px(common.width.min(i32::MAX as u32) as i32, self.dpi)
-            * self.render_table_width_scale(table);
-        if let Some((x, y)) = self.cell_object_host_origin(common, width) {
-            return Some((true, x + left, y + top));
         }
         let (page, paper) = self.cell_object_reference_rects(common, cell_node, inner);
         let across = match common.horz_rel_to {

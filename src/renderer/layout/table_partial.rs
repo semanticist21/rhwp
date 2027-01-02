@@ -6770,7 +6770,9 @@ cell_y + pad_top + match cell.vertical_align {
                                         frame.flow == crate::renderer::float_placement::ParagraphFloatFlow::Exclusion
                                             && matches!(nested_table.common.text_wrap, crate::model::shape::TextWrap::TopAndBottom)
                                     });
-                                    if let Some(frame) = exclusion_band {
+                                    if page_origin.is_some_and(|(leaves_cell, ..)| leaves_cell) {
+                                        // 칸을 떠난 표는 칸의 흐름을 밀지 않는다.
+                                    } else if let Some(frame) = exclusion_band {
                                         // 다음 저장 줄이 표 바깥 상자 끝에서 시작하면 그 끝을
                                         // 뒤 문단의 앞 간격 계산에도 전달한다.
                                         if whole_stored_float_frame.is_some()
