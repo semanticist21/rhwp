@@ -22,6 +22,24 @@ use crate::model::shape::ShapeObject;
 
 const CAPTION_CELL: usize = crate::document_core::TABLE_CAPTION_CELL_SENTINEL;
 
+/// 문서의 하이퍼링크 필드 하나. 끝 표지를 잃거나 글이 없어 화면에 없는 링크도 주소는 파일에 남는다.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct HyperlinkFieldEntry {
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<&'static str>,
+    pub section: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master: Option<usize>,
+    pub para: usize,
+    pub path: Vec<(usize, usize, usize)>,
+    pub control: usize,
+    /// 화면에 링크로 보이는가. 짝이 맞고 글이나 개체를 품었다.
+    pub shown: bool,
+    /// 보호한 셀 안이다.
+    pub locked: bool,
+}
+
 /// 찾기 목록의 한 자리.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct PrivateObjectText {
@@ -140,6 +158,23 @@ fn write_guide(p: &mut Paragraph, control: usize, guide: &str, help: &str) {
 
 fn stale() -> HwpError {
     HwpError::InvalidField("가릴 원문의 글자나 위치가 바뀌었습니다".into())
+}
+
+fn hyperlink(control: &Control) -> Option<&Field> {
+    match control {
+        Control::Field(field) if field.field_type == FieldType::Hyperlink => Some(field),
+        _ => None,
+    }
+}
+
+/// 문단이 든 목록의 자리. 같은 목록의 문단은 모두 같다.
+fn list_of(at: &Place) -> Place {
+    let mut list = at.clone();
+    match list.path.last_mut() {
+        Some(step) => step.2 = 0,
+        None => list.para = 0,
+    }
+    list
 }
 
 type Visit<'v> = dyn FnMut(&'static str, &Place, Slot<'_>) -> Result<(), HwpError> + 'v;
@@ -501,6 +536,114 @@ impl DocumentCore {
             slot.locked |= referred.contains(&slot.text);
         }
         out
+    }
+
+    /// 문서의 모든 하이퍼링크 필드. 묶음 안 글상자·숨은 설명·바탕쪽·메모까지 보고, 시작과 끝의 짝을 따지지 않는다.
+    /// 배열 차례가 [`Self::remove_hyperlink_fields_native`]의 번호다. 문서는 바꾸지 않는다.
+    pub fn hyperlink_fields_native(&mut self) -> Vec<HyperlinkFieldEntry> {
+        let mut out: Vec<HyperlinkFieldEntry> = Vec::new();
+        // 뒤 문단의 끝 표지를 기다리는 링크: 문단 목록의 자리, 필드 번호, out의 번호, 글이나 개체를 품었는가.
+        let mut open: Vec<(Place, u32, usize, bool)> = Vec::new();
+        let listed = sections(&mut self.document, &mut |_, at, slot| {
+            let Slot::Enter(p) = slot else {
+                return Ok(());
+            };
+            let list = list_of(at);
+            for end in &p.orphan_field_ends {
+                let pair = (open.iter())
+                    .position(|(place, id, ..)| *id == end.begin_id_ref && *place == list);
+                if let Some(pair) = pair {
+                    let (_, _, index, filled) = open.swap_remove(pair);
+                    out[index].shown = filled || end.char_idx > 0;
+                }
+            }
+            let holds = !p.text.is_empty() || p.controls.iter().any(Control::is_logical_inline);
+            for (place, _, _, filled) in &mut open {
+                *filled |= holds && *place == list;
+            }
+            for (c, control) in p.controls.iter().enumerate() {
+                let Some(field) = hyperlink(control) else {
+                    continue;
+                };
+                let range = p.field_ranges.iter().position(|r| r.control_idx == c);
+                if range.is_none() && field.field_id != 0 {
+                    let filled = p.control_text_positions()[c] < p.text.chars().count()
+                        || p.controls[c..].iter().any(Control::is_logical_inline);
+                    open.push((list.clone(), field.field_id, out.len(), filled));
+                }
+                out.push(HyperlinkFieldEntry {
+                    command: field.command.clone(),
+                    area: at.area,
+                    section: at.section,
+                    master: at.master,
+                    para: at.para,
+                    path: at.path.clone(),
+                    control: c,
+                    shown: range.is_some_and(|r| {
+                        let range = &p.field_ranges[r];
+                        range.start_char_idx < range.end_char_idx || p.holds_inline(r)
+                    }),
+                    locked: at.locked,
+                });
+            }
+            Ok(())
+        });
+        debug_assert!(listed.is_ok());
+        out
+    }
+
+    /// 번호로 고른 하이퍼링크 필드를 끝 표지와 함께 걷는다. 글과 서식은 남긴다.
+    pub fn remove_hyperlink_fields_native(&mut self, indices: &[usize]) -> Result<(), HwpError> {
+        let mut wanted: BTreeSet<usize> = indices.iter().copied().collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let mut edit = ObjectEdit::default();
+        let mut document = self.document.clone();
+        let mut next = 0;
+        let mut open: Vec<(Place, u32)> = Vec::new();
+        sections(&mut document, &mut |_, at, slot| {
+            let Slot::Enter(p) = slot else {
+                return Ok(());
+            };
+            let list = list_of(at);
+            for index in (0..p.orphan_field_ends.len()).rev() {
+                let id = p.orphan_field_ends[index].begin_id_ref;
+                let pair = (open.iter()).position(|(place, open)| *open == id && *place == list);
+                if let Some(pair) = pair {
+                    open.swap_remove(pair);
+                    p.remove_orphan_field_end(index);
+                    edit.touch(at);
+                }
+            }
+            let mut chosen = Vec::new();
+            for (c, control) in p.controls.iter().enumerate() {
+                let Some(field) = hyperlink(control) else {
+                    continue;
+                };
+                if wanted.remove(&next) {
+                    chosen.push((c, field.field_id));
+                }
+                next += 1;
+            }
+            for (c, id) in chosen.into_iter().rev() {
+                edit.touch(at);
+                if p.unwrap_field_control(c) {
+                    continue;
+                }
+                if !p.remove_unclosed_field_begin(c) {
+                    return Err(stale());
+                }
+                if id != 0 {
+                    open.push((list.clone(), id));
+                }
+            }
+            Ok(())
+        })?;
+        if !wanted.is_empty() {
+            return Err(stale());
+        }
+        self.install_object_edit(document, edit)
     }
 
     /// `(번호, 글자 자리, 원문)`의 글자를 `mask`로 바꾼다. 줄바꿈과 탭은 둔다. 원문이 하나라도 다르거나

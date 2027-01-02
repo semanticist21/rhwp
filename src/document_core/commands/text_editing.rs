@@ -5,8 +5,8 @@ use super::super::helpers::{
     logical_to_text_slot, text_to_logical_offset,
 };
 use super::super::hyperlink::{crossed_cell_links, HyperlinkTarget};
-use super::super::hyperlink_spans::{link_spans, LinkSpan};
-use super::super::queries::memo_query::prepare_memo_merge;
+use super::super::hyperlink_spans::shorten_links_around;
+use super::super::queries::memo_query::prepare_mark_merge;
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{
     clamped_control_positions, mark_inside, passed_objects, split_slot_rank,
@@ -129,32 +129,6 @@ fn boundary_controls_to_delete(
             .then_some(index)
         })
         .collect()
-}
-
-/// 지울 범위가 모두 품은 여러 문단 링크를 푼다. 한 문단 링크는 글을 모두 지우면 함께 사라진다(`mark_inside`).
-/// 남기면 글 없는 링크가 주소를 지닌 채 문서에 남는다.
-fn remove_links_within(
-    paragraphs: &mut [Paragraph],
-    (start_para, start): (usize, (usize, usize)),
-    end: (usize, usize),
-) {
-    if start_para == end.0 {
-        return;
-    }
-    let inside = |paragraphs: &[Paragraph], span: &LinkSpan| {
-        let para = &paragraphs[span.first];
-        let after_start = span.first > start_para
-            || (span.first == start_para && {
-                let positions = clamped_control_positions(para);
-                let at = positions[span.control];
-                at > start.0
-                    || (at == start.0 && split_slot_rank(para, &positions, span.control) >= start.1)
-            });
-        after_start && (span.last, span.end) <= end
-    };
-    while let Some(span) = (link_spans(paragraphs).into_iter()).find(|s| inside(paragraphs, s)) {
-        span.remove_marks(paragraphs);
-    }
 }
 
 /// 개체를 걷을 때 함께 사라진 메모(`memos`)를 남은 컨트롤 번호 목록에서 빼고 뒤 번호를 당긴다.
@@ -462,8 +436,7 @@ pub(super) fn delete_logical_cell_range(
     logical: (usize, usize),
     keep_floats: bool,
 ) -> RemovedNumbers {
-    prepare_memo_merge(paragraphs, start_para, end_para, logical, true);
-    remove_links_within(paragraphs, (start_para, start), (end_para, end.0));
+    prepare_mark_merge(paragraphs, start_para, end_para, logical, true);
     let plan = BoundaryPlan::new(
         paragraphs,
         start_para,
@@ -575,17 +548,12 @@ fn delete_cell_range(
             end_offset,
         )));
     }
-    prepare_memo_merge(
+    prepare_mark_merge(
         paragraphs,
         start_para,
         end_para,
         (start_offset, end_offset),
         false,
-    );
-    remove_links_within(
-        paragraphs,
-        (start_para, (start_offset, 0)),
-        (end_para, end_offset),
     );
     let mut renumber = delete_paragraph_boundary(&mut paragraphs[end_para], 0, end_offset);
     renumber |= paragraphs.drain(start_para + 1..end_para).any(|mut para| {
@@ -708,6 +676,13 @@ fn delete_cell_range_logical(
     } else {
         // 양쪽 경계가 유효한지 모두 확인한 뒤 변경한다.
         let last_boundary = logical_cell_boundary(last, 0, end_offset)?;
+        prepare_mark_merge(
+            paragraphs,
+            start_para,
+            end_para,
+            (start_offset, end_offset),
+            true,
+        );
         renumber |= delete_logical_cell_boundary(&mut paragraphs[end_para], last_boundary);
         renumber |= paragraphs.drain(start_para + 1..end_para).any(|mut para| {
             para.controls
@@ -6464,17 +6439,12 @@ impl DocumentCore {
         }
 
         let plan = if cell_ctx.is_none() {
-            prepare_memo_merge(
+            prepare_mark_merge(
                 &mut self.document.sections[section_idx].paragraphs,
                 start_para,
                 end_para,
                 form_logical_offsets.unwrap_or((start_offset, end_offset)),
                 form_logical_offsets.is_some(),
-            );
-            remove_links_within(
-                &mut self.document.sections[section_idx].paragraphs,
-                (start_para, start),
-                (end_para, end.0),
             );
             BoundaryPlan::new(
                 &self.document.sections[section_idx].paragraphs,
@@ -6911,6 +6881,8 @@ impl DocumentCore {
                 &self.document.sections[section_idx].paragraphs[para_idx],
             );
             if let Some(meta) = restore_meta {
+                let before = &mut self.document.sections[section_idx].paragraphs[para_idx];
+                new_para.marks = before.marks.split(before.text.chars().count());
                 restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
             }
             self.document.sections[section_idx]
@@ -7017,6 +6989,8 @@ impl DocumentCore {
             // 기본 상속은 유지하되, merge undo가 준 원래 문단 메타는 모든 생성 분기에서
             // 동일하게 적용해야 한다 (Task #2342 review).
             if let Some(meta) = restore_meta {
+                let before = &mut self.document.sections[section_idx].paragraphs[para_idx];
+                new_para.marks = before.marks.split(before.text.chars().count());
                 restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
             }
             self.document.sections[section_idx]
@@ -9942,6 +9916,7 @@ impl DocumentCore {
             ));
         }
         let origin = paras[first].line_segs.first().map(|seg| seg.vertical_pos);
+        shorten_links_around(paras, first..end)?;
         paras.drain(first..end);
         if let (Some(origin), Some(next)) = (origin, paras.get_mut(first)) {
             shift_paragraph_vpos_origin(next, origin);
