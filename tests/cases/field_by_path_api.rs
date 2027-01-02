@@ -295,3 +295,123 @@ fn collect_text(node: &rhwp::renderer::render_tree::RenderNode, out: &mut String
         collect_text(child, out);
     }
 }
+
+fn json(text: String) -> serde_json::Value {
+    serde_json::from_str(&text).unwrap()
+}
+
+/// 한컴의 캡션 번호 넣기처럼 캡션에 넣은 표 번호는 그 표의 번호이고, 본문에 넣은 번호는 앞 표의 번호다. 넣을 때
+/// 문서의 다른 번호도 다시 매기고, 저장해도 남는다.
+#[test]
+fn object_numbers_inserted_by_path_follow_the_object() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let add_table = |doc: &mut HwpDocument, para: usize| {
+        let made = json(doc.create_table_native(0, para, 0, 1, 1).unwrap());
+        let at = |key: &str| made[key].as_u64().unwrap() as usize;
+        (at("paraIdx"), at("controlIdx"))
+    };
+    let (first, _) = add_table(&mut doc, 0);
+    let (para, control) = add_table(&mut doc, first + 1);
+    doc.set_table_properties_native(
+        0,
+        para,
+        control,
+        r#"{"hasCaption":true,"captionDirection":3}"#,
+    )
+    .unwrap();
+    let caption = [(control, 65534, 0)];
+    let shown = |doc: &HwpDocument, para: usize| -> Vec<(AutoNumberType, u16)> {
+        let Control::Table(table) = &doc.document().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("표");
+        };
+        let body = &doc.document().sections[0].paragraphs[para + 1];
+        (table.caption.as_ref().unwrap().paragraphs[0]
+            .controls
+            .iter())
+        .chain(&body.controls)
+        .filter_map(|control| match control {
+            Control::AutoNumber(number) => Some((number.number_type, number.assigned_number)),
+            _ => None,
+        })
+        .collect()
+    };
+    let old = shown(&doc, para).len();
+    doc.insert_auto_number_by_path(0, para, &caption, 0, AutoNumberType::Table)
+        .unwrap();
+    doc.insert_auto_number_by_path(0, para + 1, &[], 0, AutoNumberType::Table)
+        .unwrap();
+    assert_eq!(shown(&doc, para), vec![(AutoNumberType::Table, 2); old + 2]);
+    for saved in reopen_both(&doc) {
+        assert_eq!(shown(&saved, para), shown(&doc, para));
+    }
+    add_table(&mut doc, 0);
+    let para = (para..doc.document().sections[0].paragraphs.len())
+        .find(|&p| {
+            matches!(doc.document().sections[0].paragraphs[p].controls.get(control),
+                Some(Control::Table(table)) if table.caption.is_some())
+        })
+        .unwrap();
+    doc.insert_auto_number_by_path(0, para + 1, &[], 0, AutoNumberType::Table)
+        .unwrap();
+    assert_eq!(shown(&doc, para), vec![(AutoNumberType::Table, 3); old + 3]);
+}
+
+/// 누름틀 값을 Enter로 나눈 여러 문단 필드는 본문·칸·머리말·각주·바탕쪽 어디에 있든 시작과 끝, 값을 준다.
+#[test]
+fn fields_over_several_paragraphs_are_listed_everywhere() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    // 구역 정의가 든 첫 문단을 피해 둘째 문단에 둔다.
+    doc.split_paragraph_native(0, 0, 0, None).unwrap();
+    doc.insert_text_native(0, 1, 0, "앞뒤").unwrap();
+    let made = json(
+        doc.insert_click_here_field_at(0, 1, 1, "안내", "", "이름", true)
+            .unwrap(),
+    );
+    let id = made["fieldId"].as_u64().unwrap() as u32;
+    doc.set_field_value_by_id(id, "하나둘").unwrap();
+    doc.split_paragraph_native(0, 1, 3, None).unwrap();
+    let inner = doc.document().sections[0].paragraphs[1..].to_vec();
+    assert_eq!(
+        (inner[0].text.as_str(), inner[1].text.as_str()),
+        ("앞하나", "둘뒤")
+    );
+    assert!(doc.field_targets_native().is_empty());
+
+    doc.insert_footnote_native(0, 2, 2).unwrap();
+    doc.create_header_footer_native(0, true, 0).unwrap();
+    doc.create_master_page_native(0, r#"{"applyTo":0}"#)
+        .unwrap();
+    let table = json(doc.create_table_native(0, 0, 0, 1, 1).unwrap());
+    assert!(table["ok"].as_bool().unwrap());
+    let section = &mut doc.document_mut().sections[0];
+    section.section_def.master_pages[0].paragraphs = inner.clone();
+    for p in &mut section.paragraphs {
+        for control in &mut p.controls {
+            match control {
+                Control::Header(header) => header.paragraphs = inner.clone(),
+                Control::Footnote(note) => note.paragraphs = inner.clone(),
+                Control::Table(table) => table.cells[0].paragraphs = inner.clone(),
+                _ => {}
+            }
+        }
+    }
+
+    let targets = doc.spanning_field_targets_native();
+    let places: Vec<_> = (targets.iter())
+        .map(|t| (t.cell_path.len(), t.master.is_some()))
+        .collect();
+    assert_eq!(places.len(), 5, "{targets:?}");
+    assert_eq!(places.iter().filter(|p| **p == (0, false)).count(), 1);
+    assert_eq!(places.iter().filter(|p| **p == (1, false)).count(), 3);
+    assert_eq!(places.iter().filter(|p| **p == (0, true)).count(), 1);
+    for target in &targets {
+        assert_eq!(target.name.as_deref(), Some("이름"));
+        assert_eq!(target.value, "하나\n둘");
+        assert_eq!((target.start, target.end), (1, 1));
+        let first = target.cell_path.last().map_or(target.para, |step| step.2);
+        assert_eq!(target.end_cell_para, Some(first + 1));
+    }
+}

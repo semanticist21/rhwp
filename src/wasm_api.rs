@@ -195,6 +195,19 @@ fn compose_header_footer(
     }
 }
 
+/// 글자 자리에 넣는 자동 번호의 갈래.
+fn auto_number_kind(kind: &str) -> Result<crate::model::control::AutoNumberType, JsValue> {
+    use crate::model::control::AutoNumberType;
+    Ok(match kind {
+        "page" => AutoNumberType::Page,
+        "total" => AutoNumberType::TotalPage,
+        "picture" => AutoNumberType::Picture,
+        "table" => AutoNumberType::Table,
+        "equation" => AutoNumberType::Equation,
+        _ => return Err(JsValue::from_str("모르는 번호 갈래")),
+    })
+}
+
 /// [Task #1161] 클립보드 API 의 cellPath JSON 인자 파싱.
 /// 빈 문자열 또는 `"[]"` 면 본문(빈 경로), 그 외에는
 /// `[{"controlIndex","cellIndex","cellParaIndex"}, ...]` 를 파싱한다.
@@ -10685,8 +10698,8 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
-    /// 본문 문단 글자 자리(엔진 글자 좌표)에 쪽 번호(`page`)나 전체 쪽수(`total`) 자동 번호를
-    /// 넣는다. 한컴 입력 > 상용구의 현재 쪽 번호·전체 쪽수다.
+    /// 본문 문단 글자 자리(엔진 글자 좌표)에 쪽 번호(`page`)·전체 쪽수(`total`)나 그림(`picture`)·표(`table`)·
+    /// 수식(`equation`) 번호를 넣는다.
     #[wasm_bindgen(js_name = insertAutoNumber)]
     pub fn insert_auto_number_api(
         &mut self,
@@ -10695,12 +10708,7 @@ impl HwpDocument {
         char_offset: u32,
         kind: &str,
     ) -> Result<(), JsValue> {
-        use crate::model::control::AutoNumberType;
-        let number_type = match kind {
-            "page" => AutoNumberType::Page,
-            "total" => AutoNumberType::TotalPage,
-            _ => return Err(JsValue::from_str("모르는 번호 갈래")),
-        };
+        let number_type = auto_number_kind(kind)?;
         self.insert_auto_number_at(
             section_idx as usize,
             para_idx as usize,
@@ -10711,7 +10719,8 @@ impl HwpDocument {
     }
 
     /// 표 셀·글상자·머리말·꼬리말·각주·미주 문단(경로 JSON은 `[{controlIndex, cellIndex, cellParaIndex}]`,
-    /// 빈 배열은 본문)의 글자 자리에 쪽 번호(`page`)·전체 쪽수(`total`) 자동 번호를 넣는다.
+    /// 빈 배열은 본문)의 글자 자리에 쪽 번호(`page`)·전체 쪽수(`total`)나 그림(`picture`)·표(`table`)·수식(`equation`)
+    /// 번호를 넣는다. 캡션에서는 그 개체의 번호가 된다.
     #[wasm_bindgen(js_name = insertAutoNumberByPath)]
     pub fn insert_auto_number_by_path_api(
         &mut self,
@@ -10721,12 +10730,7 @@ impl HwpDocument {
         char_offset: u32,
         kind: &str,
     ) -> Result<(), JsValue> {
-        use crate::model::control::AutoNumberType;
-        let number_type = match kind {
-            "page" => AutoNumberType::Page,
-            "total" => AutoNumberType::TotalPage,
-            _ => return Err(JsValue::from_str("모르는 번호 갈래")),
-        };
+        let number_type = auto_number_kind(kind)?;
         let path = DocumentCore::parse_cell_path(path_json)?;
         self.insert_auto_number_by_path(
             section_idx as usize,
@@ -10767,8 +10771,6 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// 문서의 모든 필드(머리말·꼬리말·주석·바탕쪽 안 포함)와 문단 주소. JSON
-    /// `[{section, para, cellPath, master?, fieldId, fieldType, command, start, end, value}]`.
     /// 선택한 영문·전각/반각 글자를 문단의 원래 문자 위치에서 고친다.
     #[wasm_bindgen(js_name = convertLettersAtPath)]
     pub fn convert_letters_at_path_api(
@@ -10820,7 +10822,9 @@ impl HwpDocument {
             .map_err(Into::into)
     }
 
-    /// `master`가 있으면 `para`는 그 바탕쪽의 문단 번호다.
+    /// 문서의 모든 필드(머리말·꼬리말·주석·바탕쪽 안 포함)와 문단 주소. JSON
+    /// `[{section, para, cellPath, master?, fieldId, fieldType, command, start, end, value}]`.
+    /// `master`가 있으면 `para`는 그 바탕쪽의 문단 번호다. 여러 문단에 걸친 필드는 셀의 계산식만 있다.
     #[wasm_bindgen(js_name = getFieldTargets)]
     pub fn get_field_targets(&self) -> String {
         serde_json::to_string(&self.field_targets_native()).unwrap_or_else(|_| "[]".into())
@@ -10832,6 +10836,13 @@ impl HwpDocument {
     pub fn get_field_targets_with_link_parts(&self) -> String {
         serde_json::to_string(&self.field_targets_with_link_parts_native())
             .unwrap_or_else(|_| "[]".into())
+    }
+
+    /// `getFieldTargets`에 없는, 여러 문단에 걸친 필드 목록. 필드마다 여는 문단에 하나이고 `endCellPara`가 같은 문단
+    /// 목록의 끝 문단이다. 머리말·꼬리말·주석·바탕쪽도 본다. 링크와 자료 연결은 `getFieldTargetsWithLinkParts`가 준다.
+    #[wasm_bindgen(js_name = getSpanningFieldTargets)]
+    pub fn get_spanning_field_targets(&self) -> String {
+        serde_json::to_string(&self.spanning_field_targets_native()).unwrap_or_else(|_| "[]".into())
     }
 
     /// 문서 글 전체 — `GetTextFile("TEXT")`. CP949 수치 참조를 적용한 JSON 문자열이다.

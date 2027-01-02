@@ -2244,8 +2244,8 @@ impl DocumentCore {
         Ok(r#"{"ok":true}"#.to_string())
     }
 
-    /// 본문 문단 글자 자리 `char_idx`(엔진 글자 좌표)에 쪽 번호·전체 쪽수 자동 번호를 넣는다.
-    /// 한컴 입력 > 상용구의 현재 쪽 번호·전체 쪽수가 넣는 `hp:autoNum` 이다.
+    /// 본문 문단 글자 자리 `char_idx`(엔진 글자 좌표)에 쪽 번호·전체 쪽수나 그림·표·수식 번호를 넣는다.
+    /// 한컴 입력 > 상용구의 현재 쪽 번호·전체 쪽수, 캡션 번호 넣기가 넣는 `hp:autoNum` 이다.
     pub fn insert_auto_number_at(
         &mut self,
         sec: usize,
@@ -2271,6 +2271,7 @@ impl DocumentCore {
             control_index
         };
         self.shift_active_field_for_control_insert(sec, para_idx, control_index);
+        self.number_inserted_object_code(number_type);
 
         self.reflow_paragraph(sec, para_idx);
         let hwp3_layout = self.document.layout_profile().hwp3_layout();
@@ -2289,7 +2290,8 @@ impl DocumentCore {
     }
 
     /// 표 셀·글상자·머리말·꼬리말·각주·미주 문단(경로는 [`Self::insert_text_in_cell_by_path`]와 같은
-    /// 꼴)의 글자 자리에 쪽 번호·전체 쪽수 자동 번호를 넣는다. 한컴 입력 > 상용구는 이 자리들에도 넣는다.
+    /// 꼴)의 글자 자리에 쪽 번호·전체 쪽수나 그림·표·수식 번호를 넣는다. 캡션에서는 그 개체의 번호다.
+    /// 한컴 입력 > 상용구와 캡션 번호 넣기는 이 자리들에도 넣는다.
     pub fn insert_auto_number_by_path(
         &mut self,
         sec: usize,
@@ -2304,8 +2306,19 @@ impl DocumentCore {
         let para = self.get_cell_paragraph_mut_by_path(sec, parent_para_idx, path)?;
         insert_auto_number_in_para(para, char_idx, number_type);
         self.document.sections[sec].raw_stream = None;
+        self.number_inserted_object_code(number_type);
         self.reflow_field_path_paragraph(sec, parent_para_idx, path, None);
         Ok(())
+    }
+
+    /// 방금 넣은 그림·표·수식 번호에 표시 번호를 매긴다. 쪽 번호는 쪽을 나눌 때 정해진다.
+    fn number_inserted_object_code(&mut self, number_type: AutoNumberType) {
+        if matches!(
+            number_type,
+            AutoNumberType::Picture | AutoNumberType::Table | AutoNumberType::Equation
+        ) {
+            self.refresh_object_numbers(None);
+        }
     }
 
     /// 경로 문단(표 칸·머리말·바탕쪽 표 칸 등)의 글자 자리에 고른 번호 모양(표 134 코드)의 쪽 번호를 넣는다.

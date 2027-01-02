@@ -538,6 +538,24 @@ impl DocumentCore {
         self.field_targets(true)
     }
 
+    /// [`Self::field_targets_native`]에 없는, 여러 문단에 걸친 필드 목록. 필드마다 여는 문단에 하나이고
+    /// `end_cell_para`가 같은 문단 목록의 끝 문단이다. 본문과 그 안 칸, 머리말·꼬리말, 주석, 바탕쪽을 모두 본다.
+    /// 링크와 자료 연결은 [`Self::field_targets_with_link_parts_native`]가 문단마다 준다.
+    pub fn spanning_field_targets_native(&self) -> Vec<FieldTarget> {
+        let mut out = Vec::new();
+        for (section, sec) in self.document.sections.iter().enumerate() {
+            collect_spanning_fields(&sec.paragraphs, section, None, &mut out);
+            for (slot, master) in sec.section_def.master_pages.iter().enumerate() {
+                let from = out.len();
+                collect_spanning_fields(&master.paragraphs, section, None, &mut out);
+                for target in &mut out[from..] {
+                    target.master = Some(slot);
+                }
+            }
+        }
+        out
+    }
+
     fn field_targets(&self, parts: bool) -> Vec<FieldTarget> {
         let mut out = Vec::new();
         for (section, sec) in self.document.sections.iter().enumerate() {
@@ -3307,7 +3325,7 @@ pub struct FieldTarget {
     pub name: Option<String>,
     pub start: usize,
     pub end: usize,
-    /// 두 문단 이상에 걸친 계산식이면 끝 글자가 든 셀 문단이다.
+    /// 두 문단 이상에 걸친 계산식·필드면 같은 문단 목록에서 끝 글자가 든 문단이다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_cell_para: Option<usize>,
     /// 여러 문단에 걸친 링크가 이 문단에서 덮은 부분이면, 같은 문단 목록에서 링크를 여는 문단이다.
@@ -3399,17 +3417,83 @@ pub(crate) fn spanning_formulas(paragraphs: &[Paragraph]) -> Vec<SpanningFormula
     spans
 }
 
-/// `list`에서 여러 문단에 걸친 하이퍼링크와 자료 연결을 덮인 문단마다 하나씩 담는다. `child`는 목록이 든 자리
-/// (본문 문단, 앞 경로, 컨트롤, 칸)이고 본문과 바탕쪽은 없다.
-fn collect_link_parts(
+/// 문단 목록이 든 자리(본문 문단, 앞 경로, 컨트롤, 칸). 본문과 바탕쪽은 없다.
+type ListPlace<'a> = Option<(usize, &'a [(usize, usize, usize)], usize, usize)>;
+
+/// `child` 목록의 `index` 문단 주소.
+fn place_in(child: ListPlace, index: usize) -> (usize, Vec<(usize, usize, usize)>) {
+    match child {
+        Some((para, path, control, cell)) => (para, [path, &[(control, cell, index)]].concat()),
+        None => (index, Vec::new()),
+    }
+}
+
+fn is_link(field: &Field) -> bool {
+    field.field_type == FieldType::Hyperlink || is_proof_link(field)
+}
+
+/// `list`와 그 안쪽 목록에서, 링크와 셀의 계산식을 뺀 여러 문단 필드를 여는 문단에 하나씩 담는다.
+fn collect_spanning_fields(
     list: &[Paragraph],
     section: usize,
-    child: Option<(usize, &[(usize, usize, usize)], usize, usize)>,
+    child: ListPlace,
     out: &mut Vec<FieldTarget>,
 ) {
     for span in field_spans(list, |field| {
-        field.field_type == FieldType::Hyperlink || is_proof_link(field)
+        !is_link(field) && field.field_type != FieldType::Formula
     }) {
+        let Some(field) = span.field(list) else {
+            continue;
+        };
+        let (para, cell_path) = place_in(child, span.first);
+        let parts: Vec<String> = (span.first..=span.last)
+            .filter_map(|index| {
+                let (start, end) = span.part(list, index)?;
+                let text = list[index].text.chars();
+                Some(text.skip(start).take(end.saturating_sub(start)).collect())
+            })
+            .collect();
+        out.push(FieldTarget {
+            section,
+            para,
+            cell_path,
+            master: None,
+            control_index: span.control,
+            field_id: field.field_id,
+            field_type: field.field_type_str(),
+            command: field.command.clone(),
+            name: field.ctrl_data_name.clone(),
+            start: span.start,
+            end: span.end,
+            end_cell_para: Some(span.last),
+            opener_para: None,
+            value: parts.join("\n"),
+            editable_in_form: field.is_editable_in_form(),
+        });
+    }
+    for (index, p) in list.iter().enumerate() {
+        for (control, item) in p.controls.iter().enumerate() {
+            for (cell, paragraphs) in crate::document_core::hyperlink::child_lists(item) {
+                let (para, path) = place_in(child, index);
+                collect_spanning_fields(
+                    paragraphs,
+                    section,
+                    Some((para, &path, control, cell)),
+                    out,
+                );
+            }
+        }
+    }
+}
+
+/// `list`에서 여러 문단에 걸친 하이퍼링크와 자료 연결을 덮인 문단마다 하나씩 담는다.
+fn collect_link_parts(
+    list: &[Paragraph],
+    section: usize,
+    child: ListPlace,
+    out: &mut Vec<FieldTarget>,
+) {
+    for span in field_spans(list, is_link) {
         let Some(field) = span.field(list) else {
             continue;
         };
@@ -3417,12 +3501,7 @@ fn collect_link_parts(
             let Some((start, end)) = span.part(list, index) else {
                 continue;
             };
-            let (para, cell_path) = match child {
-                Some((para, path, control, cell)) => {
-                    (para, [path, &[(control, cell, index)]].concat())
-                }
-                None => (index, Vec::new()),
-            };
+            let (para, cell_path) = place_in(child, index);
             out.push(FieldTarget {
                 section,
                 para,

@@ -54,6 +54,28 @@ fn error(message: impl Into<String>) -> HwpError {
     HwpError::RenderError(message.into())
 }
 
+/// 복사한 표의 글. 한컴 12.30처럼 표 앞 줄바꿈 뒤에 셀 문단마다 한 줄씩 CRLF로 끝내고, 안쪽 표의 글도 놓인 자리에
+/// 같은 꼴로 넣는다. 수식은 한컴도 넣지 않는다.
+fn copied_table_text(table: &Table) -> String {
+    let mut cells: Vec<_> = table.cells.iter().collect();
+    cells.sort_by_key(|cell| (cell.row, cell.col));
+    let mut text = String::from("\r\n");
+    for paragraph in cells.iter().flat_map(|cell| &cell.paragraphs) {
+        let mut chars = paragraph.text.chars();
+        let mut from = 0;
+        for (control, at) in (paragraph.controls.iter()).zip(paragraph.control_text_positions()) {
+            if let Control::Table(inner) = control {
+                text.extend(chars.by_ref().take(at.saturating_sub(from)));
+                from = from.max(at);
+                text.push_str(&copied_table_text(inner));
+            }
+        }
+        text.extend(chars);
+        text.push_str("\r\n");
+    }
+    text
+}
+
 /// 문단 `para` 의 `control_idx` 표가 놓인 저장 줄에 다른 글자처럼 취급 개체(수식·각주 등)도 있는가.
 fn shares_stored_line(para: &Paragraph, control_idx: usize) -> bool {
     use crate::renderer::layout::control_line_seg_index;
@@ -1485,14 +1507,7 @@ impl DocumentCore {
         range: (u16, u16, u16, u16),
     ) -> Result<String, HwpError> {
         let block = self.table_cell_block_by_path(section_idx, parent_para_idx, path, range)?;
-        let mut cells: Vec<_> = block.cells.iter().collect();
-        cells.sort_by_key(|cell| (cell.row, cell.col));
-        // 한컴 12.30처럼 표 앞 줄바꿈 뒤에 셀 문단마다 한 줄씩 CRLF로 끝낸다.
-        let mut text = String::from("\r\n");
-        for paragraph in cells.iter().flat_map(|cell| &cell.paragraphs) {
-            text.push_str(&paragraph.text);
-            text.push_str("\r\n");
-        }
+        let text = copied_table_text(&block);
         // 클립보드 문단(글자 모양·문단 모양·컨트롤 자료)은 표 복사와 같게 만들고 표만 블록으로 바꾼다.
         let depth = path.len() - 1;
         self.copy_control_native(section_idx, parent_para_idx, &path[..depth], path[depth].0)?;

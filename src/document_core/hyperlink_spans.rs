@@ -21,7 +21,7 @@ pub(crate) struct LinkSpan {
     pub(crate) first: usize,
     /// 첫 문단에서 링크를 여는 컨트롤.
     pub(crate) control: usize,
-    start: usize,
+    pub(crate) start: usize,
     pub(crate) last: usize,
     pub(crate) end: usize,
 }

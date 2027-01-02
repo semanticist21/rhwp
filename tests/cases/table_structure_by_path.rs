@@ -281,6 +281,51 @@ fn table_properties_by_path_reach_inner_and_header_tables() {
     }
 }
 
+/// 한컴 12.30이 클립보드에 두는 글: 안쪽 표의 글은 놓인 문단 자리에 들고, 수식은 들지 않는다.
+#[test]
+fn copied_cell_text_includes_nested_tables() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let made: serde_json::Value =
+        serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 2).unwrap()).unwrap();
+    let (para, control) = (
+        made["paraIdx"].as_u64().unwrap() as usize,
+        made["controlIdx"].as_u64().unwrap() as usize,
+    );
+    core.insert_text_in_cell_native(0, para, control, 0, 0, 0, "앞뒤")
+        .unwrap();
+    core.create_table_in_cell_by_path_native(
+        0,
+        para,
+        &[(control, 0, 0)],
+        1,
+        2,
+        2,
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    for (cell, text) in [(0, "안칸"), (3, "안끝")] {
+        core.insert_text_in_cell_by_path(0, para, &[(control, 0, 1), (0, cell, 0)], 0, text)
+            .unwrap();
+    }
+    core.insert_text_in_cell_native(0, para, control, 1, 0, 0, "수식뒤")
+        .unwrap();
+    core.insert_equation_by_path_native(0, para, &[(control, 1, 0)], 2, "a over b", 1000, 0)
+        .unwrap();
+    let copied: serde_json::Value = serde_json::from_str(
+        &core
+            .copy_table_cells_by_path(0, para, &[(control, 0, 0)], (0, 0, 0, 1))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        copied["text"],
+        "\r\n앞\r\n\r\n안칸\r\n\r\n\r\n안끝\r\n\r\n뒤\r\n수식뒤\r\n"
+    );
+}
+
 /// 셀 블록 복사·붙이기, 행/열 바꾸기, 셀 너비를 같게를 칸 안 표에 한다.
 #[test]
 fn cell_block_commands_by_path_reach_inner_table() {

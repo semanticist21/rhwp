@@ -1654,7 +1654,7 @@ impl DocumentCore {
     /// 캡션 없는 개체도 순번을 차지한다. 원본의 저장 번호는 두고 뒤 구역까지 표시 번호만 다시 매긴다.
     /// 본문 독립 번호는 조판할 때 글자로 바뀐다. 호출자가 통째로 다시 짤 구역을 빼고
     /// 표시가 바뀐 문단만 갱신해, 표가 자란 문단의 저장 줄을 맞출 표시를 유지한다.
-    pub(super) fn refresh_object_numbers(&mut self, rebuilding: Option<usize>) {
+    pub(crate) fn refresh_object_numbers(&mut self, rebuilding: Option<usize>) {
         let mut changed = Vec::new();
         crate::parser::assign_object_numbers_with_changes(&mut self.document, |section, para| {
             if Some(section) != rebuilding {
