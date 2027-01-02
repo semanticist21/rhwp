@@ -8879,23 +8879,80 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     // 열에 놓이는 차례대로 (UTF-16 자리, 글자, 전진, 글자 높이나 개체 두께, 전진 뒤에 드는 자간).
     let mut slots: Vec<(u32, Option<char>, f64, i32, f64)> = Vec::new();
     let controls = para.control_utf16_positions();
-    let mut objects = composed
-        .tac_controls
-        .iter()
-        .filter_map(|&(pos, length, control)| match para.controls.get(control) {
-            Some(Control::Picture(picture)) => Some((
-                pos,
-                *controls.get(control)?,
-                crate::renderer::hwpunit_to_px(length, dpi),
-                picture.common.height as i32,
-            )),
-            _ => None,
-        })
-        .peekable();
-    let has_objects = objects.peek().is_some();
+    // 본문은 눕힌 쪽에 가로쓰기처럼 그리므로 그리기와 쪽 나눔이 세는 글 사이 개체(수식·도형·주석 번호)를 모두 센다.
+    // ponytail: 세로 칸·글상자는 그 가운데 표·그림의 대역만 그리므로 그림만 센다.
+    let in_body = styles.text_direction() != 0;
+    let flow = if in_body {
+        flow_inline_controls(para, styles)
+    } else {
+        Vec::new()
+    };
+    let px = |length: i32| crate::renderer::hwpunit_to_px(length, dpi);
+    let mut objects: Vec<(usize, u32, f64, i32)> = if in_body {
+        flow.iter()
+            .map(|c| {
+                (
+                    c.char_position,
+                    c.utf16_position,
+                    px(c.width_hwp),
+                    c.height_hwp,
+                )
+            })
+            .collect()
+    } else {
+        (composed.tac_controls.iter())
+            .filter_map(|&(pos, length, control)| match para.controls.get(control) {
+                Some(Control::Picture(picture)) => {
+                    let start = *controls.get(control)?;
+                    Some((pos, start, px(length), picture.common.height as i32))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let has_objects = objects.iter().any(|object| object.3 > 0);
+    // 덧말·글자 겹침은 조합한 줄에 끼운 런이 자리를 가진다.
+    let overlaps: Vec<u32> = (para.controls.iter().zip(&controls))
+        .filter(|(control, _)| matches!(control, Control::CharOverlap(_) | Control::Ruby(_)))
+        .map(|(_, &start)| start)
+        .collect();
+    objects.retain(|object| !overlaps.contains(&object.1));
+    let mut objects = objects.into_iter().peekable();
+    let mut overlaps = overlaps.into_iter();
     let mut index = 0usize;
     for run in composed.lines.iter().flat_map(|line| &line.runs) {
         let text_style = run.text_style(styles);
+        // 제어 문자 자리에 끼운 런은 문단 글이 아니다. 글자 자리로 세면 그 뒤 열이 모두 늦은 글자에서 시작한다.
+        if run.inserted_control_text {
+            let start = (run.char_overlap.as_ref().and_then(|_| overlaps.next()))
+                .or_else(|| para.char_offsets.get(index).copied())
+                .or_else(|| slots.last().map(|slot| slot.0))
+                .unwrap_or(from);
+            while let Some((_, at, length, thickness)) = objects.next_if(|o| o.1 < start) {
+                slots.push((at, None, length, thickness, 0.0));
+            }
+            let advance = match &run.char_overlap {
+                Some(overlap) if in_body => {
+                    crate::renderer::char_overlap::advance(&run.text, overlap, &text_style)
+                }
+                _ => (run.text.chars())
+                    .map(|ch| {
+                        crate::renderer::layout::vertical_char_advance(
+                            ch,
+                            &text_style,
+                            text_direction,
+                        )
+                    })
+                    .sum(),
+            };
+            let thickness = (flow.iter())
+                .find(|control| control.utf16_position == start)
+                .map_or(0, |control| control.height_hwp)
+                .max(font_size_to_line_height(text_style.font_size, dpi));
+            // 앞뒤 글자와 한 어절이다.
+            slots.push((start, Some('\u{FFFC}'), advance, thickness, 0.0));
+            continue;
+        }
         for ch in run.text.chars() {
             while let Some((_, start, length, thickness)) = objects.next_if(|o| o.0 <= index) {
                 slots.push((start, None, length, thickness, 0.0));

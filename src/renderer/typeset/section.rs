@@ -339,6 +339,7 @@ impl TypesetEngine {
 
         let layout =
             PageLayoutInfo::from_page_def_with_storage(page_def, column_def, self.dpi, storage)?;
+        self.set_body_text_direction(layout.body_text_direction);
         // [#2403] 소스분기 프로파일 — 엔진(Cell)과 state 에 한 번에 배선.
         // 저장 구역과 맞는 HWP3 자연 쪽 경계를 되살렸다면 그 줄 위치도 파서가
         // 누적한 값이다. 한컴이 다시 저장한 HWP5의 원본 좌표와 구별한다.

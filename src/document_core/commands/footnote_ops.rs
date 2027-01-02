@@ -10,7 +10,7 @@ use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::{ParaMeta, Paragraph};
-use crate::renderer::composer::{reflow_line_segs, restamp_indentation, ParagraphBox};
+use crate::renderer::composer::{reflow_body_line_segs, restamp_indentation, ParagraphBox};
 
 /// 글을 밀어내는 문단 기준 어울림·자리차지 그림·도형. 글 앞·뒤 개체와 쪽·종이 기준 개체는 밀지 않는다.
 pub(super) fn wraps_text(control: &Control) -> bool {
@@ -437,14 +437,17 @@ impl DocumentCore {
 
         // 가변 참조로 리플로우 실행
         let section = &mut self.document.sections[section_idx];
+        // 세로쓰기 구역의 주석은 본문처럼 세워 그리므로 같은 세로 전진으로 나눈다.
+        let text_direction = section.section_def.text_direction;
         let ctrl = &mut section.paragraphs[para_idx].controls[control_idx];
         match ctrl {
             Control::Footnote(f) => {
                 if let Some(para) = f.paragraphs.get_mut(fn_para_idx) {
                     // 각주 본문 상자 — 각주 영역은 자기 열이 아니므로 미스냅.
-                    reflow_line_segs(
+                    reflow_body_line_segs(
                         para,
                         ParagraphBox::content_width_px(final_width, self.dpi),
+                        text_direction,
                         &styles,
                         self.dpi,
                     );
@@ -454,9 +457,10 @@ impl DocumentCore {
             Control::Endnote(e) => {
                 if let Some(para) = e.paragraphs.get_mut(fn_para_idx) {
                     // 미주 본문 상자 — 각주와 같은 이유로 미스냅.
-                    reflow_line_segs(
+                    reflow_body_line_segs(
                         para,
                         ParagraphBox::content_width_px(final_width, self.dpi),
+                        text_direction,
                         &styles,
                         self.dpi,
                     );
