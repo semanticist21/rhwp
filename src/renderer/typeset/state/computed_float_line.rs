@@ -47,6 +47,27 @@ impl TypesetState {
         (line_top, handled)
     }
 
+    /// 첫 글줄이 앞 계산 빈 호스트의 표와 겹치는 문단을 그 표 아래에서 시작하게 하고, 옮겼으면
+    /// 새 문단 위끝을 돌려준다.
+    pub(in crate::renderer::typeset) fn clear_computed_float_bands(
+        &mut self,
+        para_index: usize,
+        spacing_before: f64,
+        line_height: f64,
+    ) -> Option<f64> {
+        if !line_height.is_finite() || line_height <= 0.0 || !spacing_before.is_finite() {
+            return None;
+        }
+        let natural_top = self.data.current_height + spacing_before;
+        let (line_top, _) = self.computed_float_line_top(para_index, natural_top, line_height);
+        if line_top <= natural_top + 0.5 {
+            return None;
+        }
+        let origin = line_top - spacing_before;
+        self.data.current_height = origin;
+        Some(origin)
+    }
+
     /// 글자처럼 취급한 표의 줄도 글줄이다. 앞 계산 빈 호스트의 표 배제 영역과
     /// 그 줄 상자가 겹치면 글 문단의 첫 줄과 같이 영역 아래에서 시작한다.
     /// 공통 배제 소비(`apply_visible_float_exclusions`)는 계산 호스트의 밴드를
@@ -58,16 +79,10 @@ impl TypesetState {
         spacing_before: f64,
         line_height: f64,
     ) {
-        if !line_height.is_finite() || line_height <= 0.0 || !spacing_before.is_finite() {
+        let Some(origin) = self.clear_computed_float_bands(para_index, spacing_before, line_height)
+        else {
             return;
-        }
-        let natural_top = self.data.current_height + spacing_before;
-        let (line_top, _) = self.computed_float_line_top(para_index, natural_top, line_height);
-        if line_top <= natural_top + 0.5 {
-            return;
-        }
-        let origin = line_top - spacing_before;
-        self.data.current_height = origin;
+        };
         self.data.float_pushed_line_spacings.insert(
             para_index,
             FloatPushedFirstLine {

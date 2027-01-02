@@ -1166,10 +1166,42 @@ fn spacing_before_the_text_below_a_pasted_table_is_not_added_to_the_table() {
 fn a_split_table_pushed_by_a_pasted_table_reopens_where_it_was() {
     for rows in [1, 4, 10, 30] {
         for at in [0, 1] {
-            let mut core = hancom("6-long-tac0-s0.hwpx");
+            let mut core = hancom("../hancom_spaced_table/6-long-tac0-s0.hwpx");
             core.paste_html_native(0, 0, at, &long(rows))
                 .expect("paste");
-            assert_reopens_the_same(&core, &format!("{rows}행 {at}번째 자리"));
+            let case = format!("{rows}행 {at}번째 자리");
+            assert_reopens_the_same(&core, &case);
+            // 표가 든 문단의 줄은 윗글 바로 아래다. 한컴 파일의 줄 전진은 1600이다.
+            for (format, saved) in reopened(&core) {
+                let paragraphs = &saved.document().sections[0].paragraphs;
+                let above = (paragraphs.iter())
+                    .position(|para| "TOP".ends_with(&para.text) && para.text.len() > 1)
+                    .expect("윗글");
+                let top = |index: usize| paragraphs[index].line_segs[0].vertical_pos;
+                assert_eq!(top(above + 1), top(above) + 1600, "{case} / {format}");
+            }
+        }
+    }
+}
+
+/// 글과 여러 쪽짜리 표가 한 문단에 든 문서에 표를 붙이면, 표는 붙인 표 아래 남은 높이에서 나뉜다.
+#[test]
+fn a_split_table_in_a_text_paragraph_is_cut_below_the_pasted_table() {
+    for rows in [1, 2, 4, 10, 20, 30] {
+        for at in [0, 1] {
+            let mut core = hancom("text-host-long.hwpx");
+            core.paste_html_native(0, 0, at, &long(rows))
+                .expect("paste");
+            let case = format!("{rows}행 {at}번째 자리");
+            for (page, runs) in pages(&core).iter().enumerate() {
+                for (text, _, top, bottom) in runs {
+                    assert!(
+                        *top > BODY.0 && *bottom < BODY.1,
+                        "{case} / {page}쪽 {text}: {top}..{bottom}"
+                    );
+                }
+            }
+            assert_reopens_the_same(&core, &case);
         }
     }
 }

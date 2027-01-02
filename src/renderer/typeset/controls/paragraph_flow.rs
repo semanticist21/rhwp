@@ -155,12 +155,23 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
             crate::renderer::hwpunit_to_px(line.line_height.max(0), engine.dpi)
         });
     let host_col_w = st.prepare_table_paragraph_column(tac_line_probe, para_idx);
+    let spacing_before = styles
+        .para_styles
+        .get(para.para_shape_id as usize)
+        .map_or(0.0, |style| style.spacing_before);
     if tac_line_probe > 0.0 {
-        let spacing_before = styles
-            .para_styles
-            .get(para.para_shape_id as usize)
-            .map_or(0.0, |style| style.spacing_before);
         st.resolve_computed_float_table_line(para_idx, spacing_before, tac_line_probe);
+    } else if let Some(line) = para.line_segs.first().filter(|_| {
+        crate::renderer::typeset::para_has_visible_text(para)
+            && para.controls.iter().any(|control| {
+                matches!(control, Control::Table(table)
+                    if crate::renderer::float_placement::is_para_topbottom_float(&table.common))
+            })
+    }) {
+        // 자리차지 표가 든 글 문단도 첫 글줄이 앞 표 아래에서 시작한다. 표를 나눌 높이도 그
+        // 자리에서 잰다. 글줄은 표 뒤에 나오므로 배치에 글줄 원점을 따로 남기지 않는다.
+        let height = crate::renderer::hwpunit_to_px(line.line_height.max(0), engine.dpi);
+        st.clear_computed_float_bands(para_idx, spacing_before, height);
     }
     if st.place_mixed_host_line(para_idx, para, styles, measured_tables, engine.dpi) {
         return Ok(());
