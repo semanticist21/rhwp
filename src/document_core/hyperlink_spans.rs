@@ -11,7 +11,7 @@ use super::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType};
 use crate::model::event::DocumentEvent;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{Paragraph, StreamSlot};
 use crate::parser::tags::FIELD_HYPERLINK;
 
 /// 한 문단 목록에서 여러 문단에 걸친 링크.
@@ -138,6 +138,50 @@ pub(super) fn divide_links(
         }
     }
     Ok(())
+}
+
+/// `gone` 문단을 통째로 들어내기 전에, 그 안에서 시작하거나 끝나는 링크를 남는 문단까지로 줄인다.
+pub(crate) fn shorten_links_around(
+    list: &mut [Paragraph],
+    gone: std::ops::Range<usize>,
+) -> Result<(), HwpError> {
+    let cut = |span: &LinkSpan| gone.contains(&span.first) != gone.contains(&span.last);
+    while let Some(span) = link_spans(list).into_iter().find(cut) {
+        let (start, end) = if gone.contains(&span.last) {
+            let before = gone.start - 1;
+            let end = (before, list[before].text.chars().count());
+            ((span.first, span.start), end)
+        } else {
+            ((gone.end, 0), (span.last, span.end))
+        };
+        let Some(field) = span.field(list).cloned() else {
+            break;
+        };
+        span.remove_marks(list);
+        if start < end {
+            wrap_field_slots(list, start, end, false, field)?;
+        }
+    }
+    Ok(())
+}
+
+/// `para` 문단을 앞 문단에 합치면 글도 개체도 남지 않을 링크를 미리 푼다. 글자를 하나씩 지운 링크는 문단이
+/// 합쳐질 때 비는데, 그대로 두면 화면에 없는 주소가 문서에 남는다.
+pub(crate) fn drop_links_emptied_by_merge(list: &mut [Paragraph], para: usize) {
+    let emptied = |list: &[Paragraph], span: &LinkSpan| {
+        let (first, last) = (&list[span.first], &list[span.last]);
+        let end = (last.orphan_field_ends.iter())
+            .position(|end| end.begin_id_ref == span.field_id)
+            .map_or(0, |end| last.controls_before(StreamSlot::OrphanEnd(end)));
+        (span.first + 1, span.last, span.end) == (para, para, 0)
+            && span.start == first.text.chars().count()
+            && !(first.controls[span.control + 1..].iter())
+                .chain(&last.controls[..end])
+                .any(Control::is_logical_inline)
+    };
+    while let Some(span) = (link_spans(list).into_iter()).find(|span| emptied(list, span)) {
+        span.remove_marks(list);
+    }
 }
 
 /// 끝 표지까지 있는 여러 문단 링크를 끝 문단 차례로 준다.

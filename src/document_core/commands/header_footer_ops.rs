@@ -11,6 +11,7 @@ use crate::document_core::helpers::{
     build_tab_def_from_json, json_has_border_keys, json_has_tab_keys, logical_to_text_offset,
     navigable_text_len, parse_char_shape_mods, parse_json_i16_array, parse_para_shape_mods,
 };
+use crate::document_core::hyperlink_spans::drop_links_emptied_by_merge;
 use crate::document_core::{
     header_footer_apply_from_u8, header_footer_apply_to_u8, master_page_slot, DocumentCore,
     MASTER_PAGE_ROOT_PARA,
@@ -567,6 +568,7 @@ impl DocumentCore {
                 )));
             }
             merge_offset = paragraphs[hf_para_idx - 1].text.chars().count();
+            drop_links_emptied_by_merge(paragraphs, hf_para_idx);
             let removed = paragraphs.remove(hf_para_idx);
             removed_meta = super::super::helpers::removed_para_meta_field(&removed.capture_meta());
             paragraphs[hf_para_idx - 1].merge_from(&removed);

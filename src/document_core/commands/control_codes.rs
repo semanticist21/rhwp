@@ -605,6 +605,24 @@ pub(super) fn child_lists(
     lists
 }
 
+fn code_target(code: &ControlCode, steps: &[Step]) -> HyperlinkTarget {
+    HyperlinkTarget {
+        section: code.section,
+        para: code.para,
+        cell_path: steps.to_vec(),
+    }
+}
+
+/// 여는 표지를 걷은 필드의 끝 표지를 뒤 문단에서 찾아 걷는다.
+fn drop_field_end(after: &mut [Paragraph], field_id: u32) {
+    for p in after {
+        let end = (p.orphan_field_ends.iter()).position(|end| end.begin_id_ref == field_id);
+        if let (true, Some(end)) = (field_id != 0, end) {
+            return p.remove_orphan_field_end(end);
+        }
+    }
+}
+
 impl DocumentCore {
     /// 본문 문단에서 글자 자리 표지(U+FFFC)를 차지한 쪽 부호(감추기·새 번호·쪽 번호 위치·숨은 설명)를
     /// 표지 없이 같은 자리에 둔다. HWP3에서 바꾼 문단의 글을 지워도 쪽 부호가 문단에 남게 한다.
@@ -825,23 +843,22 @@ impl DocumentCore {
                     masters.push(code.section);
                     continue;
                 }
-                // 바탕쪽 하이퍼링크는 하이퍼링크 주소 API가 짚지 못해 필드만 푼다.
-                Erase::Hyperlink(ci, _) if code.master.is_some() => {
-                    if !self
-                        .code_paragraph_at(code, &steps)?
-                        .unwrap_field_control(ci)
-                    {
+                // 바탕쪽 하이퍼링크는 하이퍼링크 주소 API가 짚지 못해 필드만 푼다. 끝 표지를 잃은 링크도 같다.
+                Erase::Hyperlink(ci, field_id)
+                    if code.master.is_some()
+                        || self.link_unpaired(code, &steps, ci, field_id)? =>
+                {
+                    let (list, index) = self.code_list_at(code, &steps)?;
+                    let para = &mut list[index];
+                    if !para.unwrap_field_control(ci) && !para.remove_unclosed_field_begin(ci) {
                         return Err(HwpError::InvalidField(
                             "필드 자리를 확인할 수 없습니다".into(),
                         ));
                     }
+                    drop_field_end(&mut list[index + 1..], field_id);
                 }
                 Erase::Hyperlink(_, field_id) => {
-                    let target = HyperlinkTarget {
-                        section: code.section,
-                        para: code.para,
-                        cell_path: steps.clone(),
-                    };
+                    let target = code_target(code, &steps);
                     self.remove_hyperlink_with_format_native(&target, field_id, true)?;
                     styles_changed = true;
                 }
@@ -910,6 +927,11 @@ impl DocumentCore {
                                             nested.push((section, para, steps));
                                         }
                                     }
+                                }
+                                Control::Field(field) if field.field_id != 0 => {
+                                    let id = field.field_id;
+                                    let (list, index) = self.code_list_at(code, &steps)?;
+                                    drop_field_end(&mut list[index + 1..], id);
                                 }
                                 _ => {}
                             }
@@ -1066,21 +1088,56 @@ impl DocumentCore {
         code: &ControlCode,
         steps: &[Step],
     ) -> Result<&mut Paragraph, HwpError> {
-        let Some(slot) = code.master else {
-            return self.code_paragraph_mut(code.section, code.para, steps);
-        };
+        let (list, index) = self.code_list_at(code, steps)?;
+        Ok(&mut list[index])
+    }
+
+    /// 조판 부호 자리의 문단이 든 목록과 그 안 번호.
+    fn code_list_at(
+        &mut self,
+        code: &ControlCode,
+        steps: &[Step],
+    ) -> Result<(&mut [Paragraph], usize), HwpError> {
         let missing = || HwpError::RenderError("조판 부호 문단을 찾을 수 없습니다".into());
-        let root = self
-            .master_page_mut(code.section, slot)?
-            .paragraphs
-            .get_mut(code.para)
-            .ok_or_else(missing)?;
-        match steps.last() {
-            None => Ok(root),
-            Some(&(_, _, inner)) => Self::paragraphs_by_path_from(root, steps)?
-                .get_mut(inner)
-                .ok_or_else(missing),
+        let index = steps.last().map_or(code.para, |step| step.2);
+        let list = match code.master {
+            None if steps.is_empty() => {
+                let section = self.document.sections.get_mut(code.section);
+                &mut section.ok_or_else(missing)?.paragraphs
+            }
+            None => self.get_cell_paragraphs_mut_by_path(code.section, code.para, steps)?,
+            Some(slot) => {
+                let roots = &mut self.master_page_mut(code.section, slot)?.paragraphs;
+                match steps {
+                    [] => roots,
+                    _ => {
+                        let root = roots.get_mut(code.para).ok_or_else(missing)?;
+                        Self::paragraphs_by_path_from(root, steps)?
+                    }
+                }
+            }
+        };
+        if index >= list.len() {
+            return Err(missing());
         }
+        Ok((list, index))
+    }
+
+    /// 여는 표지만 남아 하이퍼링크 API가 짚지 못하는 링크인가.
+    fn link_unpaired(
+        &mut self,
+        code: &ControlCode,
+        steps: &[Step],
+        control: usize,
+        field_id: u32,
+    ) -> Result<bool, HwpError> {
+        let (list, index) = self.code_list_at(code, steps)?;
+        if (list[index].field_ranges.iter()).any(|range| range.control_idx == control) {
+            return Ok(false);
+        }
+        Ok(self
+            .link_span(&code_target(code, steps), field_id)?
+            .is_none())
     }
 
     pub(crate) fn code_paragraph_mut(
