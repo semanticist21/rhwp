@@ -534,7 +534,8 @@ fn sorting_across_a_link_is_refused() {
     assert_eq!(doc.export_hwpx_native().unwrap(), before);
 }
 
-/// 한 문단 링크처럼, 링크 글을 모두 지우면 링크도 사라진다. 남으면 글 없는 링크가 주소를 지닌 채 저장된다.
+/// 여러 문단을 한 번에 지울 때 링크의 시작과 끝이 범위에 들면 링크도 사라진다(한컴 12.30 측정). 남으면 글 없는 링크가
+/// 주소를 지닌 채 저장된다.
 #[test]
 fn deleting_all_text_of_a_link_removes_it() {
     for (start, end, left) in [
@@ -659,7 +660,8 @@ fn fields(core: &mut DocumentCore) -> Vec<(bool, String)> {
         .collect()
 }
 
-/// 어디서 어디까지 지워도 남은 글은 그대로 링크이고 링크의 시작과 끝이 짝을 이룬다.
+/// 어디서 어디까지 지워도 남은 글은 그대로 링크이고 링크의 시작과 끝이 짝을 이룬다. 한컴 12.30은 범위가 링크의 시작이나
+/// 끝을 넘으면 링크를 없애지만(측정), 우리는 한 문단 링크처럼 남은 글의 링크를 지킨다.
 #[test]
 fn deleting_any_range_keeps_the_link_on_the_remaining_text() {
     let places = spread_places();
@@ -829,9 +831,10 @@ fn removing_whole_cell_paragraphs_keeps_the_link_on_the_rest() {
     }
 }
 
-/// 글자를 하나씩 지우고 문단을 합쳐도 링크가 글 없이 주소만 남지 않는다.
+/// 글자를 하나씩 지우고 문단을 합치면 링크가 글 없이 남는다. 한컴 12.30도 여러 문단 링크를 백스페이스로 모두 지우면 빈
+/// 링크를 남긴다(측정).
 #[test]
-fn deleting_a_link_letter_by_letter_removes_it() {
+fn deleting_a_link_letter_by_letter_leaves_it_empty() {
     // 지우는 차례. 글자는 (문단, 자리), 합치기는 (문단, None)이다.
     let backspace = [
         (3, Some(1)),
@@ -888,7 +891,9 @@ fn deleting_a_link_letter_by_letter_removes_it() {
         assert_eq!(loose_marks(&doc), 0);
         let mut saved = reopened(&doc);
         for core in [&mut *doc, &mut *cell].into_iter().chain(&mut saved) {
-            assert_eq!(fields(core), []);
+            let left = fields(core);
+            assert_eq!(left.len(), 1);
+            assert!(!left[0].0, "글이 없는 링크");
         }
     }
 }

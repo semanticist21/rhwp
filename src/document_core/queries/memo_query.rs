@@ -875,7 +875,7 @@ pub(crate) fn prepare_mark_merge(
     }
 }
 
-/// Delete text, but drop a memo or hyperlink whose whole non-empty anchor disappears in this
+/// Delete text, but drop a memo whose whole non-empty anchor disappears in this
 /// edit. A memo whose anchor is only shortened stays. Memos that were already
 /// zero-length anchors are untouched. 글을 모두 지운 개인 정보 보호 필드도 함께 지운다.
 /// 사용자 편집 지우기 전용이라 지운 글자를 차지한 자동 번호 같은 컨트롤도 함께 지운다.
@@ -894,7 +894,7 @@ pub(crate) fn delete_text_at_keeping_memos(
             continue;
         }
         if let Some(Control::Field(field)) = para.controls.get(range.control_idx) {
-            if moves_with_text(field) {
+            if field.is_memo() {
                 anchored_memos.push((range.control_idx, field.field_id));
             }
         }
@@ -920,7 +920,7 @@ pub(crate) fn delete_text_at_keeping_memos(
         let still_memo = matches!(
             para.controls.get(control_idx),
             Some(Control::Field(field))
-                if moves_with_text(field) && (field_id == 0 || field.field_id == field_id)
+                if field.is_memo() && (field_id == 0 || field.field_id == field_id)
         );
         if !still_memo {
             continue;
@@ -1092,7 +1092,7 @@ fn memo_anchors(
     field_anchors(paragraphs, index, Field::is_memo)
 }
 
-/// 글을 일부 지우면 남은 글에 이어지고 모두 지우면 함께 사라지는 필드.
+/// 여러 문단을 한 번에 지울 때 일부만 지우면 남은 글에 이어지고 모두 지우면 함께 사라지는 필드.
 fn moves_with_text(field: &Field) -> bool {
     field.is_memo() || field.field_type == FieldType::Hyperlink
 }

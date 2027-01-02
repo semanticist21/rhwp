@@ -5,7 +5,6 @@ use super::super::helpers::{
     parse_para_shape_mods,
 };
 use super::formatting::{para_shape_mods_affect_text_flow, restore_para_meta};
-use crate::document_core::hyperlink_spans::drop_links_emptied_by_merge;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -849,7 +848,6 @@ impl DocumentCore {
                         )));
                     }
                     merge_offset = f.paragraphs[fn_para_idx - 1].text.chars().count();
-                    drop_links_emptied_by_merge(&mut f.paragraphs, fn_para_idx);
                     let removed = f.paragraphs.remove(fn_para_idx);
                     removed_meta =
                         super::super::helpers::removed_para_meta_field(&removed.capture_meta());
@@ -863,7 +861,6 @@ impl DocumentCore {
                         )));
                     }
                     merge_offset = e.paragraphs[fn_para_idx - 1].text.chars().count();
-                    drop_links_emptied_by_merge(&mut e.paragraphs, fn_para_idx);
                     let removed = e.paragraphs.remove(fn_para_idx);
                     removed_meta =
                         super::super::helpers::removed_para_meta_field(&removed.capture_meta());

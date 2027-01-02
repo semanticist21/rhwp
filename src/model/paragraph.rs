@@ -683,6 +683,8 @@ struct TextCaret {
 enum ParagraphSplit {
     Ordinary,
     Enter,
+    /// 합치기 되돌리기: 공용 자르기와 같되 원래 문단 끝은 언제나 새 문단이 가진다.
+    Unmerge,
     /// 여러 문단 붙이기: 공용 자르기에 더해 나누는 자리의 떠 있는 개체는 Enter처럼 앞 문단에 남고,
     /// 나누는 자리 뒤의 보통 책갈피는 그 글을 따라 새 문단으로 간다(한컴 12.30).
     Paste,
@@ -2704,12 +2706,12 @@ impl Paragraph {
     /// 새 문단의 문단 모양·스타일·번호 시작 방식 등은 `self` 에서 상속된다 — Enter
     /// 분할의 시맨틱이다. 병합의 역연산으로 쓰는 호출부는 `apply_meta` 로 사라진
     /// 문단의 원래 값을 되돌려야 한다 (Task #2342).
-    /// 문단을 나눈다. 복사·지우기·붙이기·합치기 되돌리기가 쓰는 공용 자르기다.
+    /// 문단을 나눈다. 복사·지우기·붙이기가 쓰는 공용 자르기다.
     pub fn split_at(&mut self, char_offset: usize) -> Paragraph {
-        self.split_at_with(char_offset, false)
+        self.split_inner(char_offset, ParagraphSplit::Ordinary)
     }
 
-    /// 문단을 나눈다. `enter`는 사용자가 Enter로 나눌 때다. 공용 자르기에 더해, 한컴 12.30처럼 글을
+    /// 문단을 나눈다. `enter`는 사용자가 Enter로 나눌 때이고, 아니면 합치기를 되돌릴 때다. 공용 자르기에 더해, 한컴 12.30처럼 글을
     /// 모두 지운 블록 책갈피가 나누는 자리에 있으면 시작은 앞 문단 끝에 남기고 끝 표지만 새 문단 맨
     /// 앞으로 보내 블록이 문단 나누기를 품게 한다.
     pub fn split_at_with(&mut self, char_offset: usize, enter: bool) -> Paragraph {
@@ -2718,7 +2720,7 @@ impl Paragraph {
             if enter {
                 ParagraphSplit::Enter
             } else {
-                ParagraphSplit::Ordinary
+                ParagraphSplit::Unmerge
             },
         )
     }
@@ -3002,8 +3004,11 @@ impl Paragraph {
         let new_text = self.text[byte_offset..].to_string();
         self.text.truncate(byte_offset);
         // 글도 새 문단으로 갈 개체도 없으면 앞쪽이 원래 문단이다. 끝에 넣은 글이 자리 뒤에 오듯, 빈 줄에 있던 자리도
-        // 나눠 만든 문단 앞에 남는다.
-        let new_marks = if text_chars.is_empty() && !moves.contains(&true) {
+        // 나눠 만든 문단 앞에 남는다. 합치기를 되돌릴 때는 합친 문단의 끝이 뒤 문단 것이므로 뒤 문단에 돌려준다.
+        let new_marks = if !matches!(mode, ParagraphSplit::Unmerge)
+            && text_chars.is_empty()
+            && !moves.contains(&true)
+        {
             Default::default()
         } else {
             self.marks.split(split_pos)

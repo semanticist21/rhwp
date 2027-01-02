@@ -5,7 +5,7 @@ use super::super::helpers::{
     logical_to_text_slot, text_to_logical_offset,
 };
 use super::super::hyperlink::{crossed_cell_links, HyperlinkTarget};
-use super::super::hyperlink_spans::{drop_links_emptied_by_merge, shorten_links_around};
+use super::super::hyperlink_spans::shorten_links_around;
 use super::super::queries::memo_query::prepare_mark_merge;
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{
@@ -6886,6 +6886,8 @@ impl DocumentCore {
                 &self.document.sections[section_idx].paragraphs[para_idx],
             );
             if let Some(meta) = restore_meta {
+                let before = &mut self.document.sections[section_idx].paragraphs[para_idx];
+                new_para.marks = before.marks.split(before.text.chars().count());
                 restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
             }
             self.document.sections[section_idx]
@@ -6992,6 +6994,8 @@ impl DocumentCore {
             // 기본 상속은 유지하되, merge undo가 준 원래 문단 메타는 모든 생성 분기에서
             // 동일하게 적용해야 한다 (Task #2342 review).
             if let Some(meta) = restore_meta {
+                let before = &mut self.document.sections[section_idx].paragraphs[para_idx];
+                new_para.marks = before.marks.split(before.text.chars().count());
                 restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
             }
             self.document.sections[section_idx]
@@ -7570,10 +7574,6 @@ impl DocumentCore {
                 && square_ole_wrap_chain_for_enter(paragraphs, prev_idx).is_some()
         };
 
-        drop_links_emptied_by_merge(
-            &mut self.document.sections[section_idx].paragraphs,
-            para_idx,
-        );
         // 현재 문단을 이전 문단에 병합
         let source_table_controls =
             self.text_reflowed_table_control_indices_at(section_idx, para_idx);
@@ -8065,13 +8065,6 @@ impl DocumentCore {
                 cell_para_idx,
             )?;
             let _ = cell_para; // 검증만 수행
-        }
-        if let Ok(paras) = self.get_cell_paragraphs_mut_by_path(
-            section_idx,
-            parent_para_idx,
-            &[(control_idx, cell_idx, cell_para_idx)],
-        ) {
-            drop_links_emptied_by_merge(paras, cell_para_idx);
         }
 
         // 문단 제거 및 이전 문단에 병합
@@ -10329,7 +10322,6 @@ impl DocumentCore {
                 .line_segs
                 .first()
                 .map(|seg| seg.vertical_pos);
-            drop_links_emptied_by_merge(paras, cell_para_idx);
             let removed = paras.remove(cell_para_idx);
             // 사라지는 문단의 스코프 메타 — undo(split)가 되돌릴 값이다 (Task #2342).
             let removed_meta = Some(removed.capture_meta());
