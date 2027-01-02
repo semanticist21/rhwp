@@ -151,6 +151,20 @@ impl DocumentCore {
         para
     }
 
+    /// 엔진이 만든 줄을 지금 개체 높이로 다시 짠다. 문단의 첫 줄 자리는 그대로 둔다.
+    pub(super) fn reflow_unlined_host(&mut self, section_idx: usize, para_idx: usize) {
+        let para = &self.document.sections[section_idx].paragraphs[para_idx];
+        let Some(top) = para.line_segs.first().map(|line| line.vertical_pos) else {
+            return;
+        };
+        let mut lines = self.reflowed_unlined(section_idx, para).line_segs;
+        let moved = top - lines.first().map_or(top, |line| line.vertical_pos);
+        for line in &mut lines {
+            line.vertical_pos = line.vertical_pos.saturating_add(moved);
+        }
+        self.document.sections[section_idx].paragraphs[para_idx].replace_line_segs(lines);
+    }
+
     /// 그 문단 바로 위 흐름의 저장 좌표 끝. 저장 줄이 없는 문단은 좌표가 없으므로 지금 높이를 더한다.
     fn flow_end_above(&self, section_idx: usize, paragraphs: &[Paragraph], index: usize) -> i32 {
         // 불러올 때 엔진이 만든 줄은 표가 자라도 옛 높이라 저장 줄로 보지 않는다.

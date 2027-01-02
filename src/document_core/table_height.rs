@@ -453,6 +453,8 @@ impl DocumentCore {
         );
         if unlined && old != new {
             self.shift_below_unlined_host(section_idx, (para_idx, control_idx), (old, new));
+            // 엔진이 만든 줄도 옛 표 높이를 지닌다. 남겨 두면 표를 줄여도 그 줄 높이로 쪽을 나눈다.
+            self.reflow_unlined_host(section_idx, para_idx);
         }
         if old == new && moved.is_empty() {
             return;

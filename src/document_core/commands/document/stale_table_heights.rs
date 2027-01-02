@@ -14,6 +14,7 @@
 //! 섞인 표만 고친다. 줄이 하나도 없는 표는 생성기가 쓴 선언 높이를 최소 높이로 지킨다(#2070).
 //!
 //! 행이 선언보다 큰 표는 조판이 이미 내용 높이로 키우므로 줄어드는 쪽만 다룬다.
+use crate::document_core::table_height::table_height;
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
@@ -98,6 +99,8 @@ fn refresh_height(
     table.common.height = declared as u32;
     let body = px_to_hwpunit(*measured.cumulative_heights.last()?, dpi)
         .saturating_add(table.outer_cell_spacing_hu());
+    // 줄 없는 빈 칸만 섞인 표에서는 측정이 안쪽 개체의 세로 자리를 빠뜨린다. 규칙으로 정한 높이보다 줄이지 않는다.
+    let body = body.max(i32::try_from(table_height(table)).ok()?);
     let removed = declared - body;
     if body <= 0 || removed <= SAME_POSITION_HU {
         return None;
