@@ -231,9 +231,9 @@ fn vertical_punctuation_keeps_hancom_breaks() {
     }
 }
 
-/// 낮은 칸은 열 길이를 1440으로 나누고, 글이 행을 늘리지 않는다.
+/// 낮은 칸은 열 길이를 1440으로 나누고, 열 길이가 행을 늘리지 않는다.
 #[test]
-fn vertical_text_never_grows_its_row() {
+fn vertical_columns_never_grow_their_row() {
     let (doc, para, control) = vertical_cell("가나다라", 1, true, 1282);
     let (got, length) = columns(&doc, para, control);
     assert_eq!((got.len(), length), (4, 1440));
@@ -257,4 +257,58 @@ fn text_layout_identifies_vertical_reading_direction_without_affecting_body_runs
         .iter()
         .filter(|r| r.get("cellPath").is_none())
         .all(|r| r.get("vertical").is_none()));
+}
+
+/// 칸이 모두 세로쓰기인 낮은 행은 첫 줄의 글자가 들어갈 만큼 늘고 글이 보인다. 기대값은 한컴 12.30(Mac)
+/// PDF에서 읽은 행 높이다(2027-01-02, 선 자리 1284·2280·780, 눈금 12). 둘째 문단의 큰 글자는 행을
+/// 늘리지 않고, 빈 칸도 빈 글자만큼 는다.
+#[test]
+fn a_row_of_vertical_cells_is_as_tall_as_its_first_letters_like_hancom() {
+    for (first, second, direction, expected) in [
+        (Some(1000), None, 1, 1282.0),
+        (Some(1000), None, 2, 1282.0),
+        (Some(2000), None, 1, 2282.0),
+        (Some(500), None, 1, 782.0),
+        (Some(1000), Some(2000), 1, 1282.0),
+        (Some(2000), Some(1000), 1, 2282.0),
+        (None, None, 1, 1282.0),
+    ] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        let made: serde_json::Value =
+            serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 2).unwrap()).unwrap();
+        let para = made["paraIdx"].as_u64().unwrap() as usize;
+        let control = made["controlIdx"].as_u64().unwrap() as usize;
+        for cell in 0..2 {
+            let props = format!(r#"{{"textDirection":{direction},"height":282}}"#);
+            doc.set_cell_properties_native(0, para, control, cell, &props)
+                .unwrap();
+            if second.is_some() {
+                doc.split_paragraph_in_cell_native(0, para, control, cell, 0, 0, None)
+                    .unwrap();
+            }
+            for (at, size) in [first, second].into_iter().enumerate() {
+                let Some(size) = size else { continue };
+                doc.insert_text_in_cell_native(0, para, control, cell, at, 0, "가나")
+                    .unwrap();
+                let font = format!(r#"{{"fontSize":{size}}}"#);
+                doc.apply_char_format_in_cell_native(0, para, control, cell, at, 0, 2, &font)
+                    .unwrap();
+            }
+        }
+        let label = format!("{first:?} {second:?} 방향 {direction}");
+        let saved = HwpDocument::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+        for (form, doc) in [("친 문서", &doc), ("저장본", &saved)] {
+            let height = row_height(doc, para, control);
+            assert!((height - expected).abs() < 40.0, "{label} {form}: {height}");
+            let layout = doc.get_page_text_layout_native(0).unwrap();
+            let layout: serde_json::Value = serde_json::from_str(&layout).unwrap();
+            let runs = layout["runs"].as_array().unwrap();
+            let drawn = runs.iter().filter(|run| run["text"] == "가").count();
+            assert!(
+                drawn >= if first.is_some() { 2 } else { 0 },
+                "{label} {form}"
+            );
+        }
+    }
 }

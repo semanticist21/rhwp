@@ -3661,7 +3661,7 @@ impl DocumentCore {
     }
 
     /// 행마다 병합하지 않은 셀의 내용이 필요로 하는 높이. 셀에 적은 높이와 병합 셀은 빼고 잰다. 세로쓰기
-    /// 글은 행을 늘리지 않으므로, 우리가 낸 열과 곧 다시 나눌 `edited` 셀의 열은 세지 않는다.
+    /// 글은 첫 줄의 글자 크기까지만 행을 늘리므로, 우리가 낸 열과 곧 다시 나눌 `edited` 셀의 열은 세지 않는다.
     fn table_row_content_heights(
         &self,
         mut bare: crate::model::table::Table,

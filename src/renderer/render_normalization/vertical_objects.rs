@@ -108,8 +108,10 @@ pub(crate) fn restore(para: &mut Paragraph, originals: Vec<(usize, Control)>) {
 
 /// 세로쓰기 칸의 글이 차지하는 높이(px). 저장 줄의 `segment_width`가 열 길이다.
 ///
-/// 한컴 12.30은 세로쓰기 글로 행을 늘리지 않는다. 우리가 낸 열과 최소 열 길이(1440)로 나눈 저장 열은
-/// 칸보다 길어도 행 높이의 근거가 아니다.
+/// 한컴 12.30은 열 길이로 행을 늘리지 않는다. 우리가 낸 열과 최소 열 길이(1440)로 나눈 저장 열은
+/// 칸보다 길어도 행 높이의 근거가 아니다. 행은 첫 문단 첫 줄의 글자 크기까지만 는다. 기본 높이(282) 행은
+/// 10pt 글이면 1282, 20pt면 2282이고 둘째 줄부터는 글자가 커도 늘지 않는다. 첫 줄에 글자처럼 둔 개체가
+/// 있으면 줄이 개체만큼 두꺼워도 행은 그대로다(vertical_cell_pictures/hancom.hwpx).
 pub(crate) fn cell_text_height(cell: &Cell, padding_px: f64, dpi: f64) -> f64 {
     let declared = i32::try_from(cell.height)
         .ok()
@@ -131,11 +133,18 @@ pub(crate) fn cell_text_height(cell: &Cell, padding_px: f64, dpi: f64) -> f64 {
             }
         })
         .fold(0.0, f64::max);
-    if tallest > 0.0 {
+    let first_line = cell
+        .paragraphs
+        .first()
+        .filter(|para| !has_objects(para))
+        .and_then(|para| para.line_segs.first())
+        .map_or(0.0, |line| hwpunit_to_px(line.line_height, dpi));
+    let tallest = if tallest > 0.0 {
         tallest
     } else {
         hwpunit_to_px(400, dpi)
-    }
+    };
+    tallest.max(first_line)
 }
 
 /// 세로쓰기 칸·글상자에서 글자처럼 둔 표·그림이 들었거나 한컴이 저장한 줄이 없는 문단을 `extent_px` 열
