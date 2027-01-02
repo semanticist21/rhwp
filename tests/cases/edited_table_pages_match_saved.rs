@@ -670,7 +670,7 @@ fn an_edited_table_is_cut_where_its_saved_file_is_cut() {
             }
             height => {
                 let json = format!(r#"[{{"cellIdx":{cell},"height":{height}}}]"#);
-                core.resize_table_cells_native(0, para, control, &json)
+                core.resize_table_cells_by_cell_path_native(0, para, &[(control, cell, 0)], &json)
                     .unwrap();
             }
         }
