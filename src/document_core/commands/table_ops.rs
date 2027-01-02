@@ -1709,8 +1709,8 @@ impl DocumentCore {
                 if !nested {
                     self.release_table_border_paint(section_idx, parent_para_idx, path[0].0)?;
                 }
-                // 합치면 셀이 없어진 행이 바로 지워진다. 아래에서 시작하는 것부터 합치면 남은 자리의 번호가 그대로다.
-                merges.sort_by_key(|&(row, ..)| std::cmp::Reverse(row));
+                // 합치면 셀이 없어진 행과 열이 바로 지워진다. 아래 오른쪽에서 시작하는 것부터 합치면 남은 자리의 번호가 그대로다.
+                merges.sort_by_key(|&(row, col, ..)| std::cmp::Reverse((row, col)));
                 for (r0, c0, r1, c1) in merges {
                     self.merge_table_cells_by_path(
                         section_idx,
@@ -1722,14 +1722,15 @@ impl DocumentCore {
                         c1,
                     )?;
                 }
-                let removed = row_count + if horizontal { 0 } else { count }
-                    - self
-                        .resolve_table_by_path(section_idx, parent_para_idx, path)?
-                        .row_count;
+                let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
                 if horizontal {
-                    (0, at, br.min(row_count).saturating_sub(removed), bc)
+                    let rows = row_count - table.row_count;
+                    let cols = col_count + count - table.col_count;
+                    (0, at, br.min(row_count).saturating_sub(rows), bc - cols)
                 } else {
-                    (at, 0, br - removed, bc.min(col_count))
+                    let rows = row_count + count - table.row_count;
+                    let cols = col_count - table.col_count;
+                    (at, 0, br - rows, bc.min(col_count).saturating_sub(cols))
                 }
             }
             _ => return Err(err("셀 붙이기 방식을 확인해 주세요")),

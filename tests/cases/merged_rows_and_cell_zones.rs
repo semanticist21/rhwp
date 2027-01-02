@@ -763,6 +763,57 @@ fn pasting_a_block_with_several_merges_keeps_the_other_cells() {
     }
 }
 
+/// 가로로 여러 곳을 합친 블록도 같다. 줄마다 합친 칸은 지워지고, 결과의 열 수는 실제로 들어간 칸이다.
+#[test]
+fn pasting_a_block_with_several_column_merges_keeps_the_other_cells() {
+    for (col, mode, start) in [(0u16, "right", 1u16), (2, "left", 2)] {
+        let (mut core, para, from) = new_table(3, 7);
+        // 셋째 줄의 셀이 남아 원본의 열은 지워지지 않는다.
+        for row in 0..2 {
+            for left in [0, 2, 4] {
+                merge(&mut core, para, &from, (row, left, row, left + 1));
+            }
+        }
+        core.copy_table_cells_by_path(0, para, &from, (0, 0, 1, 5))
+            .unwrap();
+        // 줄마다 세 칸을 합쳐 셀이 15개다. 마지막 셀에 붙일 표를 넣는다.
+        let to = table_in_cell(&mut core, para, &vec![(from[0].0, 14, 0)], 2, 3);
+        let last = to.len() - 1;
+        for index in 0..6 {
+            let mut cell = to.clone();
+            cell[last].1 = index;
+            core.insert_text_in_cell_by_path(0, para, &cell, 0, &format!("T{index}"))
+                .unwrap();
+        }
+        let pasted: serde_json::Value = serde_json::from_str(
+            &core
+                .paste_table_cells_by_path(0, para, &to, 0, col, mode)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ["rowCount", "colCount", "startCol", "rows", "cols"]
+                .map(|key| pasted[key].as_u64().unwrap()),
+            [2, 6, u64::from(start), 2, 3],
+            "{mode}: {pasted}"
+        );
+        let mut found = Vec::new();
+        tables(&core.document().sections[0].paragraphs, &mut found);
+        let kept: Vec<_> = (found[last].cells.iter())
+            .filter(|c| !(start..start + 3).contains(&c.col))
+            .map(|c| (c.row, c.col, c.col_span, c.paragraphs[0].text.clone()))
+            .collect();
+        let want: Vec<_> = (0..6u16)
+            .map(|i| {
+                let col = i % 3;
+                let moved = if col < start { 0 } else { 3 };
+                (i / 3, col + moved, 1, format!("T{i}"))
+            })
+            .collect();
+        assert_eq!(kept, want, "{mode}");
+    }
+}
+
 /// 세 줄을 합친 칸 하나를 복사해 표 밖에 붙이면 셀이 없는 두 줄은 처음부터 들어가지 않는다.
 #[test]
 fn a_copied_merged_cell_becomes_a_one_row_table() {
