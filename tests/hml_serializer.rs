@@ -1,11 +1,9 @@
 use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::{BinData, BinDataContent};
 use rhwp::model::control::Control;
-use rhwp::model::page::BindingMethod;
 use rhwp::model::paragraph::{CharShapeRef, ColumnBreakType, Paragraph};
 use rhwp::model::shape::ShapeObject;
 use rhwp::model::style::BorderLineType;
-use rhwp::model::table::TablePageBreak;
 use rhwp::parser::hml::PreservedFragment;
 use rhwp::parser::{detect_format, parse_document_with_metadata, FileFormat};
 use rhwp::serializer::hml::{serialize_hml, HmlExportError};
@@ -896,8 +894,11 @@ fn omitted_head_resource_fields_are_aggregated() {
         .expect("fixture should import");
     let info = &mut core.document_mut().doc_info;
     info.char_shapes[0].bold = true;
-    info.tab_defs[0].auto_tab_left = true;
-    info.para_shapes[0].numbering_id = 1;
+    info.tab_defs[0].tabs.push(rhwp::model::style::TabItem {
+        tab_type: 4,
+        ..Default::default()
+    });
+    info.para_shapes[0].attr3 = 1;
     info.border_fills[0].borders[0].line_type = BorderLineType::DoubleWave;
 
     let HmlExportError::UnsupportedIr { blockers } = core
@@ -935,8 +936,8 @@ fn omitted_document_resource_section_and_page_fields_are_aggregated() {
     document.doc_info.font_faces[0][0].raw_data = Some(vec![1]);
     document.doc_info.styles[0].raw_data = Some(vec![2]);
     document.doc_info.styles[0].style_type = 2;
-    document.sections[0].section_def.flags = 1;
-    document.sections[0].section_def.page_def.binding = BindingMethod::DuplexSided;
+    document.sections[0].section_def.set_wonggoji_format(true);
+    document.sections[0].section_def.page_def.attr = 1 << 3;
     document.doc_info.bin_data_list.push(BinData::default());
     document.bin_data_content.push(BinDataContent {
         id: 1,
@@ -1038,8 +1039,8 @@ fn omitted_table_and_cell_semantics_are_aggregated() {
         for (paragraph_index, paragraph) in section.paragraphs.iter_mut().enumerate() {
             for (control_index, control) in paragraph.controls.iter_mut().enumerate() {
                 if let Control::Table(table) = control {
-                    table.page_break = TablePageBreak::None;
-                    table.cells[0].text_direction = 1;
+                    table.raw_table_record_attr = 1;
+                    table.cells[0].meta_tag = Some("{}".to_string());
                     expected_path = Some(format!(
                         "/HWPML/BODY/SECTION[{section_index}]/P[{paragraph_index}]/CONTROL[{control_index}]/TABLE"
                     ));

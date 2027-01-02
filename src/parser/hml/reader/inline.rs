@@ -164,9 +164,9 @@ impl ReadState<'_> {
             return Ok(());
         };
         let mut shape = if endnote {
-            section.endnote_shape.clone()
+            section.section_def.endnote_shape.clone()
         } else {
-            section.footnote_shape.clone()
+            section.section_def.footnote_shape.clone()
         };
         match name {
             "AUTONUMFORMAT" => {
@@ -236,9 +236,9 @@ impl ReadState<'_> {
         shape.attr = shape.encode_attr();
         if let Some(section) = self.source.sections.last_mut() {
             if endnote {
-                section.endnote_shape = shape;
+                section.section_def.endnote_shape = shape;
             } else {
-                section.footnote_shape = shape;
+                section.section_def.footnote_shape = shape;
             }
         }
         Ok(())

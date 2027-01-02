@@ -98,10 +98,9 @@ fn cell_vertical_align_survives_hml_save_and_reload() {
 }
 
 #[test]
-fn absent_vert_align_folds_to_center_not_default_top() {
-    // `VerticalAlign::default()` 는 Top 이지만 HML 경로의 실효 기본값은 Center 다
-    // (종전 adapter 하드코딩). 속성 없는 PARALIST 와 PARALIST 자체가 없는 셀 모두
-    // Center 로 접혀야 기존 문서의 정렬이 바뀌지 않는다.
+fn absent_vert_align_is_top_like_hancom() {
+    // 한컴 2024(13.0.0.4132)는 `VertAlign` 을 뺀 PARALIST 를 Top 으로 다시 저장한다.
+    // PARALIST 자체가 없는 셀의 표는 한컴이 버려 잴 수 없으므로 종전 값(Center)을 지킨다.
     let xml = br#"<HWPML Version="2.91"><HEAD/><BODY><SECTION><P><TEXT><TABLE RowCount="1" ColCount="2">
         <ROW>
           <CELL ColAddr="0" RowAddr="0"><PARALIST><P><TEXT><CHAR>a</CHAR></TEXT></P></PARALIST></CELL>
@@ -112,8 +111,8 @@ fn absent_vert_align_folds_to_center_not_default_top() {
 
     assert_eq!(
         cell_aligns(&parsed.document),
-        vec![VerticalAlign::Center, VerticalAlign::Center],
-        "속성이 없는 셀은 Center 로 접혀야 함"
+        vec![VerticalAlign::Top, VerticalAlign::Center],
+        "속성이 없는 PARALIST 는 Top, PARALIST 가 없는 셀은 Center"
     );
 }
 

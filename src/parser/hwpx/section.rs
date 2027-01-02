@@ -1980,7 +1980,7 @@ fn parse_note_pr_children(
 /// `type`(BOTH/EVEN/ODD) 속성 값을 기준으로 슬롯을 배정한다. XML 등장 순서가
 /// BOTH → EVEN → ODD 를 보장하지 않으므로(#2885), 파싱된 `type` 값을 우선 사용하고
 /// 인식하지 못하는/누락된 값에 한해서만 기존 등장 순서 기반 폴백을 적용한다.
-fn push_page_border_fill(
+pub(crate) fn push_page_border_fill(
     sec_def: &mut SectionDef,
     page_border_fill: PageBorderFill,
     apply_type: &str,
@@ -2102,7 +2102,7 @@ fn parse_page_border_fill_offset(
     }
 }
 
-fn page_border_fill_attr(
+pub(crate) fn page_border_fill_attr(
     text_border: &str,
     fill_area: &str,
     apply_type: &str,

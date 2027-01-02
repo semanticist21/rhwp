@@ -1,17 +1,18 @@
 use crate::model::control::{AutoNumber, AutoNumberType, Control, Equation};
 use crate::model::document::{Document, Section, SectionDef};
 use crate::model::footnote::{FootnoteNumbering, FootnotePlacement, FootnoteShape};
-use crate::model::page::{ColumnDef, ColumnDirection, ColumnType};
+use crate::model::page::{BindingMethod, ColumnDef, ColumnDirection, ColumnType};
 use crate::model::paragraph::{ColumnBreakType, Paragraph};
 use crate::model::shape::{
-    CommonObjAttr, HorzAlign, HorzRelTo, RectangleShape, ShapeObject, TextWrap, VertAlign,
-    VertRelTo,
+    CommonObjAttr, HorzAlign, HorzRelTo, RectangleShape, ShapeObject, TextFlow, TextWrap,
+    VertAlign, VertRelTo,
 };
-use crate::model::table::{Cell, Table, VerticalAlign};
+use crate::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
 use crate::parser::HmlImportMetadata;
 
 use crate::model::style::border_width_mm_str;
 use crate::parser::hml::names;
+use crate::parser::hml::reader::section::{FIRST_PAGE_FLAGS, HIDE_FLAGS};
 
 use super::error::{unsupported_ir, HmlExportError};
 use super::inline::{self, InlineItem};
@@ -82,17 +83,60 @@ fn write_section_definition(
     section_def: &SectionDef,
 ) {
     let page = &section_def.page_def;
+    let flag =
+        |(name, bit): (&'static str, u32)| (name, (section_def.flags & bit != 0).to_string());
     writer.open(
         "TEXT",
         &[("CharShape", char_shape_at(paragraph, 0).to_string())],
     );
-    writer.open("SECDEF", &[]);
+    let mut attributes = vec![
+        ("TextDirection", section_def.text_direction.to_string()),
+        (
+            "TextVerticalWidthHead",
+            u8::from(section_def.vertical_header).to_string(),
+        ),
+        ("SpaceColumns", section_def.column_spacing.to_string()),
+        ("TabStop", section_def.default_tab_spacing.to_string()),
+        ("LineGrid", section_def.line_grid.to_string()),
+        ("CharGrid", section_def.char_grid.to_string()),
+    ];
+    attributes.extend(FIRST_PAGE_FLAGS.map(flag));
+    if section_def.outline_numbering_id != 0 {
+        attributes.push(("OutlineShape", section_def.outline_numbering_id.to_string()));
+    }
+    writer.open("SECDEF", &attributes);
+    // 빠진 번호를 한컴은 97·114·116에서 시작하므로 모두 적는다.
+    writer.empty(
+        "STARTNUMBER",
+        &[
+            (
+                "PageStartsOn",
+                names::page_starts_on_name(section_def.page_num_type)
+                    .unwrap_or("Both")
+                    .into(),
+            ),
+            ("Page", section_def.page_num.to_string()),
+            ("Figure", section_def.picture_num.to_string()),
+            ("Table", section_def.table_num.to_string()),
+            ("Equation", section_def.equation_num.to_string()),
+        ],
+    );
+    writer.empty("HIDE", &HIDE_FLAGS.map(flag));
+    let gutter = match page.binding {
+        BindingMethod::SingleSided => 0,
+        BindingMethod::DuplexSided => 1,
+        BindingMethod::TopFlip => 2,
+    };
     writer.open(
         "PAGEDEF",
         &[
             ("Width", page.width.to_string()),
             ("Height", page.height.to_string()),
             ("Landscape", u8::from(page.landscape).to_string()),
+            (
+                "GutterType",
+                names::gutter_type_name(gutter).unwrap_or("LeftOnly").into(),
+            ),
         ],
     );
     writer.empty(
@@ -110,8 +154,47 @@ fn write_section_definition(
     writer.close("PAGEDEF");
     write_note_shape(writer, "FOOTNOTESHAPE", &section_def.footnote_shape);
     write_note_shape(writer, "ENDNOTESHAPE", &section_def.endnote_shape);
+    write_page_border_fills(writer, section_def);
     writer.close("SECDEF");
     writer.close("TEXT");
+}
+
+/// 쪽 테두리/배경. 받은 적 없는 구역(모두 기본값)에는 쓰지 않는다.
+fn write_page_border_fills(writer: &mut XmlWriter, section_def: &SectionDef) {
+    let extras = &section_def.extra_page_border_fills;
+    if extras.is_empty() && section_def.page_border_fill.border_fill_id == 0 {
+        return;
+    }
+    let borders = std::iter::once(&section_def.page_border_fill).chain(extras);
+    for (kind, border) in ["Both", "Even", "Odd"].into_iter().zip(borders) {
+        let area = match border.attr & 0x18 {
+            0x08 => "Page",
+            0x10 => "Border",
+            _ => "Paper",
+        };
+        writer.open(
+            "PAGEBORDERFILL",
+            &[
+                ("Type", kind.into()),
+                // 한컴이 쓰고 읽는 철자다. 명세의 `BorderFill` 은 한컴이 읽지 않는다.
+                ("BorferFill", border.border_fill_id.to_string()),
+                ("TextBorder", (border.attr & 1 != 0).to_string()),
+                ("HeaderInside", (border.attr & 2 != 0).to_string()),
+                ("FooterInside", (border.attr & 4 != 0).to_string()),
+                ("FillArea", area.into()),
+            ],
+        );
+        writer.empty(
+            "PAGEOFFSET",
+            &padding_attributes(
+                border.spacing_left,
+                border.spacing_right,
+                border.spacing_top,
+                border.spacing_bottom,
+            ),
+        );
+        writer.close("PAGEBORDERFILL");
+    }
 }
 
 /// 각주·미주 모양. 모양을 받은 적 없는 구역(기본값)에는 쓰지 않아 여는 쪽 기본값에 맡긴다.
@@ -495,7 +578,17 @@ fn write_rectangle(
                 text_box.margin_bottom,
             ),
         );
-        writer.open("PARALIST", &[]);
+        let mut attributes =
+            list_attributes(text_box.vertical_align, (text_box.list_attr & 0x07) as u8);
+        for (name, id) in [
+            ("LinkListID", text_box.link_list_id),
+            ("LinkListIDNext", text_box.link_list_next_id),
+        ] {
+            if id != 0 {
+                attributes.push((name, id.to_string()));
+            }
+        }
+        writer.open("PARALIST", &attributes);
         for (index, paragraph) in text_box.paragraphs.iter().enumerate() {
             write_paragraph(
                 writer,
@@ -527,6 +620,9 @@ fn write_shape_object(writer: &mut XmlWriter, common: &CommonObjAttr, numbering_
         &[
             ("NumberingType", numbering_type.into()),
             ("TextWrap", text_wrap_name(common.text_wrap).into()),
+            ("TextFlow", text_flow_name(common.text_flow).into()),
+            ("ZOrder", common.z_order.to_string()),
+            ("Lock", common.locked.to_string()),
         ],
     );
     writer.empty(
@@ -534,6 +630,7 @@ fn write_shape_object(writer: &mut XmlWriter, common: &CommonObjAttr, numbering_
         &[
             ("Width", common.width.to_string()),
             ("Height", common.height.to_string()),
+            ("Protect", common.size_protect.to_string()),
         ],
     );
     writer.empty("POSITION", &position_attributes(common));
@@ -635,6 +732,16 @@ fn write_table(writer: &mut XmlWriter, table: &Table, path: &str) -> Result<(), 
             ("ColCount", table.col_count.to_string()),
             ("CellSpacing", table.cell_spacing.to_string()),
             ("BorderFill", table.border_fill_id.to_string()),
+            (
+                "PageBreak",
+                match table.page_break {
+                    TablePageBreak::CellBreak => "Table",
+                    TablePageBreak::RowBreak => "Cell",
+                    TablePageBreak::None => "None",
+                }
+                .into(),
+            ),
+            ("RepeatHeader", table.repeat_header.to_string()),
         ],
     );
     write_shape_object(writer, &table.common, "Table");
@@ -647,6 +754,22 @@ fn write_table(writer: &mut XmlWriter, table: &Table, path: &str) -> Result<(), 
             table.padding.bottom,
         ),
     );
+    if !table.zones.is_empty() {
+        writer.open("CELLZONELIST", &[("Count", table.zones.len().to_string())]);
+        for zone in &table.zones {
+            writer.empty(
+                "CELLZONE",
+                &[
+                    ("StartRowAddr", zone.start_row.to_string()),
+                    ("StartColAddr", zone.start_col.to_string()),
+                    ("EndRowAddr", zone.end_row.to_string()),
+                    ("EndColAddr", zone.end_col.to_string()),
+                    ("BorderFill", zone.border_fill_id.to_string()),
+                ],
+            );
+        }
+        writer.close("CELLZONELIST");
+    }
     // [#2751] 실셀의 최대 행까지만 <ROW> 방출. 무검증 row_count가 과도하게 크면
     // 빈 <ROW>가 다수 방출되어 XML이 25배 이상 팽창하고 저장이 4.4초 지연된다.
     let row_end = table
@@ -682,9 +805,17 @@ fn write_cell(writer: &mut XmlWriter, cell: &Cell, path: &str) -> Result<(), Hml
         ("Height", cell.height.to_string()),
         ("BorderFill", cell.border_fill_id.to_string()),
     ];
-    // [#9031] 표 안쪽 여백을 쓰는 셀만 `HasMargin="false"` 를 적는다(reader 의 부재 기본값은 true).
-    if !cell.apply_inner_margin {
-        attributes.push(("HasMargin", "false".to_string()));
+    if let Some(name) = &cell.field_name {
+        attributes.push(("Name", name.clone()));
+    }
+    for (name, on) in [
+        ("HasMargin", cell.apply_inner_margin),
+        ("Header", cell.is_header),
+        ("Protect", cell.cell_protect()),
+        ("Editable", cell.editable_in_form()),
+        ("Dirty", cell.dirty_flag),
+    ] {
+        attributes.push((name, on.to_string()));
     }
     writer.open("CELL", &attributes);
     writer.empty(
@@ -698,19 +829,28 @@ fn write_cell(writer: &mut XmlWriter, cell: &Cell, path: &str) -> Result<(), Hml
     );
     // [#3189] 종전엔 속성 없이 방출해 셀 세로 정렬이 저장 때마다 사라졌다.
     // 한컴 실물 HML 도 CELL/PARALIST 에 VertAlign 을 적어 넣는다.
-    writer.open(
-        "PARALIST",
-        &[(
-            "VertAlign",
-            cell_vert_align_name(cell.vertical_align).to_string(),
-        )],
-    );
+    let mut attributes = list_attributes(cell.vertical_align, cell.text_direction);
+    match cell.line_wrap {
+        1 => attributes.push(("LineWrap", "Squeeze".into())),
+        2 => attributes.push(("LineWrap", "Keep".into())),
+        _ => {}
+    }
+    writer.open("PARALIST", &attributes);
     for (index, paragraph) in cell.paragraphs.iter().enumerate() {
         write_paragraph(writer, paragraph, None, &format!("{path}/P[{index}]"))?;
     }
     writer.close("PARALIST");
     writer.close("CELL");
     Ok(())
+}
+
+/// 칸과 글상자의 `PARALIST` 속성. 가로쓰기는 기본값이라 뺀다.
+fn list_attributes(vertical: VerticalAlign, direction: u8) -> Vec<(&'static str, String)> {
+    let mut attributes = vec![("VertAlign", cell_vert_align_name(vertical).to_string())];
+    if direction != 0 {
+        attributes.push(("TextDirection", direction.to_string()));
+    }
+    attributes
 }
 
 fn position_attributes(common: &CommonObjAttr) -> Vec<(&'static str, String)> {
@@ -720,6 +860,11 @@ fn position_attributes(common: &CommonObjAttr) -> Vec<(&'static str, String)> {
         ("TreatAsChar", common.treat_as_char.to_string()),
         ("FlowWithText", common.flow_with_text.to_string()),
         ("AllowOverlap", common.allow_overlap.to_string()),
+        ("AffectLSpacing", common.affect_line_spacing.to_string()),
+        (
+            "HoldAnchorAndSO",
+            (common.prevent_page_break != 0).to_string(),
+        ),
         ("HorzRelTo", horz_rel_name(common.horz_rel_to).into()),
         ("VertRelTo", vert_rel_name(common.vert_rel_to).into()),
         ("HorzAlign", horz_align_name(common.horz_align).into()),
@@ -790,6 +935,15 @@ fn horz_align_name(value: HorzAlign) -> &'static str {
         HorzAlign::Inside => "Inside",
         HorzAlign::Outside => "Outside",
         HorzAlign::Left => "Left",
+    }
+}
+
+fn text_flow_name(value: TextFlow) -> &'static str {
+    match value {
+        TextFlow::BothSides => "BothSides",
+        TextFlow::LeftOnly => "LeftOnly",
+        TextFlow::RightOnly => "RightOnly",
+        TextFlow::LargestOnly => "LargestOnly",
     }
 }
 

@@ -7,3 +7,8 @@
 - Transformation: copied the 4,087 source bytes unchanged and appended one LF byte, producing this 4,088-byte repo fixture. No further minimization or anonymization transformation was performed.
 - Scope: synthetic equation content retained for HML equation import/export regression tests. The contract test fixes the four ordered SCRIPT values and rejects source paths, URLs, email markers, and source repository identifiers.
 - Authorization: the source-repository owner requested inclusion in the rhwp PR regression suite.
+
+## `options_0`–`options_2`
+
+- `.hwpx`: written for the tests with non-default numbering, bullet, tab, paragraph, section and table options. No outside content.
+- `.hml`: the same file saved by Hancom Office Hangul 2024 (13.0.0.4132) as `HWPML2X`; only the encoding was changed from UTF-16 to UTF-8.

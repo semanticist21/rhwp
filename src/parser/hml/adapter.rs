@@ -1,12 +1,12 @@
 use crate::model::control::{Control, Equation, HiddenComment};
-use crate::model::document::{Document, FileHeader, HwpVersion, Section, SectionDef};
+use crate::model::document::{Document, FileHeader, HwpVersion, Section};
 use crate::model::footnote::{Endnote, Footnote};
 use crate::model::paragraph::{CharShapeRef, Paragraph, TAB_EXT_PLACEHOLDER};
 use crate::model::shape::{
     Caption, CommonObjAttr, DrawingObjAttr, RectangleShape, ShapeObject, TextBox,
 };
 use crate::model::style::{BorderFill, CharShape, Font, Style, TabDef};
-use crate::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
+use crate::model::table::{Cell, Table};
 
 use crate::model::bin_data::{BinData, BinDataContent, BinDataType};
 use crate::model::header_footer::{Footer, Header};
@@ -43,23 +43,16 @@ pub(crate) fn into_document(mut source: HmlSource) -> Result<Document, HmlError>
     let default_para_shape_id = source.default_para_shape_id;
     move_resources(&mut source, &mut document);
     for source_section in source.sections {
-        let section_def = SectionDef {
-            page_def: source_section
-                .page_def
-                .unwrap_or_else(crate::model::page::PageDef::a4_default),
-            footnote_shape: source_section.footnote_shape,
-            endnote_shape: source_section.endnote_shape,
-            ..Default::default()
-        };
         let paragraphs = into_paragraphs(source_section.paragraphs, default_para_shape_id)?;
         document.sections.push(Section {
             trailing_lists: None,
-            section_def,
+            section_def: source_section.section_def,
             paragraphs,
             raw_provenance: None,
             raw_stream: None,
         });
     }
+    document.doc_properties = source.doc_properties;
     document.doc_properties.section_count = document.sections.len() as u16;
     Ok(document)
 }
@@ -81,6 +74,8 @@ fn move_resources(source: &mut HmlSource, document: &mut Document) {
     if !source.tab_defs.is_empty() {
         document.doc_info.tab_defs = std::mem::take(&mut source.tab_defs);
     }
+    document.doc_info.numberings = std::mem::take(&mut source.numberings);
+    document.doc_info.bullets = std::mem::take(&mut source.bullets);
     if !source.styles.is_empty() {
         document.doc_info.styles = std::mem::take(&mut source.styles);
     }
@@ -334,31 +329,13 @@ fn into_rectangle(source: HmlRectangle, default_para_shape_id: u16) -> Result<Co
         let paragraphs = into_paragraphs(source.text_box, default_para_shape_id)?;
         Some(TextBox {
             paragraphs,
-            max_width: source.width,
-            vertical_align: VerticalAlign::Center,
+            max_width: source.common.width,
             margin_left: source.text_margin.left,
             margin_right: source.text_margin.right,
             margin_top: source.text_margin.top,
             margin_bottom: source.text_margin.bottom,
-            ..Default::default()
+            ..source.text_box_list
         })
-    };
-    let common = CommonObjAttr {
-        ctrl_id: 0x2472_6563,
-        width: source.width,
-        height: source.height,
-        horizontal_offset: source.horizontal_offset as u32,
-        vertical_offset: source.vertical_offset as u32,
-        treat_as_char: source.treat_as_char,
-        flow_with_text: source.flow_with_text,
-        allow_overlap: source.allow_overlap,
-        vert_rel_to: source.vert_rel_to,
-        vert_align: source.vert_align,
-        horz_rel_to: source.horz_rel_to,
-        horz_align: source.horz_align,
-        text_wrap: source.text_wrap,
-        margin: source.outer_margin,
-        ..Default::default()
     };
     let drawing = DrawingObjAttr {
         shape_attr: source.shape_attr,
@@ -368,11 +345,11 @@ fn into_rectangle(source: HmlRectangle, default_para_shape_id: u16) -> Result<Co
         caption: into_caption(source.caption, default_para_shape_id)?,
         ..Default::default()
     };
-    let x_coords = resolved_coords(source.x_coords, source.width as i32);
-    let y_coords = resolved_coords(source.y_coords, source.height as i32);
+    let x_coords = resolved_coords(source.x_coords, source.common.width as i32);
+    let y_coords = resolved_coords(source.y_coords, source.common.height as i32);
     Ok(Control::Shape(Box::new(ShapeObject::Rectangle(
         RectangleShape {
-            common,
+            common: source.common,
             drawing,
             x_coords,
             y_coords,
@@ -394,22 +371,8 @@ fn into_table(source: HmlTable, default_para_shape_id: u16) -> Result<Control, H
     for source_cell in source.cells {
         let paragraphs = into_paragraphs(source_cell.paragraphs, default_para_shape_id)?;
         cells.push(Cell {
-            col: source_cell.col,
-            row: source_cell.row,
-            col_span: source_cell.col_span,
-            row_span: source_cell.row_span,
-            width: source_cell.width,
-            height: source_cell.height,
-            padding: source_cell.padding,
-            border_fill_id: source_cell.border_fill_id,
             paragraphs,
-            // [#9031] `CELL@HasMargin="false"` 셀은 표의 안쪽 여백을 쓴다.
-            apply_inner_margin: source_cell.has_margin,
-            // [#3189] 종전엔 Center 하드코딩이라 원본의 Top/Bottom 이 유실됐다.
-            // reader 가 PARALIST@VertAlign 을 읽어 넣은 값을 그대로 옮긴다
-            // (속성이 없으면 reader 가 Center 로 접으므로 기존 동작과 같다).
-            vertical_align: source_cell.vertical_align,
-            ..Default::default()
+            ..source_cell.cell
         });
     }
     // [#2833] row_count 는 <TABLE RowCount="..."> 를 검증 없이 받은 u16 이다.
@@ -426,6 +389,7 @@ fn into_table(source: HmlTable, default_para_shape_id: u16) -> Result<Control, H
         }
     }
     let attr = u32::from(source.common.treat_as_char);
+    let margin = source.common.margin;
     let mut table = Table {
         attr,
         common: source.common,
@@ -433,16 +397,17 @@ fn into_table(source: HmlTable, default_para_shape_id: u16) -> Result<Control, H
         col_count: source.col_count,
         cell_spacing: source.cell_spacing,
         padding: source.padding,
-        outer_margin_left: source.outer_margin.left,
-        outer_margin_right: source.outer_margin.right,
-        outer_margin_top: source.outer_margin.top,
-        outer_margin_bottom: source.outer_margin.bottom,
+        outer_margin_left: margin.left,
+        outer_margin_right: margin.right,
+        outer_margin_top: margin.top,
+        outer_margin_bottom: margin.bottom,
         row_sizes,
         border_fill_id: source.border_fill_id,
         cells,
         caption: into_caption(source.caption, default_para_shape_id)?,
-        page_break: TablePageBreak::CellBreak,
-        repeat_header: true,
+        page_break: source.page_break,
+        repeat_header: source.repeat_header,
+        zones: source.zones,
         ..Default::default()
     };
     table.rebuild_grid();

@@ -1,7 +1,7 @@
 use crate::model::document::Document;
 use crate::model::style::{
-    border_width_mm_str, Alignment, BorderFill, CharShape, Fill, LineSpacingType, ParaShape,
-    UnderlineType,
+    border_width_mm_str, Alignment, BorderFill, CharShape, Fill, HeadType, LineSpacingType,
+    NumberingHead, ParaShape, UnderlineType,
 };
 use crate::model::ColorRef;
 use crate::parser::hml::names;
@@ -23,17 +23,42 @@ pub(crate) fn write_head(
 ) -> Result<(), HmlExportError> {
     writer.open("HEAD", &[("SecCnt", document.sections.len().to_string())]);
     super::fragments::write_at_anchor(writer, metadata, "HEAD", 0);
+    write_document_setting(writer, document);
     writer.open("MAPPINGTABLE", &[]);
     write_fonts(writer, document);
     write_border_fills(writer, document)?;
     write_char_shapes(writer, document, implicit_equations);
     write_tab_defs(writer, document);
+    write_numberings(writer, document);
+    write_bullets(writer, document);
     write_para_shapes(writer, document, implicit_equations);
     write_styles(writer, document);
     writer.close("MAPPINGTABLE");
     super::fragments::write_at_anchor(writer, metadata, "HEAD", 1);
     writer.close("HEAD");
     Ok(())
+}
+
+/// 문서의 시작 번호. 받은 적 없는 문서(모두 0)에는 쓰지 않는다.
+fn write_document_setting(writer: &mut XmlWriter, document: &Document) {
+    let properties = &document.doc_properties;
+    let numbers = [
+        ("Page", properties.page_start_num),
+        ("Footnote", properties.footnote_start_num),
+        ("Endnote", properties.endnote_start_num),
+        ("Picture", properties.picture_start_num),
+        ("Table", properties.table_start_num),
+        ("Equation", properties.equation_start_num),
+    ];
+    if numbers.iter().all(|(_, number)| *number == 0) {
+        return;
+    }
+    writer.open("DOCSETTING", &[]);
+    writer.empty(
+        "BEGINNUMBER",
+        &numbers.map(|(name, number)| (name, number.to_string())),
+    );
+    writer.close("DOCSETTING");
 }
 
 fn write_fonts(writer: &mut XmlWriter, document: &Document) {
@@ -302,10 +327,139 @@ fn write_tab_defs(writer: &mut XmlWriter, document: &Document) {
         "TABDEFLIST",
         &[("Count", document.doc_info.tab_defs.len().to_string())],
     );
-    for (id, _) in document.doc_info.tab_defs.iter().enumerate() {
-        writer.empty("TABDEF", &[("Id", id.to_string())]);
+    for (id, tab_def) in document.doc_info.tab_defs.iter().enumerate() {
+        writer.open(
+            "TABDEF",
+            &[
+                ("Id", id.to_string()),
+                ("AutoTabLeft", tab_def.auto_tab_left.to_string()),
+                ("AutoTabRight", tab_def.auto_tab_right.to_string()),
+            ],
+        );
+        for tab in &tab_def.tabs {
+            writer.empty(
+                "TABITEM",
+                &[
+                    ("Pos", tab.position.to_string()),
+                    (
+                        "Type",
+                        names::tab_type_name(tab.tab_type).unwrap_or("Left").into(),
+                    ),
+                    (
+                        "Leader",
+                        names::line_type_name(tab.fill_type)
+                            .unwrap_or("None")
+                            .into(),
+                    ),
+                ],
+            );
+        }
+        writer.close("TABDEF");
     }
     writer.close("TABDEFLIST");
+}
+
+fn write_numberings(writer: &mut XmlWriter, document: &Document) {
+    let numberings = &document.doc_info.numberings;
+    if numberings.is_empty() {
+        return;
+    }
+    writer.open("NUMBERINGLIST", &[("Count", numberings.len().to_string())]);
+    for (index, numbering) in numberings.iter().enumerate() {
+        writer.open(
+            "NUMBERING",
+            &[
+                ("Id", (index + 1).to_string()),
+                ("Start", numbering.start_number.to_string()),
+            ],
+        );
+        for (level, head) in numbering.heads.iter().enumerate() {
+            let start = numbering.level_start_numbers[level];
+            let format = &numbering.level_formats[level];
+            // 원본에 없던 수준(옛 문서의 8~10수준)은 만들지 않는다.
+            if is_unset_head(head) && start == 0 && format.is_empty() {
+                continue;
+            }
+            let mut attributes = vec![
+                ("Level", (level + 1).to_string()),
+                ("Start", start.to_string()),
+                (
+                    "NumFormat",
+                    names::number_format_name(head.number_format)
+                        .unwrap_or("Digit")
+                        .into(),
+                ),
+            ];
+            attributes.extend(para_head_attributes(head));
+            writer.open("PARAHEAD", &attributes);
+            writer.text(format);
+            writer.close("PARAHEAD");
+        }
+        writer.close("NUMBERING");
+    }
+    writer.close("NUMBERINGLIST");
+}
+
+fn is_unset_head(head: &NumberingHead) -> bool {
+    (
+        head.attr,
+        head.width_adjust,
+        head.text_distance,
+        head.char_shape_id,
+    ) == (0, 0, 0, 0)
+}
+
+fn write_bullets(writer: &mut XmlWriter, document: &Document) {
+    let bullets = &document.doc_info.bullets;
+    if bullets.is_empty() {
+        return;
+    }
+    writer.open("BULLETLIST", &[("Count", bullets.len().to_string())]);
+    for (index, bullet) in bullets.iter().enumerate() {
+        let mut attributes = vec![("Id", (index + 1).to_string())];
+        if bullet.bullet_char != '\0' {
+            attributes.push(("Char", bullet.bullet_char.to_string()));
+        }
+        writer.open("BULLET", &attributes);
+        let head = NumberingHead {
+            attr: bullet.attr,
+            width_adjust: bullet.width_adjust,
+            text_distance: bullet.text_distance,
+            char_shape_id: bullet.char_shape_id,
+            number_format: 0,
+        };
+        writer.empty("PARAHEAD", &para_head_attributes(&head));
+        writer.close("BULLET");
+    }
+    writer.close("BULLETLIST");
+}
+
+fn para_head_attributes(head: &NumberingHead) -> Vec<(&'static str, String)> {
+    let mut attributes = vec![
+        (
+            "Alignment",
+            names::head_align_name((head.attr & 0x03) as u8)
+                .unwrap_or("Left")
+                .into(),
+        ),
+        ("UseInstWidth", (head.attr & (1 << 2) != 0).to_string()),
+        ("AutoIndent", (head.attr & (1 << 3) != 0).to_string()),
+        ("WidthAdjust", head.width_adjust.to_string()),
+        (
+            "TextOffsetType",
+            if head.attr & (1 << 4) == 0 {
+                "percent"
+            } else {
+                "hwpunit"
+            }
+            .into(),
+        ),
+        ("TextOffset", head.text_distance.to_string()),
+    ];
+    if head.char_shape_id != u32::MAX {
+        attributes.push(("CharShape", head.char_shape_id.to_string()));
+    }
+    attributes
 }
 
 fn write_para_shapes(
@@ -331,6 +485,18 @@ fn write_para_shape(writer: &mut XmlWriter, id: usize, shape: &ParaShape, implic
         ("TabDef", shape.tab_def_id.to_string()),
         ("Level", shape.para_level.to_string()),
     ];
+    let heading = match shape.head_type {
+        HeadType::None => None,
+        HeadType::Outline => Some("Outline"),
+        HeadType::Number => Some("Number"),
+        HeadType::Bullet => Some("Bullet"),
+    };
+    if let Some(heading) = heading {
+        attributes.push(("HeadingType", heading.into()));
+    }
+    if shape.numbering_id != 0 {
+        attributes.push(("Heading", shape.numbering_id.to_string()));
+    }
     attributes.extend(para_break_attributes(shape));
     writer.open("PARASHAPE", &attributes);
     if !implicit {
@@ -350,10 +516,21 @@ fn write_para_shape(writer: &mut XmlWriter, id: usize, shape: &ParaShape, implic
             ],
         );
     }
-    writer.empty(
-        "PARABORDER",
-        &[("BorderFill", shape.border_fill_id.to_string())],
-    );
+    let mut border = vec![("BorderFill", shape.border_fill_id.to_string())];
+    for (name, spacing) in ["OffsetLeft", "OffsetRight", "OffsetTop", "OffsetBottom"]
+        .into_iter()
+        .zip(shape.border_spacing)
+    {
+        if spacing != 0 {
+            border.push((name, spacing.to_string()));
+        }
+    }
+    for (name, bit) in [("Connect", 28), ("IgnoreMargin", 29)] {
+        if shape.attr1 & (1 << bit) != 0 {
+            border.push((name, "true".to_string()));
+        }
+    }
+    writer.empty("PARABORDER", &border);
     writer.close("PARASHAPE");
 }
 
@@ -369,13 +546,26 @@ fn para_break_attributes(shape: &ParaShape) -> Vec<(&'static str, String)> {
     if shape.attr1 & (1 << 7) != 0 {
         attributes.push(("BreakNonLatinWord", "true".to_string()));
     }
-    for (name, bit) in [
-        ("WidowOrphan", 16),
-        ("KeepWithNext", 17),
-        ("KeepLines", 18),
-        ("PageBreakBefore", 19),
+    let condense = (shape.attr1 >> 9) & 0x7f;
+    if condense != 0 {
+        attributes.push(("Condense", condense.to_string()));
+    }
+    if let Some(vertical) = names::para_vertical_name(((shape.attr1 >> 20) & 0x03) as u8)
+        .filter(|_| shape.attr1 & (3 << 20) != 0)
+    {
+        attributes.push(("VerAlign", vertical.to_string()));
+    }
+    for (name, attr, bit) in [
+        ("SnapToGrid", shape.attr1, 8),
+        ("WidowOrphan", shape.attr1, 16),
+        ("KeepWithNext", shape.attr1, 17),
+        ("KeepLines", shape.attr1, 18),
+        ("PageBreakBefore", shape.attr1, 19),
+        ("FontLineHeight", shape.attr1, 22),
+        ("AutoSpaceEAsianEng", shape.attr2, 4),
+        ("AutoSpaceEAsianNum", shape.attr2, 5),
     ] {
-        if shape.attr1 & (1 << bit) != 0 {
+        if attr & (1 << bit) != 0 {
             attributes.push((name, "true".to_string()));
         }
     }

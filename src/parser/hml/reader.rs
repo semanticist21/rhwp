@@ -1,23 +1,35 @@
+//! HWPML 을 읽는다. 옮기지 못하는 요소와 값은 [`HmlWarning`] 을 남기고, 경고가 있으면 HML로
+//! 저장하지 않는다.
+//!
+//! 다음은 한컴이 거의 모든 문서에 적어 경고하지 않으며, HML로 저장하면 사라진다: 문서 요약
+//! (`DOCSUMMARY`), 캐럿 자리(`CARETPOS`), 호환 문서 설정(`COMPATIBLEDOCUMENT`), 글꼴의 대체 글꼴과
+//! 분류(`SUBSTFONT`·`TYPEINFO`), 개체 설명(`SHAPECOMMENT`)과 번호(`InstId`), 캡션 번호 종류
+//! (`NumberingType`).
+//!
+//! 다음은 HWPML 에 적을 자리가 없어 한컴도 잃는다: 체크 글머리표, 구역의 줄 번호와 원고지 정서법,
+//! 문단의 `KEEP` 줄 나눔(한컴은 `LineWrap` 을 아예 쓰지 않는다).
+
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::control::{AutoNumber, AutoNumberType, Control};
+use crate::model::document::{DocProperties, SectionDef};
 use crate::model::footnote::FootnoteShape;
 use crate::model::header_footer::HeaderFooterApply;
 use crate::model::image::{ImageEffect, Picture};
-use crate::model::page::{ColumnDef, ColumnDirection, ColumnType, PageDef};
+use crate::model::page::{ColumnDef, ColumnDirection, ColumnType, PageBorderFill, PageDef};
 use crate::model::paragraph::{CharShapeRef, ColumnBreakType, MarkpenMark, TitleMark};
 use crate::model::shape::{
     Caption, CaptionDirection, CaptionVertAlign, CommonObjAttr, HorzAlign, HorzRelTo,
-    ShapeComponentAttr, TextWrap, VertAlign, VertRelTo,
+    ShapeComponentAttr, TextBox, TextFlow, TextWrap, VertAlign, VertRelTo,
 };
 use crate::model::style::{
-    border_width_index, Alignment, BorderFill, BorderLine, BorderLineType, CharShape, DiagonalLine,
-    Fill, FillType, Font, LineSpacingType, ParaShape, ShapeBorderLine, SolidFill, Style, TabDef,
-    UnderlineType,
+    border_width_index, Alignment, BorderFill, BorderLine, BorderLineType, Bullet, CharShape,
+    DiagonalLine, Fill, FillType, Font, LineSpacingType, Numbering, ParaShape, ShapeBorderLine,
+    SolidFill, Style, TabDef, UnderlineType,
 };
-use crate::model::table::VerticalAlign;
+use crate::model::table::{Cell, TablePageBreak, TableZone, VerticalAlign};
 use crate::model::Padding;
 
 use super::envelope::PreservedFragment;
@@ -28,6 +40,10 @@ use super::names;
 use super::warnings::{HmlWarning, HmlWarningCode};
 
 mod inline;
+mod lists;
+pub(crate) mod section;
+
+use lists::OpenList;
 
 const LANGUAGE_NAMES: [&str; 7] = [
     "Hangul", "Latin", "Hanja", "Japanese", "Other", "Symbol", "User",
@@ -99,6 +115,10 @@ pub(crate) struct HmlSource {
     pub char_layout_elements: BTreeMap<usize, CharLayoutElements>,
     pub para_margin_elements: BTreeMap<usize, bool>,
     pub tab_defs: Vec<TabDef>,
+    pub numberings: Vec<Numbering>,
+    pub bullets: Vec<Bullet>,
+    /// `DOCSETTING/BEGINNUMBER`.
+    pub doc_properties: DocProperties,
     pub styles: Vec<Style>,
     pub sections: Vec<HmlSection>,
     /// [#9031] `BINDATALIST` 의 항목. 순번(1부터)이 `IMAGE@BinItem` 값이다.
@@ -113,12 +133,9 @@ pub(crate) struct CharLayoutElements {
     pub relative_size: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct HmlSection {
-    pub page_def: Option<PageDef>,
-    /// `SECDEF/FOOTNOTESHAPE`·`SECDEF/ENDNOTESHAPE`.
-    pub footnote_shape: FootnoteShape,
-    pub endnote_shape: FootnoteShape,
+    pub section_def: SectionDef,
     pub paragraphs: Vec<HmlParagraph>,
 }
 
@@ -247,26 +264,16 @@ pub(crate) struct HmlEquation {
 
 #[derive(Debug, Default)]
 pub(crate) struct HmlRectangle {
-    pub width: u32,
-    pub height: u32,
+    pub common: CommonObjAttr,
     pub x_coords: [i32; 4],
     pub y_coords: [i32; 4],
-    pub horizontal_offset: i32,
-    pub vertical_offset: i32,
-    pub treat_as_char: bool,
-    pub flow_with_text: bool,
-    pub allow_overlap: bool,
-    pub vert_rel_to: VertRelTo,
-    pub vert_align: VertAlign,
-    pub horz_rel_to: HorzRelTo,
-    pub horz_align: HorzAlign,
-    pub text_wrap: TextWrap,
     pub shape_attr: ShapeComponentAttr,
     pub border_line: ShapeBorderLine,
     pub fill: Fill,
-    pub outer_margin: Padding,
     pub text_margin: Padding,
     pub text_box: Vec<HmlParagraph>,
+    /// `DRAWTEXT/PARALIST` 의 속성.
+    pub text_box_list: TextBox,
     pub caption: Option<HmlCaption>,
 }
 
@@ -277,32 +284,18 @@ pub(crate) struct HmlTable {
     pub col_count: u16,
     pub cell_spacing: i16,
     pub border_fill_id: u16,
+    pub page_break: TablePageBreak,
+    pub repeat_header: bool,
+    pub zones: Vec<TableZone>,
     pub padding: Padding,
-    /// [#9031] `SHAPEOBJECT/OUTSIDEMARGIN`.
-    pub outer_margin: Padding,
     pub cells: Vec<HmlCell>,
     pub caption: Option<HmlCaption>,
 }
 
+/// `CELL`. 문단은 변환 전이라 `cell.paragraphs` 대신 따로 둔다.
 #[derive(Debug, Default)]
 pub(crate) struct HmlCell {
-    pub col: u16,
-    pub row: u16,
-    pub col_span: u16,
-    pub row_span: u16,
-    pub width: u32,
-    pub height: u32,
-    pub padding: Padding,
-    /// [#9031] `CELL@HasMargin`. `false` 면 셀 자신의 `CELLMARGIN` 대신 표의 안쪽 여백을 쓴다
-    /// (HWPX `hasMargin`, HWP5 `apply_inner_margin` 과 같은 의미). 속성이 없으면 종전처럼 `true`.
-    pub has_margin: bool,
-    pub border_fill_id: u16,
-    /// [#3189] `<PARALIST VertAlign="...">` 의 셀 세로 정렬.
-    /// `VerticalAlign::default()` 는 `Top` 이지만 HML 경로의 실효 기본값은 `Center`
-    /// 다(종전 adapter 가 모든 셀을 Center 로 하드코딩했다). 그래서 `start_cell` 이
-    /// `..Default::default()` 에 맡기지 않고 Center 를 명시로 넣는다 — 이 필드를
-    /// 파생 기본값으로 두면 PARALIST 가 없는 기존 문서의 정렬이 통째로 바뀐다.
-    pub vertical_align: VerticalAlign,
+    pub cell: Cell,
     pub paragraphs: Vec<HmlParagraph>,
 }
 
@@ -368,6 +361,11 @@ struct ReadState<'a> {
     current_char_shape: Option<usize>,
     /// 자식 요소(PARAMARGIN/PARABORDER)를 귀속할 PARASHAPE 의 `Id` 위치.
     current_para_shape: Option<usize>,
+    open_list: Option<OpenList>,
+    /// 열린 `PARAHEAD` 의 수준 자리.
+    open_head_level: Option<usize>,
+    /// 열린 `PAGEBORDERFILL` 과 적용 쪽.
+    page_border_fill: Option<(PageBorderFill, String)>,
     defined_styles: BTreeSet<usize>,
     needs_default_para_shape: bool,
     head_modeled_children: usize,
@@ -405,6 +403,9 @@ impl<'a> ReadState<'a> {
             current_border_fill: None,
             current_char_shape: None,
             current_para_shape: None,
+            open_list: None,
+            open_head_level: None,
+            page_border_fill: None,
             defined_styles: BTreeSet::new(),
             needs_default_para_shape: false,
             head_modeled_children: 0,
@@ -589,7 +590,10 @@ impl<'a> ReadState<'a> {
                 Ok(())
             }
             "SECTION" => {
-                self.source.sections.push(HmlSection::default());
+                self.source.sections.push(HmlSection {
+                    section_def: section::default_section_def(),
+                    paragraphs: Vec::new(),
+                });
                 Ok(())
             }
             "FONTFACE" => self.start_font_face(element),
@@ -605,7 +609,17 @@ impl<'a> ReadState<'a> {
             "PARASHAPE" => self.capture_para_shape(element),
             "PARAMARGIN" => self.capture_para_margin(element),
             "PARABORDER" => self.capture_para_border(element),
-            "TABDEF" => self.capture_tab_def(element),
+            "TABDEF" => self.start_tab_def(element),
+            "TABITEM" if self.parent_is("TABDEF") => self.capture_tab_item(element),
+            "NUMBERING" if self.parent_is("NUMBERINGLIST") => self.start_numbering(element),
+            "BULLET" if self.parent_is("BULLETLIST") => self.start_bullet(element),
+            "PARAHEAD" => self.capture_para_head(element),
+            "BEGINNUMBER" if self.parent_is("DOCSETTING") => self.capture_begin_number(element),
+            "SECDEF" => self.capture_section_def(element),
+            "STARTNUMBER" if self.parent_is("SECDEF") => self.capture_start_number(element),
+            "HIDE" if self.parent_is("SECDEF") => self.capture_hide(element),
+            "PAGEBORDERFILL" if self.parent_is("SECDEF") => self.start_page_border_fill(element),
+            "PAGEOFFSET" => self.capture_page_offset(element),
             "STYLE" => self.capture_style(element),
             "PAGEDEF" => self.capture_page_def(element),
             "PAGEMARGIN" => self.capture_page_margin(element),
@@ -634,6 +648,7 @@ impl<'a> ReadState<'a> {
             "WINDOWBRUSH" => self.capture_window_brush(element),
             "TEXTMARGIN" => self.capture_text_margin(element),
             "TABLE" => self.start_table(element),
+            "CELLZONE" if self.parent_is("CELLZONELIST") => self.capture_cell_zone(element),
             "CELL" => self.start_cell(element),
             "PARALIST" => self.capture_paralist(element),
             "SIZE" => self.capture_object_size(element),
@@ -705,6 +720,9 @@ impl<'a> ReadState<'a> {
             "BORDERFILL" => self.current_border_fill = None,
             "CHARSHAPE" => self.current_char_shape = None,
             "PARASHAPE" => self.current_para_shape = None,
+            "NUMBERING" | "BULLET" | "TABDEF" => self.open_list = None,
+            "PARAHEAD" => self.open_head_level = None,
+            "PAGEBORDERFILL" => self.finish_page_border_fill()?,
             "P" => self.finish_paragraph()?,
             "EQUATION" if self.stack.iter().rev().nth(1).map(String::as_str) == Some("TEXT") => {
                 self.finish_equation()?
@@ -1058,32 +1076,6 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
-    fn capture_para_shape(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let id = parse_attribute::<usize>(element, b"Id")?.unwrap_or(0);
-        let shape = ParaShape {
-            alignment: parse_alignment(attribute(element, b"Align")?.as_deref()),
-            tab_def_id: parse_attribute(element, b"TabDef")?.unwrap_or(0),
-            para_level: parse_attribute(element, b"Level")?.unwrap_or(0),
-            attr1: para_shape_break_attr1(element)?,
-            attr2: parse_line_wrap(attribute(element, b"LineWrap")?.as_deref()),
-            ..super::default_para_shape()
-        };
-        if !set_indexed(
-            &mut self.source.para_shapes,
-            id,
-            shape,
-            self.max_resource_id,
-        ) {
-            self.warn_resource_id_out_of_range("PARASHAPE", id);
-            // 건너뛴 PARASHAPE 의 PARAMARGIN/PARABORDER 자식도 버린다.
-            self.current_para_shape = None;
-            return Ok(());
-        }
-        self.source.para_margin_elements.insert(id, false);
-        self.current_para_shape = Some(id);
-        Ok(())
-    }
-
     fn capture_para_margin(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         let Some(index) = self.current_para_shape else {
             return Ok(());
@@ -1105,29 +1097,6 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
-    fn capture_para_border(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        if let Some(shape) = self
-            .current_para_shape
-            .and_then(|index| self.source.para_shapes.get_mut(index))
-        {
-            shape.border_fill_id = parse_attribute(element, b"BorderFill")?.unwrap_or(0);
-        }
-        Ok(())
-    }
-
-    fn capture_tab_def(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let id = parse_attribute::<usize>(element, b"Id")?.unwrap_or(0);
-        if !set_indexed(
-            &mut self.source.tab_defs,
-            id,
-            TabDef::default(),
-            self.max_resource_id,
-        ) {
-            self.warn_resource_id_out_of_range("TABDEF", id);
-        }
-        Ok(())
-    }
-
     fn capture_style(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         let id = parse_attribute::<usize>(element, b"Id")?.unwrap_or(0);
         let style = Style {
@@ -1146,35 +1115,6 @@ impl<'a> ReadState<'a> {
             self.warn_resource_id_out_of_range("STYLE", id);
         }
         Ok(())
-    }
-
-    fn capture_page_def(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let page = self.current_page_def()?;
-        page.width = parse_attribute(element, b"Width")?.unwrap_or(page.width);
-        page.height = parse_attribute(element, b"Height")?.unwrap_or(page.height);
-        page.landscape = parse_attribute::<u8>(element, b"Landscape")?.unwrap_or(0) != 0;
-        Ok(())
-    }
-
-    fn capture_page_margin(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let page = self.current_page_def()?;
-        page.margin_left = parse_attribute(element, b"Left")?.unwrap_or(page.margin_left);
-        page.margin_right = parse_attribute(element, b"Right")?.unwrap_or(page.margin_right);
-        page.margin_top = parse_attribute(element, b"Top")?.unwrap_or(page.margin_top);
-        page.margin_bottom = parse_attribute(element, b"Bottom")?.unwrap_or(page.margin_bottom);
-        page.margin_header = parse_attribute(element, b"Header")?.unwrap_or(page.margin_header);
-        page.margin_footer = parse_attribute(element, b"Footer")?.unwrap_or(page.margin_footer);
-        page.margin_gutter = parse_attribute(element, b"Gutter")?.unwrap_or(page.margin_gutter);
-        Ok(())
-    }
-
-    fn current_page_def(&mut self) -> Result<&mut PageDef, HmlError> {
-        let section = self
-            .source
-            .sections
-            .last_mut()
-            .ok_or_else(|| HmlError::InvalidXml("PAGEDEF outside SECTION".to_string()))?;
-        Ok(section.page_def.get_or_insert_with(PageDef::a4_default))
     }
 
     fn start_paragraph(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
@@ -1306,7 +1246,10 @@ impl<'a> ReadState<'a> {
 
     fn start_rectangle(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         self.reserve_control_slot()?;
+        // 둥근 모서리의 곡률은 아직 옮기지 않는다.
+        self.warn_unless_default(element, &[("Ratio", "0")])?;
         let mut rectangle = HmlRectangle::default();
+        rectangle.common.ctrl_id = crate::parser::tags::SHAPE_RECT_ID;
         for (index, key) in [b"X0", b"X1", b"X2", b"X3"].iter().enumerate() {
             rectangle.x_coords[index] = parse_attribute(element, *key)?.unwrap_or(0);
         }
@@ -1346,18 +1289,44 @@ impl<'a> ReadState<'a> {
 
     fn start_table(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         self.reserve_control_slot()?;
+        // 한컴은 HWPX `pageBreak`의 `TABLE`(나눔)을 `Table`, `CELL`(행 단위)을 `Cell`로 옮기고,
+        // 속성이 없으면 `Cell`과 제목 줄 반복으로 읽는다.
+        let page_break = self.named_attribute(element, "PageBreak", |value| {
+            Some(match value {
+                "Table" => TablePageBreak::CellBreak,
+                "Cell" => TablePageBreak::RowBreak,
+                "None" => TablePageBreak::None,
+                _ => return None,
+            })
+        })?;
         self.tables.push(HmlTable {
             row_count: parse_attribute(element, b"RowCount")?.unwrap_or(0),
             col_count: parse_attribute(element, b"ColCount")?.unwrap_or(0),
             cell_spacing: parse_attribute(element, b"CellSpacing")?.unwrap_or(0),
             border_fill_id: parse_attribute(element, b"BorderFill")?.unwrap_or(0),
+            page_break: page_break.unwrap_or(TablePageBreak::RowBreak),
+            repeat_header: attribute(element, b"RepeatHeader")?.as_deref() != Some("false"),
             ..Default::default()
         });
         Ok(())
     }
 
+    fn capture_cell_zone(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
+        let zone = TableZone {
+            start_row: parse_attribute(element, b"StartRowAddr")?.unwrap_or(0),
+            start_col: parse_attribute(element, b"StartColAddr")?.unwrap_or(0),
+            end_row: parse_attribute(element, b"EndRowAddr")?.unwrap_or(0),
+            end_col: parse_attribute(element, b"EndColAddr")?.unwrap_or(0),
+            border_fill_id: parse_attribute(element, b"BorderFill")?.unwrap_or(0),
+        };
+        if let Some(table) = self.tables.last_mut() {
+            table.zones.push(zone);
+        }
+        Ok(())
+    }
+
     fn start_cell(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        self.cells.push(HmlCell {
+        let mut cell = Cell {
             col: parse_attribute(element, b"ColAddr")?.unwrap_or(0),
             row: parse_attribute(element, b"RowAddr")?.unwrap_or(0),
             col_span: parse_attribute(element, b"ColSpan")?.unwrap_or(1),
@@ -1365,10 +1334,20 @@ impl<'a> ReadState<'a> {
             width: parse_attribute(element, b"Width")?.unwrap_or(0),
             height: parse_attribute(element, b"Height")?.unwrap_or(0),
             border_fill_id: parse_attribute(element, b"BorderFill")?.unwrap_or(0),
-            has_margin: attribute(element, b"HasMargin")?.as_deref() != Some("false"),
-            // [#3189] PARALIST 가 아예 없는 셀도 종전 동작(Center)을 유지해야 한다.
+            dirty_flag: parse_bool_attribute(element, b"Dirty")?,
+            field_name: attribute(element, b"Name")?.filter(|name| !name.is_empty()),
+            // [#3189] PARALIST 가 없는 셀은 종전 값(Center)을 지킨다. 한컴은 그런 표를 버려 잴 수 없다.
             vertical_align: VerticalAlign::Center,
             ..Default::default()
+        };
+        // [#9031] `HasMargin="false"` 셀은 표의 안쪽 여백을 쓴다. 한컴은 속성이 없어도 그렇게 읽는다.
+        cell.set_apply_inner_margin(parse_bool_attribute(element, b"HasMargin")?);
+        cell.set_header(parse_bool_attribute(element, b"Header")?);
+        cell.set_cell_protect(parse_bool_attribute(element, b"Protect")?);
+        cell.set_editable_in_form(parse_bool_attribute(element, b"Editable")?);
+        self.cells.push(HmlCell {
+            cell,
+            paragraphs: Vec::new(),
         });
         Ok(())
     }
@@ -1409,84 +1388,80 @@ impl<'a> ReadState<'a> {
             }
             return Ok(());
         }
-        if !self.nearest_paragraph_owner_is_cell() {
-            return Ok(());
-        }
-        let vertical_align =
-            parse_cell_vertical_align(attribute(element, b"VertAlign")?.as_deref());
-        if let Some(cell) = self.cells.last_mut() {
-            cell.vertical_align = vertical_align;
+        // 한컴은 `VertAlign` 이 없는 칸과 글상자를 위쪽 정렬로 읽는다.
+        let vertical = self
+            .named_attribute(element, "VertAlign", names::vertical_align_code)?
+            .unwrap_or(0);
+        let vertical_align = match vertical {
+            1 => VerticalAlign::Center,
+            2 => VerticalAlign::Bottom,
+            _ => VerticalAlign::Top,
+        };
+        let text_direction = self
+            .named_attribute(element, "TextDirection", names::text_direction_code)?
+            .unwrap_or(0);
+        if self.nearest_paragraph_owner_is_cell() {
+            self.warn_unless_default(element, &[("LinkListID", "0"), ("LinkListIDNext", "0")])?;
+            let line_wrap = parse_line_wrap(attribute(element, b"LineWrap")?.as_deref()) as u8;
+            if let Some(HmlCell { cell, .. }) = self.cells.last_mut() {
+                cell.vertical_align = vertical_align;
+                cell.text_direction = text_direction;
+                cell.line_wrap = line_wrap;
+            }
+        } else if self.nearest_paragraph_owner() == ParagraphOwner::TextBox {
+            // 글상자의 한 줄로 입력은 담을 자리가 없다.
+            self.warn_unless_default(element, &[("LineWrap", "Break")])?;
+            if let Some(rectangle) = self.rectangles.last_mut() {
+                let list = &mut rectangle.text_box_list;
+                list.vertical_align = vertical_align;
+                list.list_attr = u32::from(text_direction) | u32::from(vertical) << 5;
+                list.link_list_id = parse_attribute(element, b"LinkListID")?.unwrap_or(0);
+                list.link_list_next_id = parse_attribute(element, b"LinkListIDNext")?.unwrap_or(0);
+            }
         }
         Ok(())
     }
 
+    /// 가장 안쪽에서 열려 있는 개체의 공통 속성.
+    fn nearest_common(&mut self) -> Option<&mut CommonObjAttr> {
+        match self.nearest_object()? {
+            NearestObject::Picture => self.pictures.last_mut().map(|item| &mut item.0.common),
+            NearestObject::Table => self.tables.last_mut().map(|table| &mut table.common),
+            NearestObject::Rectangle => self.rectangles.last_mut().map(|rect| &mut rect.common),
+        }
+    }
+
     fn capture_object_size(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        if self.nearest_object() == Some(NearestObject::Picture) {
-            if let Some((picture, _)) = self.pictures.last_mut() {
-                picture.common.width = parse_attribute(element, b"Width")?.unwrap_or(0);
-                picture.common.height = parse_attribute(element, b"Height")?.unwrap_or(0);
-                picture.common.size_protect = parse_bool_attribute(element, b"Protect")?;
-            }
-        } else if self.nearest_object_is_table() {
-            if let Some(table) = self.tables.last_mut() {
-                table.common.width = parse_attribute(element, b"Width")?.unwrap_or(0);
-                table.common.height = parse_attribute(element, b"Height")?.unwrap_or(0);
-            }
-        } else if let Some(rectangle) = self.rectangles.last_mut() {
-            rectangle.width = parse_attribute(element, b"Width")?.unwrap_or(0);
-            rectangle.height = parse_attribute(element, b"Height")?.unwrap_or(0);
+        // 비율로 적은 크기는 단위를 확인하지 못했다.
+        self.warn_unless_default(
+            element,
+            &[("WidthRelTo", "Absolute"), ("HeightRelTo", "Absolute")],
+        )?;
+        if let Some(common) = self.nearest_common() {
+            common.width = parse_attribute(element, b"Width")?.unwrap_or(0);
+            common.height = parse_attribute(element, b"Height")?.unwrap_or(0);
+            common.size_protect = parse_bool_attribute(element, b"Protect")?;
         }
         Ok(())
     }
 
     fn capture_object_position(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        if self.nearest_object() == Some(NearestObject::Picture) {
-            if let Some((picture, _)) = self.pictures.last_mut() {
-                let common = &mut picture.common;
-                common.horizontal_offset =
-                    parse_attribute::<i32>(element, b"HorzOffset")?.unwrap_or(0) as u32;
-                common.vertical_offset =
-                    parse_attribute::<i32>(element, b"VertOffset")?.unwrap_or(0) as u32;
-                common.treat_as_char = parse_bool_attribute(element, b"TreatAsChar")?;
-                common.affect_line_spacing = parse_bool_attribute(element, b"AffectLSpacing")?;
-                common.flow_with_text = parse_bool_attribute(element, b"FlowWithText")?;
-                common.allow_overlap = parse_bool_attribute(element, b"AllowOverlap")?;
-                common.horz_rel_to =
-                    parse_horz_rel_to(attribute(element, b"HorzRelTo")?.as_deref());
-                common.vert_rel_to =
-                    parse_vert_rel_to(attribute(element, b"VertRelTo")?.as_deref());
-                common.horz_align = parse_horz_align(attribute(element, b"HorzAlign")?.as_deref());
-                common.vert_align = parse_vert_align(attribute(element, b"VertAlign")?.as_deref());
-            }
-        } else if self.nearest_object_is_table() {
-            if let Some(table) = self.tables.last_mut() {
-                table.common.horizontal_offset =
-                    parse_attribute::<i32>(element, b"HorzOffset")?.unwrap_or(0) as u32;
-                table.common.vertical_offset =
-                    parse_attribute::<i32>(element, b"VertOffset")?.unwrap_or(0) as u32;
-                table.common.treat_as_char = parse_bool_attribute(element, b"TreatAsChar")?;
-                table.common.flow_with_text = parse_bool_attribute(element, b"FlowWithText")?;
-                table.common.allow_overlap = parse_bool_attribute(element, b"AllowOverlap")?;
-                table.common.horz_rel_to =
-                    parse_horz_rel_to(attribute(element, b"HorzRelTo")?.as_deref());
-                table.common.vert_rel_to =
-                    parse_vert_rel_to(attribute(element, b"VertRelTo")?.as_deref());
-                table.common.horz_align =
-                    parse_horz_align(attribute(element, b"HorzAlign")?.as_deref());
-                table.common.vert_align =
-                    parse_vert_align(attribute(element, b"VertAlign")?.as_deref());
-            }
-        } else if let Some(rectangle) = self.rectangles.last_mut() {
-            rectangle.horizontal_offset = parse_attribute(element, b"HorzOffset")?.unwrap_or(0);
-            rectangle.vertical_offset = parse_attribute(element, b"VertOffset")?.unwrap_or(0);
-            rectangle.treat_as_char = parse_bool_attribute(element, b"TreatAsChar")?;
-            rectangle.flow_with_text = parse_bool_attribute(element, b"FlowWithText")?;
-            rectangle.allow_overlap = parse_bool_attribute(element, b"AllowOverlap")?;
-            rectangle.horz_rel_to = parse_horz_rel_to(attribute(element, b"HorzRelTo")?.as_deref());
-            rectangle.vert_rel_to = parse_vert_rel_to(attribute(element, b"VertRelTo")?.as_deref());
-            rectangle.horz_align = parse_horz_align(attribute(element, b"HorzAlign")?.as_deref());
-            rectangle.vert_align = parse_vert_align(attribute(element, b"VertAlign")?.as_deref());
-        }
+        let Some(common) = self.nearest_common() else {
+            return Ok(());
+        };
+        common.horizontal_offset =
+            parse_attribute::<i32>(element, b"HorzOffset")?.unwrap_or(0) as u32;
+        common.vertical_offset =
+            parse_attribute::<i32>(element, b"VertOffset")?.unwrap_or(0) as u32;
+        common.treat_as_char = parse_bool_attribute(element, b"TreatAsChar")?;
+        common.affect_line_spacing = parse_bool_attribute(element, b"AffectLSpacing")?;
+        common.flow_with_text = parse_bool_attribute(element, b"FlowWithText")?;
+        common.allow_overlap = parse_bool_attribute(element, b"AllowOverlap")?;
+        common.prevent_page_break = parse_bool_attribute(element, b"HoldAnchorAndSO")?.into();
+        common.horz_rel_to = parse_horz_rel_to(attribute(element, b"HorzRelTo")?.as_deref());
+        common.vert_rel_to = parse_vert_rel_to(attribute(element, b"VertRelTo")?.as_deref());
+        common.horz_align = parse_horz_align(attribute(element, b"HorzAlign")?.as_deref());
+        common.vert_align = parse_vert_align(attribute(element, b"VertAlign")?.as_deref());
         Ok(())
     }
 
@@ -1538,22 +1513,28 @@ impl<'a> ReadState<'a> {
     }
 
     fn capture_shape_object(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
-        let text_wrap = parse_text_wrap(attribute(element, b"TextWrap")?.as_deref());
-        // SHAPEOBJECT 는 표에도 방출되므로(write_shape_object) rectangle 뿐 아니라
-        // 표의 common.text_wrap 도 되읽어야 한다. 종전엔 rectangle 만 처리해 표의
-        // TextWrap(예: TopAndBottom)이 HML 재로드 시 기본값 Square 로 유실됐다.
-        // capture_object_position 과 동일한 표/사각형 판별을 사용한다.
-        if self.nearest_object() == Some(NearestObject::Picture) {
-            if let Some((picture, _)) = self.pictures.last_mut() {
-                picture.common.text_wrap = text_wrap;
-                picture.common.z_order = parse_attribute(element, b"ZOrder")?.unwrap_or(0);
-            }
-        } else if self.nearest_object_is_table() {
-            if let Some(table) = self.tables.last_mut() {
-                table.common.text_wrap = text_wrap;
-            }
-        } else if let Some(rectangle) = self.rectangles.last_mut() {
-            rectangle.text_wrap = text_wrap;
+        // 한컴은 `TextWrap` 이 없는 표와 개체를 자리 차지로 읽는다.
+        let text_wrap = self
+            .named_attribute(element, "TextWrap", parse_text_wrap)?
+            .unwrap_or(TextWrap::TopAndBottom);
+        let text_flow = self
+            .named_attribute(element, "TextFlow", |value| {
+                Some(match value {
+                    "BothSides" => TextFlow::BothSides,
+                    "LeftOnly" => TextFlow::LeftOnly,
+                    "RightOnly" => TextFlow::RightOnly,
+                    "LargestOnly" => TextFlow::LargestOnly,
+                    _ => return None,
+                })
+            })?
+            .unwrap_or_default();
+        let z_order = parse_attribute(element, b"ZOrder")?.unwrap_or(0);
+        let locked = parse_bool_attribute(element, b"Lock")?;
+        if let Some(common) = self.nearest_common() {
+            common.text_wrap = text_wrap;
+            common.text_flow = text_flow;
+            common.z_order = z_order;
+            common.locked = locked;
         }
         Ok(())
     }
@@ -1598,11 +1579,11 @@ impl<'a> ReadState<'a> {
             rectangle.shape_attr.current_height = parse_attribute(element, b"CurHeight")?
                 .filter(|value| *value > 0)
                 .unwrap_or(rectangle.shape_attr.original_height);
-            if rectangle.width == 0 {
-                rectangle.width = rectangle.shape_attr.original_width;
+            if rectangle.common.width == 0 {
+                rectangle.common.width = rectangle.shape_attr.original_width;
             }
-            if rectangle.height == 0 {
-                rectangle.height = rectangle.shape_attr.original_height;
+            if rectangle.common.height == 0 {
+                rectangle.common.height = rectangle.shape_attr.original_height;
             }
         }
         Ok(())
@@ -1735,24 +1716,8 @@ impl<'a> ReadState<'a> {
             return Ok(());
         }
         let margin = parse_padding(element)?;
-        match self.nearest_object() {
-            Some(NearestObject::Picture) => {
-                if let Some((picture, _)) = self.pictures.last_mut() {
-                    picture.common.margin = margin;
-                }
-            }
-            Some(NearestObject::Table) => {
-                if let Some(table) = self.tables.last_mut() {
-                    table.common.margin = margin;
-                    table.outer_margin = margin;
-                }
-            }
-            Some(NearestObject::Rectangle) => {
-                if let Some(rectangle) = self.rectangles.last_mut() {
-                    rectangle.outer_margin = margin;
-                }
-            }
-            None => {}
+        if let Some(common) = self.nearest_common() {
+            common.margin = margin;
         }
         Ok(())
     }
@@ -1978,7 +1943,7 @@ impl<'a> ReadState<'a> {
 
     fn capture_cell_padding(&mut self, element: &BytesStart<'_>) -> Result<(), HmlError> {
         if let Some(cell) = self.cells.last_mut() {
-            cell.padding = parse_padding(element)?;
+            cell.cell.padding = parse_padding(element)?;
         }
         Ok(())
     }
@@ -2121,6 +2086,10 @@ impl<'a> ReadState<'a> {
                 .ok_or_else(|| HmlError::InvalidXml("SCRIPT outside EQUATION".to_string()))?
                 .script
                 .push_str(text);
+            return Ok(());
+        }
+        if self.stack.last().map(String::as_str) == Some("PARAHEAD") {
+            self.append_para_head_text(text);
             return Ok(());
         }
         let inside_equation = self.stack.iter().any(|item| item == "EQUATION");
@@ -2392,7 +2361,7 @@ impl<'a> ReadState<'a> {
                                 pending.push((
                                     format!(
                                         "{path}/TEXT/TABLE[{index}]/ROW[{}]/CELL[{}]/PARALIST",
-                                        cell.row, cell.col
+                                        cell.cell.row, cell.cell.col
                                     ),
                                     &cell.paragraphs,
                                 ));
@@ -2904,16 +2873,6 @@ fn parse_vert_align(value: Option<&str>) -> VertAlign {
     }
 }
 
-/// [#3189] 셀 세로 정렬(`PARALIST@VertAlign`). 개체 위치용 `parse_vert_align` 과 달리
-/// 속성이 없으면 `Top` 이 아니라 `Center` 로 접는다 — HML 경로의 실효 기본값이다.
-fn parse_cell_vertical_align(value: Option<&str>) -> VerticalAlign {
-    match value {
-        Some("Top") => VerticalAlign::Top,
-        Some("Bottom") => VerticalAlign::Bottom,
-        _ => VerticalAlign::Center,
-    }
-}
-
 fn parse_horz_rel_to(value: Option<&str>) -> HorzRelTo {
     match value {
         Some("Page") => HorzRelTo::Page,
@@ -2933,15 +2892,16 @@ fn parse_horz_align(value: Option<&str>) -> HorzAlign {
     }
 }
 
-fn parse_text_wrap(value: Option<&str>) -> TextWrap {
-    match value {
-        Some("Tight") => TextWrap::Tight,
-        Some("Through") => TextWrap::Through,
-        Some("TopAndBottom") => TextWrap::TopAndBottom,
-        Some("BehindText") => TextWrap::BehindText,
-        Some("InFrontOfText") => TextWrap::InFrontOfText,
-        _ => TextWrap::Square,
-    }
+fn parse_text_wrap(value: &str) -> Option<TextWrap> {
+    Some(match value {
+        "Square" => TextWrap::Square,
+        "Tight" => TextWrap::Tight,
+        "Through" => TextWrap::Through,
+        "TopAndBottom" => TextWrap::TopAndBottom,
+        "BehindText" => TextWrap::BehindText,
+        "InFrontOfText" => TextWrap::InFrontOfText,
+        _ => return None,
+    })
 }
 
 /// 리소스 테이블의 `index` 칸에 값을 배치한다. 필요한 만큼 테이블을 늘린다.

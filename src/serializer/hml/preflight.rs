@@ -6,10 +6,15 @@ use crate::model::shape::{
     CommonObjAttr, RectangleShape, ShapeComponentAttr, ShapeObject, TextBox,
 };
 use crate::model::style::{
-    BorderFill, CharShape, Fill, FillType, ParaShape, ShapeBorderLine, TabDef, UnderlineType,
+    BorderFill, Bullet, CharShape, Fill, FillType, Numbering, ParaShape, ShapeBorderLine, TabDef,
+    UnderlineType,
 };
-use crate::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
+use crate::model::table::{
+    Cell, Table, CELL_FLAG_EDITABLE_IN_FORM, CELL_FLAG_HAS_MARGIN, CELL_FLAG_HEADER,
+    CELL_FLAG_PROTECT,
+};
 use crate::parser::hml::names;
+use crate::parser::hml::reader::section::{FIRST_PAGE_FLAGS, HIDE_FLAGS};
 use crate::parser::HmlImportMetadata;
 
 use super::error::{HmlExportError, HmlSaveBlocker};
@@ -102,6 +107,20 @@ fn validate_resources(document: &Document, blockers: &mut Vec<HmlSaveBlocker>) {
     for (index, tab) in info.tab_defs.iter().enumerate() {
         validate_tab_def(tab, &resource_path("TABDEFLIST", "TABDEF", index), blockers);
     }
+    for (index, numbering) in info.numberings.iter().enumerate() {
+        validate_numbering(
+            numbering,
+            &resource_path("NUMBERINGLIST", "NUMBERING", index),
+            blockers,
+        );
+    }
+    for (index, bullet) in info.bullets.iter().enumerate() {
+        validate_bullet(
+            bullet,
+            &resource_path("BULLETLIST", "BULLET", index),
+            blockers,
+        );
+    }
     for (index, shape) in info.para_shapes.iter().enumerate() {
         validate_para_shape(
             shape,
@@ -175,16 +194,40 @@ fn validate_section(
     blockers: &mut Vec<HmlSaveBlocker>,
 ) {
     let path = format!("/HWPML/BODY/SECTION[{index}]");
+    let section_def = &section.section_def;
+    let mapped_flags = HIDE_FLAGS
+        .iter()
+        .chain(&FIRST_PAGE_FLAGS)
+        .fold(0, |bits, (_, bit)| bits | bit);
+    // 원고지 정서법·줄 번호·메모 모양·프레젠테이션은 HWPML 이름이 없고, 바탕쪽은 아직 쓰지 않는다.
     push_if(
-        section.section_def.flags != 0,
+        section_def.flags & !mapped_flags != 0
+            || names::text_direction_name(section_def.text_direction).is_none()
+            || names::page_starts_on_name(section_def.page_num_type).is_none()
+            || section_def.line_number != Default::default()
+            || section_def.memo_shape_id != 0
+            || section_def.presentation.is_some()
+            || !section_def.master_pages.is_empty()
+            || !section_def.extra_child_records.is_empty(),
         &path,
-        "section flags are not mapped by the HML reader",
+        "section fields cannot round-trip through HML",
         blockers,
     );
+    // 가로 방향(비트 0)과 제책(1~2)은 `Landscape`·`GutterType` 이 나른다.
     push_if(
-        section.section_def.page_def.binding != Default::default(),
+        section_def.page_def.attr & !0x07 != 0,
         &format!("{path}/P[0]/TEXT/SECDEF/PAGEDEF"),
-        "page binding is not mapped by the HML reader",
+        "page attribute bits cannot round-trip through HML",
+        blockers,
+    );
+    let borders = &section_def.extra_page_border_fills;
+    push_if(
+        borders.len() > 2
+            || std::iter::once(&section_def.page_border_fill)
+                .chain(borders)
+                .any(|border| border.attr & !0x1f != 0 || border.attr & 0x18 == 0x18),
+        &format!("{path}/P[0]/TEXT/SECDEF/PAGEBORDERFILL"),
+        "page-border fields cannot round-trip through HML",
         blockers,
     );
     for (name, shape) in [
@@ -248,10 +291,11 @@ fn validate_char_shape(shape: &CharShape, path: &str, blockers: &mut Vec<HmlSave
 
 fn validate_tab_def(tab: &TabDef, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
     let omitted = tab.raw_data.is_some()
-        || tab.attr != 0
-        || !tab.tabs.is_empty()
-        || tab.auto_tab_left
-        || tab.auto_tab_right;
+        // HWP5 는 자동 탭을 비트로도 둔다.
+        || tab.attr & !0x03 != 0
+        || tab.tabs.iter().any(|item| {
+            names::tab_type_name(item.tab_type).is_none() || item.fill_type > 11
+        });
     push_if(
         omitted,
         path,
@@ -260,20 +304,60 @@ fn validate_tab_def(tab: &TabDef, path: &str, blockers: &mut Vec<HmlSaveBlocker>
     );
 }
 
+fn validate_numbering(numbering: &Numbering, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
+    for format in &numbering.level_formats {
+        validate_xml_value(format, path, blockers);
+    }
+    let omitted = numbering.raw_data.is_some()
+        || numbering.raw_para_heads.is_some()
+        || numbering.heads.iter().any(|head| {
+            head.attr & 0x1f != head.attr ^ (u32::from(head.number_format) << 5)
+                || head.attr & 0x03 == 0x03
+                || names::number_format_name(head.number_format).is_none()
+        });
+    push_if(
+        omitted,
+        path,
+        "numbering fields cannot round-trip through HML",
+        blockers,
+    );
+}
+
+/// 체크 글머리표와 그림 글머리표는 HWPML 에 적을 자리가 없다.
+fn validate_bullet(bullet: &Bullet, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
+    if bullet.bullet_char != '\0' {
+        validate_xml_value(&bullet.bullet_char.to_string(), path, blockers);
+    }
+    let omitted = bullet.raw_data.is_some()
+        || bullet.raw_para_head.is_some()
+        || bullet.attr & !0x1f != 0
+        || bullet.attr & 0x03 == 0x03
+        || bullet.image_bullet != 0
+        || bullet.hwpx_image_without_ref
+        || bullet.image_data != [0; 5]
+        || bullet.check_bullet_char != '\0';
+    push_if(
+        omitted,
+        path,
+        "bullet fields cannot round-trip through HML",
+        blockers,
+    );
+}
+
 fn validate_para_shape(shape: &ParaShape, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
-    // [#9031] 줄 나눔 단위(bit 5-7)와 문단 보호(bit 16-19), 줄 바꿈 방식(attr2 bit 0-1)은
-    // `PARASHAPE` 속성으로 왕복한다(`head::para_break_attributes`).
-    const HML_ATTR1_MAPPED: u32 = (0x03 << 5) | (1 << 7) | (0x0F << 16);
+    // [#9031] 줄 나눔 단위(bit 5-7), 줄 격자(8), 공백 최소값(9-15), 문단 보호(16-19),
+    // 세로 정렬(20-21), 글꼴 줄 높이(22), 문단 테두리 연결·여백 무시(28-29)와
+    // 줄 바꿈 방식(attr2 bit 0-1), 자동 간격(4-5)은 `PARASHAPE`·`PARABORDER` 속성으로 왕복한다.
+    const HML_ATTR1_MAPPED: u32 = (0x1F << 5) | (0x3F << 10) | (0x7F << 16) | (0x03 << 28);
+    const HML_ATTR2_MAPPED: u32 = crate::model::style::PARA_ATTR2_LINE_WRAP_MASK | (0x03 << 4);
     let omitted = shape.raw_data.is_some()
         || shape.attr1 & !HML_ATTR1_MAPPED != 0
         || (shape.attr1 >> 5) & 0x03 == 3
-        || shape.numbering_id != 0
-        || shape.border_spacing != [0; 4]
-        || shape.attr2 & !crate::model::style::PARA_ATTR2_LINE_WRAP_MASK != 0
+        || (shape.attr1 >> 9) & 0x7F > 75
+        || shape.attr2 & !HML_ATTR2_MAPPED != 0
         || shape.attr2 & crate::model::style::PARA_ATTR2_LINE_WRAP_MASK == 3
         || shape.attr3 != 0
         || shape.line_spacing_v2 != 0
-        || shape.head_type != Default::default()
         || shape.break_latin_word.is_some();
     push_if(
         omitted,
@@ -688,19 +772,22 @@ fn validate_common(
     common: &CommonObjAttr,
     ctrl_id: u32,
     path: &str,
-    margin_mappable: bool,
+    shape_object: bool,
     blockers: &mut Vec<HmlSaveBlocker>,
 ) {
     let omitted = common.ctrl_id != ctrl_id
         || common.attr != 0
-        || common.z_order != 0
-        // [#9031] 표와 사각형만 `SHAPEOBJECT/OUTSIDEMARGIN` 을 방출한다.
-        || (!margin_mappable && padding_nonzero(common.margin))
+        // [#9031] 표와 사각형만 `SHAPEOBJECT` 를 방출한다.
+        || (!shape_object
+            && (common.z_order != 0
+                || common.size_protect
+                || common.affect_line_spacing
+                || common.prevent_page_break != 0
+                || common.text_flow != Default::default()
+                || padding_nonzero(common.margin)))
         || common.instance_id != 0
-        || common.prevent_page_break != 0
-        || common.size_protect
+        || common.prevent_page_break > 1
         || common.hwp5_gen_shape_attr_bit28
-        || common.text_flow != Default::default()
         || common.width_criterion != Default::default()
         || common.height_criterion != Default::default()
         || !common.description.is_empty()
@@ -801,8 +888,9 @@ fn validate_text_box(
     blockers: &mut Vec<HmlSaveBlocker>,
 ) {
     let omitted = text_box.paragraphs.is_empty()
-        || text_box.list_attr != 0
-        || text_box.vertical_align != VerticalAlign::Center
+        // 글 방향(비트 0~2)과 세로 정렬(5~6)만 이름이 있다.
+        || text_box.list_attr & !0x67 != 0
+        || names::text_direction_name((text_box.list_attr & 0x07) as u8).is_none()
         || text_box.max_width != width
         || !text_box.raw_list_header_extra.is_empty();
     push_if(
@@ -826,9 +914,6 @@ fn validate_table(table: &Table, path: &str, blockers: &mut Vec<HmlSaveBlocker>)
     let max_cell_row = table.cells.iter().map(|c| c.row).max().unwrap_or(0);
     let inflated_rows = table.row_count > max_cell_row.saturating_add(5);
     let omitted = table_attr_has_unrepresentable_bits(table)
-        || table.page_break != TablePageBreak::CellBreak
-        || !table.repeat_header
-        || !table.zones.is_empty()
         || table.caption.is_some()
         // [#9031] 바깥 여백은 `SHAPEOBJECT/OUTSIDEMARGIN` 하나로 왕복하므로
         // 개체 공통 여백과 같은 값일 때만 표현할 수 있다.
@@ -869,16 +954,22 @@ fn validate_table(table: &Table, path: &str, blockers: &mut Vec<HmlSaveBlocker>)
     }
 }
 
+const CELL_FLAGS: u16 =
+    CELL_FLAG_HAS_MARGIN | CELL_FLAG_PROTECT | CELL_FLAG_HEADER | CELL_FLAG_EDITABLE_IN_FORM;
+
 fn validate_cell(cell: &Cell, path: &str, blockers: &mut Vec<HmlSaveBlocker>) {
     // [#3189] cell.vertical_align 은 이제 PARALIST@VertAlign 으로 왕복하므로
-    // 더 이상 blocker 가 아니다 (Top/Bottom 셀도 저장 가능). 글상자
-    // (`validate_text_box`) 쪽 vertical_align 은 아직 방출 경로가 없어 그대로 둔다.
+    // 더 이상 blocker 가 아니다 (Top/Bottom 셀도 저장 가능).
     // [#9031] `apply_inner_margin` 은 `CELL@HasMargin` 으로 왕복한다.
-    let omitted = cell.list_header_width_ref != 0
-        || cell.text_direction != 0
-        || cell.is_header
+    // 안 여백·보호·제목·양식 편집 비트와 글 방향, 줄 나눔, 필드 이름도 `CELL`·`PARALIST` 속성이다.
+    if let Some(name) = &cell.field_name {
+        validate_xml_value(name, path, blockers);
+    }
+    let omitted = cell.list_header_width_ref & !CELL_FLAGS != 0
+        || names::text_direction_name(cell.text_direction).is_none()
+        || cell.line_wrap > 2
         || !cell.raw_list_extra.is_empty()
-        || cell.field_name.is_some();
+        || cell.meta_tag.is_some();
     push_if(
         omitted,
         path,

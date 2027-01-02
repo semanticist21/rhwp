@@ -4,7 +4,7 @@ mod envelope;
 pub mod error;
 pub(crate) mod implicit_equation_print;
 pub(crate) mod names;
-mod reader;
+pub(crate) mod reader;
 mod warnings;
 
 use crate::model::document::Document;

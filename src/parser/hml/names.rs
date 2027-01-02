@@ -82,6 +82,27 @@ const RUBY_ALIGNS: [&str; 6] = [
     "DistributeSpace",
 ];
 
+/// 문단 세로 정렬 코드(HWP5 표 46 bit 20~21) 순서의 이름(명세 표 59).
+const PARA_VERTICALS: [&str; 4] = ["Baseline", "Top", "Center", "Bottom"];
+
+/// 탭 종류 코드(HWP5 표 37) 순서의 이름(명세 표 52).
+const TAB_TYPES: [&str; 4] = ["Left", "Right", "Center", "Decimal"];
+
+/// 문단 머리 정렬 코드(HWP5 표 41 bit 0~1) 순서의 이름(명세 표 55).
+const HEAD_ALIGNS: [&str; 3] = ["Left", "Center", "Right"];
+
+/// 칸과 글상자의 세로 정렬 코드 순서의 이름.
+const VERTICAL_ALIGNS: [&str; 3] = ["Top", "Center", "Bottom"];
+
+/// 구역과 칸의 글 방향. 0 가로, 1 영문 눕힘, 2 영문 세움.
+const TEXT_DIRECTIONS: [&str; 3] = ["0", "1", "2"];
+
+/// 구역 쪽 번호 시작(HWP5 표 130 bit 20~21) 순서의 이름.
+const PAGE_STARTS_ON: [&str; 3] = ["Both", "Odd", "Even"];
+
+/// 제책 방법(HWP5 표 131 bit 1~2) 순서의 이름.
+const GUTTER_TYPES: [&str; 3] = ["LeftOnly", "LeftRight", "TopBottom"];
+
 fn code_of(names: &[&str], value: &str) -> Option<u8> {
     names
         .iter()
@@ -151,4 +172,61 @@ pub(crate) fn ruby_align_code(value: &str) -> Option<u8> {
 
 pub(crate) fn ruby_align_name(code: u8) -> Option<&'static str> {
     name_of(&RUBY_ALIGNS, usize::from(code))
+}
+
+pub(crate) fn para_vertical_code(value: &str) -> Option<u8> {
+    code_of(&PARA_VERTICALS, value)
+}
+
+pub(crate) fn para_vertical_name(code: u8) -> Option<&'static str> {
+    name_of(&PARA_VERTICALS, usize::from(code))
+}
+
+pub(crate) fn tab_type_code(value: &str) -> Option<u8> {
+    code_of(&TAB_TYPES, value)
+}
+
+pub(crate) fn tab_type_name(code: u8) -> Option<&'static str> {
+    name_of(&TAB_TYPES, usize::from(code))
+}
+
+pub(crate) fn head_align_code(value: &str) -> Option<u8> {
+    code_of(&HEAD_ALIGNS, value)
+}
+
+pub(crate) fn head_align_name(code: u8) -> Option<&'static str> {
+    name_of(&HEAD_ALIGNS, usize::from(code))
+}
+
+pub(crate) fn text_direction_code(value: &str) -> Option<u8> {
+    code_of(&TEXT_DIRECTIONS, value)
+}
+
+pub(crate) fn text_direction_name(code: u8) -> Option<&'static str> {
+    name_of(&TEXT_DIRECTIONS, usize::from(code))
+}
+
+pub(crate) fn page_starts_on_code(value: &str) -> Option<u8> {
+    code_of(&PAGE_STARTS_ON, value)
+}
+
+pub(crate) fn page_starts_on_name(code: u8) -> Option<&'static str> {
+    name_of(&PAGE_STARTS_ON, usize::from(code))
+}
+
+pub(crate) fn gutter_type_code(value: &str) -> Option<u8> {
+    code_of(&GUTTER_TYPES, value)
+}
+
+pub(crate) fn gutter_type_name(code: u8) -> Option<&'static str> {
+    name_of(&GUTTER_TYPES, usize::from(code))
+}
+
+pub(crate) fn vertical_align_code(value: &str) -> Option<u8> {
+    code_of(&VERTICAL_ALIGNS, value)
+}
+
+/// 탭 채움은 선 종류 가운데 삼중선(11)까지만 쓴다.
+pub(crate) fn tab_leader_code(value: &str) -> Option<u8> {
+    line_type_code(value).filter(|code| *code <= 11)
 }
