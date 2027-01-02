@@ -201,51 +201,45 @@ fn letters_keep_their_size_when_a_ruby_or_overlap_meets_the_column_end() {
     }
 }
 
-/// HWP3 글에는 개체 자리에 `\u{FFFC}`가 글자로 있다. 덧말처럼 뒤 글자에 묶으면 개체를 앞 열에서 세고 다음 열에
-/// 그려 그 열이 아래로 넘친다.
+/// HWP3 글에는 개체 자리에 `\u{FFFC}`가 글자로 있다. 그 글자를 덧말처럼 뒤 글자에 묶으면 열이 개체와 제 표지
+/// 사이에서 나뉘어 개체를 두 열에 그린다.
 #[test]
-fn an_hwp3_object_at_the_column_end_is_counted_where_it_is_drawn() {
+fn an_hwp3_object_at_the_column_end_is_drawn_once() {
     const PARA: usize = 701;
-    fn walk(node: &RenderNode, line: f64, seen: &mut usize, over: &mut f64) {
-        let bottom = node.bbox.y + node.bbox.height;
-        let line = match &node.node_type {
-            RenderNodeType::TextLine(_) => bottom,
-            RenderNodeType::TextRun(run)
-                if run.para_index == Some(PARA) && run.cell_context.is_none() =>
-            {
-                *seen += 1;
-                *over = over.max(bottom - line);
-                line
-            }
-            _ => line,
-        };
-        (node.children.iter()).for_each(|child| walk(child, line, seen, over));
-    }
     let bytes = std::fs::read("samples/SO-SUEOP.hwp").unwrap();
-    let mut doc = vertical(1, &bytes);
-    let text = &doc.document().sections[0].paragraphs[PARA].text;
-    let at = text.chars().position(|ch| ch == '\u{FFFC}').unwrap();
-    doc.insert_text_native(0, PARA, at + 1, &letters(100))
-        .unwrap();
-    doc.insert_text_native(0, PARA, at, &letters(49)).unwrap();
-    let mut first = 0;
-    for count in 50..=115 {
-        doc.insert_text_native(0, PARA, at, "가").unwrap();
-        let (mut seen, mut over) = (0, 0.0);
-        for page in first..doc.page_count() {
-            let before = seen;
-            let tree = doc.build_page_render_tree(page).unwrap();
-            walk(&tree.root, f64::MAX, &mut seen, &mut over);
-            if before == 0 && seen > 0 {
-                first = page.saturating_sub(1);
-            } else if seen > 0 && seen == before {
-                break;
+    for direction in [1, 2] {
+        let mut doc = vertical(direction, &bytes);
+        let text = &doc.document().sections[0].paragraphs[PARA].text;
+        let at = text.chars().position(|ch| ch == '\u{FFFC}').unwrap();
+        doc.insert_text_native(0, PARA, at + 1, &letters(100))
+            .unwrap();
+        doc.insert_text_native(0, PARA, at, &letters(51)).unwrap();
+        let mut first = 0;
+        // 첫 열은 글자 56자 안팎에서 끝난다.
+        for count in 52..=60 {
+            doc.insert_text_native(0, PARA, at, "가").unwrap();
+            let mut drawn = Vec::new();
+            for page in first..doc.page_count() {
+                let layout = doc.get_page_control_layout_native(page).unwrap();
+                let layout: Value = serde_json::from_str(&layout).unwrap();
+                let objects = layout["controls"].as_array().unwrap().iter();
+                let here = drawn.len();
+                drawn.extend(
+                    objects
+                        .filter(|o| o["paraIdx"] == PARA)
+                        .map(|o| (page, o.to_string())),
+                );
+                if here > 0 {
+                    break;
+                }
             }
+            assert_eq!(
+                drawn.len(),
+                1,
+                "방향 {direction} {count}자 뒤 개체: {drawn:?}"
+            );
+            first = drawn[0].0;
         }
-        assert!(
-            seen > 0 && over <= 1.0,
-            "{count}자 뒤 개체: 열 아래로 {over}"
-        );
     }
 }
 
