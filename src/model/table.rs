@@ -212,6 +212,9 @@ pub struct Table {
     /// 파일에 적혀 있던 표 높이. 편집이 표 높이를 다시 정해도 남는다. 새 표는 0이다. 저장되지 않는다.
     #[serde(skip)]
     pub loaded_height: HwpUnit,
+    /// 파일에 첫 쪽 조각의 높이만 적혀 있던 표인가. 저장되지 않는다.
+    #[serde(skip)]
+    pub loaded_split: bool,
 }
 
 /// [#8470] 세로쓰기 칸 유무 캐시. 큰 표(5만 칸)에서 조판이 칸마다 나눔 방식을 물어
@@ -1075,9 +1078,15 @@ impl Table {
     }
 
     /// 표 높이에서 첫 줄 위와 마지막 줄 아래 간격을 뺀 높이. 줄 높이와 사이 간격만 더한 자리(첫 줄 위끝이 0)와
-    /// 표 높이를 견줄 때 쓴다.
+    /// 표 높이를 견줄 때 쓴다. 쪽에서 잘린 표를 편집하면 표 높이는 전체 행의 높이가 되지만, 저장된 줄의 쪽 경계는 파일에
+    /// 적힌 첫 조각의 높이가 안다. 저장하면 다시 조각 높이를 적으므로 다시 연 문서와도 같은 값이다.
     pub(crate) fn rows_frame_height_hu(&self) -> i64 {
-        i64::from(self.common.height) - i64::from(self.outer_cell_spacing_hu())
+        let height = if self.loaded_split && self.loaded_frame.is_none() {
+            self.loaded_height
+        } else {
+            self.common.height
+        };
+        i64::from(height) - i64::from(self.outer_cell_spacing_hu())
     }
 
     /// The physical space between the row or column cores owned by a span.

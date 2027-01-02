@@ -10,6 +10,8 @@ use crate::model::raw_provenance::{
     bytes_digest, doc_info_model_digest, record_digest, section_model_digest,
 };
 use crate::model::shape::{Caption, ShapeObject};
+use crate::model::table::TablePageBreak;
+use crate::renderer::layout::LayoutEngine;
 
 struct LoadedSection {
     body: Vec<BodyOrigin>,
@@ -240,6 +242,14 @@ fn capture_table_frames(paragraphs: &mut [Paragraph]) {
         Ok(())
     })
     .expect("표 지문은 실패하지 않는다");
+    // 첫 쪽 조각의 높이로 저장하는 것은 본문에 놓인 표뿐이다(`saved_table_heights`).
+    for control in paragraphs.iter_mut().flat_map(|para| &mut para.controls) {
+        if let Control::Table(table) = control {
+            table.loaded_split = !table.common.treat_as_char
+                && table.layout_page_break() == TablePageBreak::RowBreak
+                && LayoutEngine::stored_row_boxes_exceed_object_frame(table);
+        }
+    }
 }
 
 impl DocumentCore {

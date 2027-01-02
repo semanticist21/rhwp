@@ -1644,7 +1644,17 @@ pub(super) fn try_absorb_empty_paragraph_with_storage<S: crate::storage::Storage
     }
     // 마지막 빈 문단도 유효한 줄 상자를 소유한다. 저장 줄이 이미 본문 밖에
     // 있으면 미세 drift용 Unadvanced 처리로 그 소유를 없애지 않는다.
-    if stored_line_overflows_body(para, st.layout.body_area.height, st.layout.dpi) {
+    // 앞 쪽에서 이어진 표 뒤의 줄 자리는 표의 앞 조각들까지 더한 값이라 이 쪽에서 넘치는지 알려 주지 않는다.
+    let follows_continued_table = matches!(
+        st.current_items.first(),
+        Some(PageItem::PartialTable {
+            is_continuation: true,
+            ..
+        })
+    );
+    if !follows_continued_table
+        && stored_line_overflows_body(para, st.layout.body_area.height, st.layout.dpi)
+    {
         return Ok(false);
     }
     Ok(

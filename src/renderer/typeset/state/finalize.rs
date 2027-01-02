@@ -19,7 +19,7 @@ use crate::renderer::typeset::{
 /// 저장 줄이 본문 높이를 넘는 빈 문단의 쪽도 보존한다. 편집기는 Enter 로 만든
 /// 문단의 vpos 를 쪽 경계에서 되감지 않고 이어 쓰므로, 저장 조판으로도 앞 쪽에
 /// 들어가지 않는다 — 흐름이 넘쳐 연 정당한 쪽이다. 버리면 그 문단이 어느 쪽에도
-/// 속하지 않아 캐럿이 갈 곳이 없다.
+/// 속하지 않아 캐럿이 갈 곳이 없다. 여러 쪽에 걸친 표 뒤의 줄 자리는 표의 앞 조각들까지 더한 값이라 세지 않는다.
 pub(super) fn discard_terminal_blank_only_page(
     pages: &mut Vec<PageContent>,
     paragraphs: &[Paragraph],
@@ -34,6 +34,7 @@ pub(super) fn discard_terminal_blank_only_page(
     // 일반 본문 줄을 거친 반복 Enter의 새 쪽은 그 표의 꼬리가 아니다.
     let Some(PageItem::PartialTable {
         para_index: table_para,
+        is_continuation,
         ..
     }) = pages
         .get(pages.len() - 2)
@@ -76,11 +77,12 @@ pub(super) fn discard_terminal_blank_only_page(
                 && paragraphs
                     .get(*para_index - 1)
                     .is_some_and(|prev| stored_vpos_top_collision(prev, para));
-            let stored_line_overflows_body = stored_line_overflows_body(
-                para,
-                last_page.layout.body_area.height,
-                last_page.layout.dpi,
-            );
+            let stored_line_overflows_body = !is_continuation
+                && stored_line_overflows_body(
+                    para,
+                    last_page.layout.body_area.height,
+                    last_page.layout.dpi,
+                );
             no_visible_text
                 && para.controls.is_empty()
                 && !opened_by_stored_vpos_reset
