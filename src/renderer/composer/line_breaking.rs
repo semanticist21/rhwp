@@ -8920,6 +8920,8 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     objects.retain(|object| !overlaps.contains(&object.1));
     let mut objects = objects.into_iter().peekable();
     let mut overlaps = overlaps.into_iter();
+    // 덧말·글자 겹침·자동 번호가 선 자리. HWP3 글에는 개체 표지 `\u{FFFC}`가 글자로 있어 글자로는 가리지 못한다.
+    let mut inserted: Vec<usize> = Vec::new();
     let mut index = 0usize;
     for run in composed.lines.iter().flat_map(|line| &line.runs) {
         let text_style = run.text_style(styles);
@@ -8951,6 +8953,7 @@ pub(crate) fn rebreak_vertical_line_segs_after(
                 .map_or(0, |control| control.height_hwp)
                 .max(font_size_to_line_height(text_style.font_size, dpi));
             // 앞뒤 글자와 한 어절이다.
+            inserted.push(slots.len());
             slots.push((start, Some('\u{FFFC}'), advance, thickness, 0.0));
             continue;
         }
@@ -8998,7 +9001,7 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     let breaks_before = |i: usize, words: bool| {
         // 덧말·글자 겹침은 뒤 글자와 같은 글자 자리에 끼우므로(`try_insert_control_text_run`) 늘 그 글자의 열에
         // 그린다. 둘 사이에서 나누면 세지 않은 폭이 다음 열에 더해져 글자가 줄고 쪽 아래로 넘친다.
-        if slots[i - 1].1 == Some('\u{FFFC}') {
+        if inserted.binary_search(&(i - 1)).is_ok() {
             return false;
         }
         let (Some(a), Some(b)) = (slots[i - 1].1, slots[i].1) else {

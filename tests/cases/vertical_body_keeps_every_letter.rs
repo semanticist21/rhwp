@@ -160,7 +160,6 @@ fn every_letter_is_drawn_whatever_stands_between() {
     }
 }
 
-/// 글자처럼 둔 그림·표는 글이 없는 문단에서도 열과 쪽을 나눠 모두 쪽 안에 한 번씩 그린다.
 /// 열 끝에 걸린 덧말·글자 겹침을 센 열과 그린 열이 다르면 한 열에 글자가 넘쳐 글자 폭이 줄어든다.
 #[test]
 fn letters_keep_their_size_when_a_ruby_or_overlap_meets_the_column_end() {
@@ -202,6 +201,55 @@ fn letters_keep_their_size_when_a_ruby_or_overlap_meets_the_column_end() {
     }
 }
 
+/// HWP3 글에는 개체 자리에 `\u{FFFC}`가 글자로 있다. 덧말처럼 뒤 글자에 묶으면 개체를 앞 열에서 세고 다음 열에
+/// 그려 그 열이 아래로 넘친다.
+#[test]
+fn an_hwp3_object_at_the_column_end_is_counted_where_it_is_drawn() {
+    const PARA: usize = 701;
+    fn walk(node: &RenderNode, line: f64, seen: &mut usize, over: &mut f64) {
+        let bottom = node.bbox.y + node.bbox.height;
+        let line = match &node.node_type {
+            RenderNodeType::TextLine(_) => bottom,
+            RenderNodeType::TextRun(run)
+                if run.para_index == Some(PARA) && run.cell_context.is_none() =>
+            {
+                *seen += 1;
+                *over = over.max(bottom - line);
+                line
+            }
+            _ => line,
+        };
+        (node.children.iter()).for_each(|child| walk(child, line, seen, over));
+    }
+    let bytes = std::fs::read("samples/SO-SUEOP.hwp").unwrap();
+    let mut doc = vertical(1, &bytes);
+    let text = &doc.document().sections[0].paragraphs[PARA].text;
+    let at = text.chars().position(|ch| ch == '\u{FFFC}').unwrap();
+    doc.insert_text_native(0, PARA, at + 1, &letters(100))
+        .unwrap();
+    doc.insert_text_native(0, PARA, at, &letters(49)).unwrap();
+    let mut first = 0;
+    for count in 50..=115 {
+        doc.insert_text_native(0, PARA, at, "가").unwrap();
+        let (mut seen, mut over) = (0, 0.0);
+        for page in first..doc.page_count() {
+            let before = seen;
+            let tree = doc.build_page_render_tree(page).unwrap();
+            walk(&tree.root, f64::MAX, &mut seen, &mut over);
+            if before == 0 && seen > 0 {
+                first = page.saturating_sub(1);
+            } else if seen > 0 && seen == before {
+                break;
+            }
+        }
+        assert!(
+            seen > 0 && over <= 1.0,
+            "{count}자 뒤 개체: 열 아래로 {over}"
+        );
+    }
+}
+
+/// 글자처럼 둔 그림·표는 글이 없는 문단에서도 열과 쪽을 나눠 모두 쪽 안에 한 번씩 그린다.
 #[test]
 fn every_inline_object_is_drawn_inside_a_page() {
     const COUNT: usize = 20;
