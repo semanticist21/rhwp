@@ -564,9 +564,8 @@ fn a_field_paragraph_whose_stored_row_cannot_hold_its_text_is_rewrapped() {
 /// publish a record for it**.
 ///
 /// `margin_left = 80px` against a `100px` column with `margin_right = 40px` is
-/// legal input — a large left indent inside a narrow column, or a multi-column
-/// layout whose spacing eats the body. The box is `6000..4500` HWPUNIT, i.e.
-/// `width_hwp() == -1500`.
+/// legal input, and Hancom drops the margins there. Against a column whose
+/// width is unknown (0) the box is `6000..-3000` HWPUNIT, a negative width.
 ///
 /// The edit path used to carry that straight into `make_line_seg` and publish
 /// `segment_width = -1500` on every row, and `segment_width` goes to disk —
@@ -602,12 +601,13 @@ fn an_impossible_paragraph_box_publishes_nothing_on_either_route() {
     };
     let styles = crate::renderer::style_resolver::ResolvedStyleSet::default();
 
-    let impossible = ParagraphBox::body(100.0, 80.0, 40.0, 96.0);
-    assert!(
-        impossible.width_hwp() < 0,
-        "전제: 여백이 열을 넘으면 상자 폭이 음수다 ({})",
-        impossible.width_hwp()
+    // 폭을 아는 단에서는 여백이 단을 넘어도 한/글처럼 여백을 버리고 폭 1440으로 나눈다.
+    assert_eq!(
+        ParagraphBox::body(100.0, 80.0, 40.0, 96.0).effective(),
+        0..1440
     );
+    let impossible = ParagraphBox::body(0.0, 80.0, 40.0, 96.0);
+    assert!(impossible.width_hwp() < 0);
     assert!(!impossible.is_usable());
 
     // Edit path: the stored record is left exactly as it was.

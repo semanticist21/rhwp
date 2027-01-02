@@ -6875,8 +6875,14 @@ impl LayoutEngine {
                             .any(|seg| seg.tag & LineSeg::TAG_AUTO_HYPHENATION != 0))
             })
             .map(|p| p.text.chars().collect::<Vec<_>>());
-        let box_margin_left = para_style.map(|s| s.margin_left).unwrap_or(0.0);
-        let box_margin_right = para_style.map(|s| s.margin_right).unwrap_or(0.0);
+        let (box_margin_left, box_margin_right) =
+            crate::renderer::composer::ParagraphBox::kept_margins_px(
+                (composed.lines.first()).map_or((0, 0), |l| (l.column_start, l.segment_width)),
+                col_area.width,
+                para_style.map_or(0.0, |s| s.margin_left),
+                para_style.map_or(0.0, |s| s.margin_right),
+                self.dpi,
+            );
         let indent = para_style.map(|s| s.indent).unwrap_or(0.0);
 
         // 문단 여백은 글줄 시작에 한 번 적용한다. 테두리의 여백 포함 여부는
@@ -6886,17 +6892,6 @@ impl LayoutEngine {
         let alignment = para_style
             .map(|s| s.alignment)
             .unwrap_or(Alignment::Justify);
-        let stored_minimum_cell_width = self.profile.get().native_hwp5_layout()
-            && cell_ctx.as_ref().is_some_and(|context| !context.in_textbox)
-            && para.is_some_and(|source| {
-                crate::renderer::composer::stored_minimum_cell_row_width(
-                    source,
-                    col_area.width,
-                    para_style,
-                    self.dpi,
-                )
-                .is_some()
-            });
         let spacing_before = crate::renderer::hwp3_variant_flow_spacing_before(
             para_style.map(|s| s.spacing_before).unwrap_or(0.0),
             self.use_hwp3_origin_flow_spacing_before.get(),
@@ -8369,17 +8364,7 @@ impl LayoutEngine {
                     comp_line.segment_width,
                     col_area_w_hu,
                 );
-            let uses_minimum_cell_frame = stored_minimum_cell_width
-                && stored_geometry_source
-                && para.is_some_and(|source| {
-                    source.line_segs.len() == composed.lines.len()
-                        && source.line_segs.get(line_idx).is_some_and(|line| {
-                            line.column_start == comp_line.column_start
-                                && line.segment_width == comp_line.segment_width
-                        })
-                });
             let uses_stored_segment_geometry = physical_frame_rows
-                || uses_minimum_cell_frame
                 || stored_textbox_line
                 || synthetic_band_carved_row
                 || (stored_geometry_source
@@ -8480,8 +8465,7 @@ impl LayoutEngine {
                 // 유효한 저장 줄의 시작·폭은 완성된 프레임이다. 문단 여백을
                 // 다시 적용하지 않고 별도 줄 들여쓰기만 소비한다.
                 (line_indent, 0.0)
-            } else if uses_minimum_cell_frame
-                || hwp3_password_stored_segment_line_box
+            } else if hwp3_password_stored_segment_line_box
                 || stored_segment_line_box_cannot_hold_margins
             {
                 (0.0, 0.0)

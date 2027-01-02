@@ -814,6 +814,7 @@ impl TypesetEngine {
                 eprintln!("DIAG_ROUTE pi={} has_table={}", para_idx, has_table);
             }
 
+            let flow_start = (st.pages.len(), st.current_column, st.current_height);
             let Some(boundary) = self.prepare_paragraph_boundary_with_storage(
                 st,
                 para_idx,
@@ -980,6 +981,9 @@ impl TypesetEngine {
             if let Some((control, _, _)) = &host_entry {
                 *self.table_call.borrow_mut() =
                     Some(table_slice::TableCall::Capture(para_idx, *control));
+            }
+            if has_table {
+                st.register_free_cell_table_band(para_idx, para, flow_start);
             }
             let native_hwp5_footnote_break = self.place_paragraph_flow_with_storage(
                 st,

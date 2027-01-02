@@ -100,6 +100,8 @@ fn parent_clip_fixture(align: VerticalAlign, offset: u32) -> RenderNode {
     nested.common.height = 10000;
     nested.common.text_wrap = TextWrap::TopAndBottom;
     nested.common.vert_rel_to = VertRelTo::Para;
+    // 부모 칸이 자르는 표가 전제다. 이 값을 끄면 한컴 2024는 표를 칸 밖에 그린다.
+    nested.common.flow_with_text = true;
     nested.common.vertical_offset = offset;
     nested.rebuild_grid();
     let mut outer = Table {

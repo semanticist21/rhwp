@@ -203,12 +203,11 @@ fn pack_equation_tac_rows_with_storage<S: crate::storage::Storage>(
 /// [#7816] 들여쓰기·내어쓰기를 적용한 뒤 남는 줄 폭의 하한(HWPUNIT). 이보다 적게 남으면
 /// 한/글은 그 들여쓰기·내어쓰기를 버린다.
 ///
-/// 한/글 2020 통제 실험(저장 줄 없는 합성 HWPX, 본문 폭 45,356 HU): 남는 폭 1,500 HU(20px)
-/// 이상은 적용하고 1,425 HU(19px) 이하는 버렸다. 글자 크기(10·20pt)·바탕글 크기·정렬·
-/// 짝수/홀수(글자 단위) 저장값과 무관한 고정 하한이다. 20pt 글자는 남는 폭 20px 에서도
-/// 들여쓰기를 적용한다 — 글자 폭 기준이 아니다. 한/글이 저장한 줄에서는 이 판정의 결과가
-/// `TAG_INDENTATION`(bit 20)이 꺼진 줄로 남는다.
-pub(crate) const MIN_INDENTED_LINE_WIDTH_HWP: i32 = 1500;
+/// 줄 상자의 하한과 같은 값이다. 한컴 2024는 안쪽 1939에 들여쓰기 500이면 버리고 1940이면 적용한다. 한/글 2020
+/// 통제 실험(1500 이상 적용, 1425 이하 버림)과도 맞고, 글자 크기·정렬·저장값의 짝수/홀수(글자 단위)와
+/// 무관하다. 한/글이 저장한 줄에서는 이 판정의 결과가 `TAG_INDENTATION`(bit 20)이 꺼진 줄로 남는다.
+pub(crate) const MIN_INDENTED_LINE_WIDTH_HWP: i32 =
+    crate::renderer::composer::ParagraphBox::MIN_LINE_WIDTH_HWP;
 
 /// [#7816] 줄 상자 폭(문단 여백을 뺀 폭)에서 들여쓰기를 빼도 [`MIN_INDENTED_LINE_WIDTH_HWP`]
 /// 이상 남는가. 조판(줄 나눔)과 배치가 같은 판정을 쓴다.
