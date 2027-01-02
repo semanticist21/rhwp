@@ -587,6 +587,7 @@ impl LayoutEngine {
         table: &Table,
         row: usize,
         accepted: f64,
+        carried: Option<f64>,
         styles: &ResolvedStyleSet,
     ) -> Option<Vec<usize>> {
         let cut: Vec<_> = self
@@ -595,7 +596,7 @@ impl LayoutEngine {
             .map(|index| self.cell_units(&table.cells[index], table, styles).len())
             .collect();
         let remaining =
-            self.stored_ordinary_row_remainder(table, row, &cut, accepted, None, styles)?;
+            self.stored_ordinary_row_remainder(table, row, &cut, accepted, carried, styles)?;
         (!self.stored_complete_row_tail_is_line_advance(table, row, &cut, remaining, styles))
             .then_some(cut)
     }

@@ -1058,10 +1058,17 @@ impl TypesetEngine {
                 || crate::document_core::table_height::states_first_piece(table))
         {
             if let Some(height) = end_row_height_override {
+                // 앞 쪽에서 이어받은 행은 그 잔여에서 이번 조각만 빼고, 잔여를 모르면 앞 조각까지 모두 뺀다(emit과 같다).
+                let resumed = end_row - 1 == cursor_row;
+                let carried = start_row_height_override.filter(|_| resumed);
+                let before = (input.start.accepted_row_height)
+                    .filter(|_| resumed && carried.is_none())
+                    .unwrap_or(0.0);
                 if let Some(cut) = layout_engine.stored_complete_row_physical_tail_cut(
                     row_geometry_table,
                     end_row - 1,
-                    height,
+                    before + height,
+                    carried,
                     styles,
                 ) {
                     split_end_cut = cut;
